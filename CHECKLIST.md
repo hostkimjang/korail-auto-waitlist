@@ -4,6 +4,39 @@
 
 ## 현재 우선순위
 
+- [x] 맥미니 신규 구축 준비: SSH 공개키 인증, 최신 `410c8c1` checkout, Lima 공유 경로 배치와 기존
+  GitHub 경로 symlink, 새 비밀값 6개를 담은 mode 600 `.env`, `config --quiet`, 앱 UID 로그 쓰기 확인
+- [x] 맥미니 ARM64 PEP 668 설치 실패 수정: 브라우저 runtime·test를 `/opt/venv`로 격리하고 실제 interpreter·
+  의존성·CLI 회귀를 추가. ARM64 이미지의 전체 브라우저 회귀 통과
+- [x] 맥미니 신규 서버 기동: 전체 프로필 build·재생성, 장기 서비스 12개 healthy, migration·log-init 종료 0,
+  API·adapter readiness·heartbeat·실제 HTTPS와 정적 파일 확인. TAGO·새 VAPID 설정과 역 캐시 예열 확인.
+  사용자의 최초 관리자 등록 후 등록 gate를 닫고 전체 재생성·실제 설정 확인
+- [x] 맥미니 자동 예매 활성화: 비공개 `.env`의 KORAIL·SRT 예약 gate를 true로 적용하고 전체 프로필 build·
+  정상 종료 후 재생성. 장기 서비스 12개 healthy, migration·log-init 종료 0, 실제 API·worker·scheduler·
+  experimental-rail 설정과 provider capability, API·두 adapter readiness·실제 HTTPS 응답 200 확인
+- [x] 맥미니 현재 서버 읽기 점검: 12개 healthy, readiness·heartbeat·HTTPS·정적 파일·미인증 API 차단,
+  실행 이미지 일치와 API·KORAIL adapter 소스 일치 확인. KORAIL 계정 연결과 최근 공식 좌석 관측 성공 확인
+- [x] 맥미니 실제 자동 예매 1회 테스트 실행: 공식 좌석 근거가 있는 10:58 출발 KTX 24편 대전→서울 일반실
+  성인 1명을 정상 scheduler·worker로 처리. 로그인 확인·열차 재확인·좌석 선택·예약 요청 뒤 미분류 공식
+  안내창과 세션 부재로 `UNKNOWN` 재현. 테스트 대기는 `PAUSED`, 예약 시도 정확히 1건, 추가 감시 없음,
+  프로세스 정상 종료·12개 서비스 healthy 확인. 결제 미실행이며 예약 성공 검증으로 보지 않음
+- [x] 맥미니 자동 예매 코드 결함 수정: 예매 중 재등장한 이미지형 공개 공지만 안전하게 닫고 예약 안내는
+  기존 정책으로 처리. 버튼 hit target·네이티브 click 수신 확인과 정상 안내 중단 세션 보존을 추가하고
+  최종 전체 API 5,614건·Ruff E/F/I·format ratchet·mypy 통과. 전체 프로필 재빌드·재생성과
+  12개 healthy·readiness·HTTPS·설치 소스 일치를 확인. 구현과 실제 예약 성공 확인을 구분
+- [x] 맥미니 실제 예약 성립 확인: 12:12 KST 정상 scheduler·worker로 KTX 74편(오늘 대전→서울 22:16)
+  일반실 1명 예약을 만들고 공식 미결제 목록의 `CONFIRMED_PAYMENT_REQUIRED` 및 후속 공식 확인 성공.
+  예매 버튼 가림 감지·공지 닫기 뒤 요청 1회 전달 확인. 결제 미실행, 12:22 기한 뒤 12:24 공식 `not_found` 확인
+- [ ] 기존 `UNKNOWN` 공식 확인: 280편 보호 판정의 당시 세부 trigger는 미기록으로 사유 미확정.
+  과거 시도는 성공·부재로 덮어쓰지 않고, 206·210·38·9038·68·280·70·72·128·226편 검증 대기는
+  일시정지하고 중복 방지·공식 재확인 기록을 보존. 206편은 출발 시각 경과로 `EXPIRED`
+  상세 원인과 확인 범위는 [장애 기록](docs/INCIDENTS.md#2026년-11월-12일--예매-도중-재등장한-공지와-가려진-버튼-클릭)을 따름
+- [x] 보호 판정 후속 수정: 예약 중 HTTP 200의 검증된 `macro_err1` 누락을 재현·수정하고 출처·단계·닫힌
+  trigger 진단 추가. macOS 네이티브 Chrome의 외부 철도 요청 없는 회귀 111건 통과. 기존 Windows·Oracle
+  보호 기록과 맥미니의 실제 Linux 컨테이너 실행을 구분해 플랫폼 확인 범위 문서화
+- [ ] 신규 Ubuntu·macOS·Windows 네이티브 Chrome CI 매트릭스의 원격 실행 결과 확인: 로컬 검증·커밋과 구분
+- [ ] 맥미니 OS Push 실제 기기 수신, SRT 계정 연결·조회, 새 앱 스택의 재부팅 후 복구는 별도 운영 확인
+  세부 절차는 [운영 가이드](docs/OPERATIONS.md#맥미니-신규-설치)를 따름
 - [x] 감시 중 `운행·예매 상태 관측 오류 · 재시도 예정`이 계속 남던 원인 수정: 11월 7일(토) 대전→서울 하루 KTX 계열
   107편이 결과 모델의 100편 상한에 걸려 replay 조회가 매번 `unexpected_backend_error`로 끝남(성공 조회 5,637건의
   최대 편수 97). 상한을 300편으로 올리고, 분류되지 않은 예외는 클래스 이름만 `error_type`으로 남김. 관련 회귀 테스트 통과

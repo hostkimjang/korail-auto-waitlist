@@ -4,6 +4,76 @@
 
 ## 최근 운영 서버 배포 확인
 
+보호 응답 후속 감사에서는 예약 경로가 HTTP 200의 검증된 `business_macro_err1` 신호를 놓치는 공통 코드
+결함을 수정했습니다. `reservation_protection.py`가 업무 JSON·HTTP 상태·화면 본문·보호 surface를 구분하며,
+보호 시점에는 예약 control을 조회하거나 누르지 않습니다. 로그에는 phase·source·trigger·status·닫힌
+resource 종류와 요소 수만 남깁니다. 초기 11:06 판정의 당시 세부 사유는 미기록으로 복원할 수 없습니다.
+
+자동 예매는 서버에서 실행되므로 웹을 여는 기기의 OS와 서버 브라우저의 OS를 구분해야 합니다. 현재
+맥미니 adapter의 실제 실행 환경은 Lima의 Linux ARM64입니다. 공통 코드 수정은 Windows·Mac 클라이언트에
+동일하게 적용됩니다. macOS 네이티브 Chrome에서는 철도 요청 없는 회귀 111건을 별도로 통과했습니다.
+기존 Windows 네이티브·Oracle Linux의 `macro_err1` 기록도 있지만 모두 같은 내부 사유라고 확정하지는
+않습니다. 신규 3개 OS CI 매트릭스는 원격 실행 전이며, 로컬 커밋만으로 완료 처리하지 않습니다.
+
+2026년 11월 12일 맥미니 자동 예매 장애의 코드 결함을 수정했습니다. 예매 도중 재등장한 이미지형 공개
+공지가 예약 안내창을 가리는 상황을 실제 DOM 구조로 확인했고, 예약 문맥에서도 검증된 공지 닫기만
+처리하도록 연결했습니다. 가려진 버튼의 클릭 반환을 예약 요청으로 오인하지 않도록 hit target과 실제
+네이티브 click 수신도 확인하며, 정상 안내 조치 중단에서는 인증 세션을 보존해 공식 재확인을 이어갑니다.
+최종 전체 API 회귀 5,614건과 Ruff E/F/I·format ratchet·mypy(174개 소스)를 통과했습니다.
+전체 프로필 재빌드·강제 재생성 뒤 12개 healthy, migration·log-init 종료 0, API·두 adapter readiness·HTTPS·
+JS·CSS HTTP 200, heartbeat 갱신과 API·KORAIL adapter 소스 306개씩 일치를 확인했습니다. 세부 검증·제약은
+[자동 예매 장애 기록](INCIDENTS.md#2026년-11월-12일--예매-도중-재등장한-공지와-가려진-버튼-클릭)을 따릅니다.
+
+후속 검증에서 늦게 뜬 공지가 좌석 선택·예약 안내·예매 버튼을 가로막는 경합도 확인해 모든 대상 입력에
+hit target·이벤트 수신 검증을 적용했습니다. 12:12 KST에는 정상 scheduler·worker로 오늘 대전→서울
+KTX 74편(22:16 출발) 일반실 1명의 실제 예약이 성립했습니다. 공식 미결제 목록의 항목 1개와 정확한 대상·
+좌석을 대조한 결과가 `CONFIRMED_PAYMENT_REQUIRED`이며 후속 공식 확인도 같은 결과였습니다.
+결제 기한은 같은 날 12:22 KST이고 결제는 실행하지 않았습니다. 실예약은 앱 취소로 숨기거나 삭제하지 않았습니다.
+기한 경과 후 12:24 KST 공식 후속 확인은 `not_found`였으며, 최종 로그인 확인은 인증 성공·세션 재사용 가능입니다.
+
+11:06 KST 280편의 `provider_blocked`는 당시 로그에 세부 trigger가 없어 운영사 차단의 내부 사유를
+확정하지 못했습니다. 현재는 보호 출처·닫힌 trigger를 별도로 기록합니다. 보호 대기를 지켰고 설정·계정·
+IP 변경이나 보호 우회 없이 위 예약이 성공했습니다. 결과 불명 기록은 성공·부재로 덮어쓰지 않으며,
+검증 대기 206·210·38·9038·68·280·70·72·128·226편은 일시정지했습니다. 아래 오전 기록은 각 점검 시점의 이력입니다.
+
+2026년 11월 12일에는 맥미니에 독립 인스턴스를 신규 구축했습니다. 사용자가 최초 관리자 등록을 마친 뒤
+등록 gate를 닫고, Lima Linux의 `ops.sh experimental`로 전체 프로필을 다시 빌드·재생성했습니다.
+장기 서비스 12개 healthy, migration·log-init 종료 0, API·두 adapter readiness와 Windows에서의 HTTPS
+접속을 확인했습니다. 구성과 경로는 [맥미니 신규 설치](#맥미니-신규-설치)를 따릅니다.
+
+같은 날 09:33~09:35 KST 읽기 전용 점검에서도 장기 서비스 12개 healthy, migration·log-init 종료 0,
+스키마 `0042_protection_halt`, API·두 adapter readiness HTTP 200과 worker·scheduler heartbeat 갱신을
+확인했습니다. 실제 Tailnet HTTPS의 웹·JS·CSS·인증 상태 응답은 200이고, 미인증 보호 API는 401입니다.
+모든 컨테이너의 restart count와 OOM 종료는 0이며 실행 이미지가 현재 태그와 일치합니다. API·KORAIL
+adapter의 Python 소스도 각각 305개 모두 현재 작업 트리와 일치합니다. 최근 공식 좌석 관측은
+`AVAILABLE`로 갱신되고, 5분 이상 지연된 활성 감시·미종료 예약 시도·알림 발송 대기는 0건입니다.
+
+다만 정상 예매 완료는 확인하지 못했습니다. 대전→서울 138편(03:08)과 258편(09:25, 11:34 출발)의
+두 예약 요청은 모두 `UNKNOWN`입니다. 두 시도에서 요청 직후 공식 안내창이
+`phase=post_request kind=unknown control_shape=binary_choice action=none`으로 관측됐고,
+sidecar는 `action_required / official_action_required`로 종료했습니다. 현재 구현은 요청 뒤 결제 필요를
+확정하지 못한 세션을 폐기하며, 이어진 공식 확인 로그에는 `confirmation_session_unavailable`이 남습니다.
+안내창의 실제 문구·선택지는 수집하지 않았으므로 어떤 동의나 조치가 필요한지는 미확정입니다.
+138편은 후속 확인 6회 뒤 `EXHAUSTED_UNRESOLVED`·`OFFICIAL_EVIDENCE_INSUFFICIENT`로 남았고,
+258편은 `OFFICIAL_READ_UNAVAILABLE`로 재확인 중입니다. 09:34의 상주 세션도 `stale`·재사용 불가였으므로
+DB의 09:13 `authenticated` 이력만으로 현재 인증 성공이나 예약 성립을 판단하지 않습니다.
+SRT 계정은 연결되지 않았습니다. 알림은 전달 성공 이력이 있지만 구독 만료 실패 1건이 있어 실제 기기
+수신은 별도 확인이 필요합니다. 이번 점검은 새 예약·재예매·결제·서비스 재시작 없이 수행했습니다.
+
+이후 사용자의 실제 자동 예매 테스트 요청으로 09:56 KST에 오늘 10:58 출발 KTX 24편
+대전→서울 일반실 성인 1명의 자동 예매를 한 번 실행했습니다. 결과 불명인 기존 258편을 재요청하지 않고,
+공식 조회의 새 좌석 근거가 있는 다른 열차에 production 등록·상태 전이 명령으로 대기를 만들었습니다.
+정상 scheduler·worker가 `SCHEDULED → WATCHING → SEAT_FOUND → RESERVING`을 처리했고,
+`authenticated_session_ready → target_rechecked → seat_selected → reservation_requested`까지 도달했습니다.
+요청 뒤 다시 미분류 선택형 공식 안내창(`post_request / unknown / binary_choice / action=none`)에서
+`action_required / official_action_required`로 끝났고, 공식 확인도 세션 부재로
+`INCONCLUSIVE / OFFICIAL_READ_UNAVAILABLE`였습니다. 최종 결과는 `UNKNOWN`이며 결제보류·예약 성립은
+미확정입니다. 예약 요청 뒤 이 안내창에서 막히는 현상을 실제 새 시도에서도 재현한 것이며 성공 검증이 아닙니다.
+테스트 대기 `dd8e60dd-e09c-415d-8be9-b39e070df431`는 직후 `PAUSED`로 전이해 다음 감시 시각과 관측 잠금이
+비어 있고, 실제 예약 시도는 정확히 1건입니다. 결제와 추가 예약은 실행하지 않았습니다. 중복 방지와 후속 공식
+확인을 위해 이 실제 시도 기록·읽기 전용 재확인 일정은 보존합니다. 테스트 프로세스는 정상 종료했고,
+장기 서비스 12개는 계속 healthy입니다. 당시 결과 불명 예약 시도는 기존 두 건을 포함해 총 3건이었습니다.
+
 v1.3.1(작업 처리·일정 실행 Redis heartbeat와 설문형 공지 인식)은 11월 10일 22시대에 로컬(집컴)에
 배포·확인했다. `experimental-rail` 프로필 전체를 `--force-recreate --wait`으로 재생성해 장기 서비스
 12개 healthy·migration 정상 종료를 확인했고, 재생성 1분 안에 `rail-waitlist:heartbeat:worker`·
@@ -280,6 +350,67 @@ HTTPS 주소를 사용하면 `AUTH_COOKIE_SECURE=true`로 설정하고, 허용 �
 - `AUTH_COOKIE_SECURE=true`
 
 관리자 등록 기능을 닫지 않은 상태로 인터넷에 공개하지 마세요.
+
+## 맥미니 신규 설치
+
+2026년 11월 12일 맥미니에 새 데이터베이스·Redis·비밀값으로 독립 인스턴스를 구축했습니다. 기존 Oracle
+데이터와 설정을 복제하는 이전 작업이 아닙니다. 소스는 `410c8c1`(1.3.2)에 아래 ARM64 Python 환경 수정을
+더한 상태이며, 전체 build·이미지 회귀·실행 검증을 마쳤습니다.
+
+- 대상 환경: Codex의 `kimjangui-Macmini.local`, Tailscale SSH `kimjang@100.69.162.83`.
+- Codex 프로젝트 경로: `/Users/kimjang/Documents/GitHub/korail-auto-waitlist`.
+  실제 checkout은 `/Users/kimjang/Library/Application Support/MacMiniHomeServer/services/korail-auto-waitlist`에
+  두고 위 경로를 symlink로 연결합니다. 현재 Lima는 `services`만 공유하므로 운영 명령은 실제 경로에서 실행합니다.
+- Docker context는 `lima-homeserver`, Compose 이름은 `rail-waitlist-macmini`입니다. KORAIL 서버 자원을 기존
+  홈서버의 `macmini-tailscale-access` 컨테이너·VPN 상태 볼륨과 구분합니다. 공유 폴더에서 앱 UID 100의
+  로그 파일 쓰기를 확인했습니다. Caddy는 VM loopback `8080`·`8443`에 바인드합니다.
+- macOS 기본 Bash 3.2는 `scripts/ops.sh`의 `mapfile`을 지원하지 않습니다. 다음처럼 Lima Linux의 Bash로
+  실제 공유 경로의 운영 스크립트를 실행합니다. symlink 경로로 실행해 bind mount가 미공유 경로를 가리키지
+  않게 합니다.
+
+  ```sh
+  /opt/homebrew/bin/limactl shell homeserver -- bash "/Users/kimjang/Library/Application Support/MacMiniHomeServer/services/korail-auto-waitlist/scripts/ops.sh" experimental
+  ```
+
+- [시작하기](GETTING_STARTED.md#2-필수-값-설정하기)의 여섯 필수 비밀값은 각각 새 URL-safe 난수로 만들어
+  맥미니의 mode 600 `.env`에만 저장합니다. 시간표용 TAGO 키는 기존 Windows 로컬 설정의 키를 SSH로
+  전달했고, Web Push P-256 키 쌍은 새로 생성했습니다. 비밀값은 채팅·로그·Git에 넣지 않습니다.
+- Playwright Noble ARM64 기본 이미지의 시스템 Python은 PEP 668로 보호됩니다. 브라우저 Dockerfile은
+  `python3-venv`로 `/opt/venv`를 생성하고 runtime·test의 Python, pip와 CLI를 그 환경에서 실행합니다.
+  시스템 Python 설치 제한을 해제하지 않습니다. test 이미지의 전용 smoke 계약은 실제 interpreter,
+  의존성 import 경로와 uvicorn·pytest CLI 실행을 확인합니다. ARM64 test 이미지에서 이 계약을 포함한
+  브라우저 회귀 415건이 통과했습니다. runtime의 `/readyz`도 sandbox를 켠 Pydoll non-headless Chrome의
+  실제 시작·종료를 확인한 상태입니다.
+- HTTPS 접속 주소는 `https://macmini-server.tail374278.ts.net`입니다. 기존 Tailscale 컨테이너의 Serve에
+  `http://127.0.0.1:8080` 프록시를 추가했고 SSH 22 포트 전달을 보존했습니다. `--bg` 설정으로 저장하며
+  Funnel은 사용하지 않습니다. 앱의 허용 origin과 보안 쿠키 설정도 이 HTTPS 주소에 맞춥니다.
+- 새 설치의 KORAIL profile은 `.env.example` 기본값인 `ephemeral`을 사용합니다. 철도 계정·인증 상태를
+  가져오지 않았고 최초 기동에서는 KORAIL·SRT의 예약 1회 gate를 기본값 `false`로 두었습니다.
+  이후 사용자의 자동 예매 활성화 요청에 따라 맥미니의 비공개 `.env`에서
+  `KORAIL_RESERVATION_ONCE_ENABLED=true`·`SRT_RESERVATION_ONCE_ENABLED=true`를 적용했습니다.
+  전체 프로필 build·정상 종료 후 강제 재생성, 장기 서비스 12개 healthy, migration·log-init 종료 0,
+  API·worker·scheduler·experimental-rail의 두 gate와 공개 provider capability의 `reservation_once=true`,
+  API·두 adapter readiness 및 실제 HTTPS 응답 200을 확인했습니다. `.env.example`의 기본값은 유지합니다.
+  개별 대기의 자동 예매 선택과 운영사별 활성·인증 계정 조건이 함께 필요하며 결제는 직접 진행합니다.
+  활성화 당시 KORAIL 계정은 인증 상태였고 SRT 계정은 미연결이었습니다.
+  기존 자동 예매 대기 한 건은 새 관측 뒤 예약 요청 단계까지 진행했으나 `UNKNOWN`·
+  `RESERVATION_REQUEST_RESULT_UNKNOWN`으로 끝났습니다. 최초 공식 확인은 `INCONCLUSIVE`·
+  `official_read_unavailable`였으므로 좌석 확보나 예약 성공으로 보지 않으며, 기존 중복 방지와
+  읽기 전용 공식 재확인 절차를 유지합니다.
+- 사용자가 HTTPS 화면에서 최초 관리자 등록을 마쳤습니다. `AUTH_INITIAL_REGISTRATION_ENABLED=false`를
+  적용하고 운영 스크립트로 재생성한 뒤, 실제 API 프로세스의 설정과 `configured=true`·
+  `registration_allowed=false` 응답을 확인했습니다.
+- 최종 검증: `config --quiet`, 사용 프로필 전체 build·강제 재생성, migration·log-init 종료 0, 장기 서비스
+  12개 healthy, 스키마 `0042_protection_halt`, API·KORAIL·SRT `/readyz` HTTP 200, worker·scheduler
+  heartbeat와 TTL 120초 이내 갱신을 확인했습니다. Mac·VM의 loopback과 Windows의 실제 HTTPS 화면·JS·CSS·
+  인증 상태 API도 HTTP 200입니다. 컨테이너 이미지가 현재 태그와 일치하고 bind source가 실제 공유 경로인
+  것도 확인했습니다.
+- TAGO 도시 코드 16개 응답, 자동 예열된 새 역 캐시의 identity 350개·표시 역 279개와 VAPID 공개·비밀 키의
+  일치까지 확인했습니다. 후속 점검에서 KORAIL 계정 연결·공식 좌석 관측 성공은 확인했지만 예약 시도 세 건은
+  결과 불명입니다. 이 중 새 실제 테스트 한 건은 결과 확인 후 일시정지했습니다. 공식 예약 성립·SRT 계정 연결과 조회·OS Push 실제 기기 수신·새 앱 스택의 재부팅 후
+  복구는 별도 운영 확인 항목입니다. 최신 예매 진단은 이 문서 맨 위 기록을 따릅니다.
+- 이번 Dockerfile·회귀 테스트·운영 문서 변경은 Windows와 맥미니 작업 트리에 미커밋 상태로 보존합니다.
+  다음 Git 업데이트 전에는 변경을 확인하고 보관한 뒤 진행합니다.
 
 ## 업데이트와 재배포
 

@@ -281,6 +281,8 @@ KORAIL 예약 팝업 로그도 원문 제목·본문·버튼·DOM·URL을 저장
 control shape, dialog 수와 `none/dismiss_attempted/dismiss_succeeded/dismiss_failed`,
 `consent_accept_attempted/consent_accept_succeeded/consent_accept_failed` 같은 bounded action만
 기록합니다.
+미분류 예약 안내창의 진단도 제목·버튼 원문 대신 허용 목록의 종류 코드와 요소 수, 공식 구조 여부·자동 처리
+설정으로 제한합니다. 허용 목록에 없는 텍스트는 `other`로 기록하며 원문·해시를 추가하지 않습니다.
 
 예매 결과의 공개 API·SSE·화면은 provider 원문 reason이나 예외 문장을 전달하지 않습니다. 코드가 소유한 닫힌
 `result_reason_code`, 공식 확인 outcome·닫힌 `confirmation_diagnostic_code`·관측 시각, 완료된 재확인 횟수와 다음 재확인 시각을 전달합니다.

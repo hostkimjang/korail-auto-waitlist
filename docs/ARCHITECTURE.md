@@ -613,6 +613,29 @@ KORAIL browser source의 단발 예약 입력·결과 순수 정책은
 type을 호출 시점에 해석하는 호환 wrapper로 남습니다. 이 late-dispatch 계약 때문에 source class를 단순 alias
 facade로 바꾸지 않고, 독립 정책을 먼저 추출합니다.
 
+예매 도중 다시 나타난 공개 공지는 예약 안내창 판정 전에 처리합니다. 공식 검색 경로의
+`.ReactModal__Content .layerWrap.emer_pop` 구조만 별도로 검사하고, 기존의 검증된 `닫기/창닫기` control만
+한 번씩 누른 뒤 fresh snapshot을 읽습니다. 예약 안내창과 겹쳐 있어도 공지의 내용 링크·설문 참여·오늘
+그만 보기·예약 동의는 건드리지 않습니다. 예약 문맥에서는 일반 공지 fallback·Escape를 사용하지 않으며
+한 예약 시도에서 최대 5회 닫기로 제한합니다. 남은 다중·미분류 dialog는 기존처럼 중단합니다.
+
+예약 보호 판정은 `pydoll/reservation_protection.py`가 소유합니다. HTTP 200이라도 관측기가 검증한
+`business_macro_err1`은 보호 결과이며 DOM control을 조회하거나 누르기 전에 종료합니다. HTTP 상태,
+업무 JSON, 본문, 보이는 보호 surface를 구분하고 기존 화면 marker와 403·429 중단은 유지합니다.
+로그에는 원문·URL 대신 phase·닫힌 trigger/source/resource와 제한된 요소 수만 기록합니다.
+
+`button.reservbtn`의 `예매`는 연결·활성·가시 상태와 중앙 hit target을 확인한 뒤 기존 네이티브 마우스로
+누릅니다. 버튼이 가려져 있으면 요청 단계로 기록하지 않고 공지 처리 루프로 돌아갑니다. 버튼 자신의 click
+이벤트가 관측된 경우에만 `reservation_requested`를 남기며, 관측 listener는 읽은 직후 제거합니다.
+클릭·관측 전송이 불명확하면 재클릭 금지를 유지한 채 공식 결과 화면을 계속 판독하고, 끝까지 확인되지
+않으면 `UNKNOWN` fence를 유지합니다. 반대로 네이티브 입력이 완료되고, 연결된 대상의 listener가 click을
+받지 않았으며 다른 요소에 가려졌음이 확인될 때만 미전달로 판정해 공지 처리로 돌아갑니다. 예약 안내의
+확인 버튼에도 같은 검증을 적용해 가로막힌 입력이 안내 처리 1회를 소모하지 않게 합니다. 공개 공지는
+최초 snapshot 뒤 dialog 열거 시점에도 다시 확인해 늦게 생성된 공지를 예약 선택으로 오분류하지 않습니다.
+좌석 선택에도 같은 입력 검증을 적용합니다. 전달이 불명확하면 좌석 선택을 반복하지 않고, 예매 버튼에
+앞서 여정·열차·좌석 등급이 정확한 공식 보존 상태를 추가 확인합니다. 이 단계도 실제 운영사 예약 성립을
+증명하지 않으므로 공식 예약 내역의 양성 확인은 별도로 필요합니다.
+
 KORAIL Pydoll 예약 팝업의 닫힌 분류는
 `korail_sidecar/pydoll/reservation_dialog_policy.py`가 소유합니다. 공식 `role=dialog` 안의 유일한 제목·본문과
 visible control label을 메모리에서만 정규화하며, 예약 callback의 `이용안내/확인`과 예약 결과의
@@ -624,6 +647,12 @@ visible control label을 메모리에서만 정규화하며, 예약 callback의 
 기존 예약 경계의 `예약내역확인/다른여정예약`, 다중·추가 control·구조 또는 문구가 달라진 dialog는 어떤
 버튼도 누르지 않고 manual-action 결과와 읽기 전용 공식 예약 목록 확인으로 넘깁니다. 로그에는
 원문 제목·본문·URL 대신 phase·닫힌 kind·control shape·dialog count·action enum만 기록합니다.
+
+공식 안내 조치로 정상 반환한 `ACTION_REQUIRED`·`CONSENT_REQUIRED`는 인증 실패가 아니므로 현재 계정 세대의
+인증 세션을 보존해 읽기 전용 공식 예약 내역 확인에 사용합니다. 요청 뒤 불명확한 결과의 durable fence와
+재예약 금지는 유지합니다. 보호·인증 실패·취소·브라우저 예외·전송 결과 불명은 기존처럼 세션을 폐기합니다.
+미분류 안내창은 원문을 남기지 않고 닫힌 제목·control 종류, 제목·본문 요소 수, 공식 구조 여부와 자동 처리
+설정만 추가로 기록해 선택자 변화와 지원하지 않는 행동을 구분합니다.
 
 KORAIL browser sidecar의 process-local HTTP client는 `korail_sidecar/client.py`가 canonical owner입니다. 정확한
 내부 origin 또는 test fixture origin만 허용하고 redirect·proxy 환경 상속을 끈 채 search·login·session·예약·

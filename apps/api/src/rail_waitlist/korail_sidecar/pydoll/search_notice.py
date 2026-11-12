@@ -48,7 +48,8 @@ _COMMON_JS = r"""
   };
   const dialogs = Array.from(document.querySelectorAll(
     '[role="dialog"], dialog[open], [aria-modal="true"]'
-  )).filter(visible);
+  )).filter(visible).filter(dialog => typeof noticeScope === 'undefined'
+    || noticeScope !== 'reservation' || dialog.querySelector('.layerWrap.emer_pop'));
   if (dialogs.length === 0) return 'absent';
   if (location.protocol !== 'https:'
       || !['www.korail.com', 'korail.com'].includes(location.hostname)
@@ -103,10 +104,7 @@ _COMMON_JS = r"""
   };
 """
 
-OBSERVE_NOTICE_SCRIPT = (
-    "(() => {"
-    + _COMMON_JS
-    + r"""
+_STRICT_NOTICE_BODY = r"""
   const candidates = [];
   for (const dialog of dialogs) {
     const layers = dialog.querySelectorAll('.layerWrap.emer_pop');
@@ -169,6 +167,9 @@ OBSERVE_NOTICE_SCRIPT = (
     control_count: controls.length,
   };
 })()"""
+OBSERVE_NOTICE_SCRIPT = "(() => {" + _COMMON_JS + _STRICT_NOTICE_BODY
+RESERVATION_NOTICE_SCRIPT = (
+    "(() => { const noticeScope = 'reservation';" + _COMMON_JS + _STRICT_NOTICE_BODY
 )
 
 # Research-grounded relaxed pass. A visible aria-modal dialog (or native open
@@ -359,11 +360,13 @@ async def dismiss_public_search_notices(
     sleep: Callable[[float], Awaitable[None]],
     timeout_seconds: float,
     report_unrecognized: NoticeReportSink | None = None,
+    context: Literal["search", "reservation"] = "search",
 ) -> bool:
     deadline = monotonic() + min(5.0, timeout_seconds)
     closed_keys: set[str] = set()
     closed_methods: list[str] = []
     last_shape = ""
+    strict_script = RESERVATION_NOTICE_SCRIPT if context == "reservation" else OBSERVE_NOTICE_SCRIPT
 
     def report(stage: str, method: str, *, shape: str = "") -> None:
         if report_unrecognized is not None:
@@ -378,11 +381,11 @@ async def dismiss_public_search_notices(
 
     async def next_observation() -> tuple[NoticeObservation, str, str, str]:
         nonlocal last_shape
-        strict = await _observe(
-            execute_script, OBSERVE_NOTICE_SCRIPT, accepted="public_search_notice"
-        )
+        strict = await _observe(execute_script, strict_script, accepted="public_search_notice")
         if strict.state in ("absent", "public_search_notice"):
-            return strict, OBSERVE_NOTICE_SCRIPT, "public_search_notice", "strict_close_button"
+            return strict, strict_script, "public_search_notice", "strict_close_button"
+        if context == "reservation":
+            return strict, strict_script, "public_search_notice", "strict_close_button"
         if strict.shape:
             last_shape = strict.shape
             fallback = await _observe(
@@ -474,3 +477,8 @@ async def dismiss_public_search_notices(
                 )
                 raise BrowserSourceUnavailable("search_notice_persisted")
             await sleep(0.1)
+        if context == "reservation":
+            # Re-read the booking surface after each exact public notice dismissal.
+            # Its other dialogs belong to the reservation policy and stay untouched.
+            logger.info("KORAIL event=search_notice_dismissed strict=1 fallback=0")
+            return True

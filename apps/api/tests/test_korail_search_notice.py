@@ -16,12 +16,17 @@ from rail_waitlist.korail_sidecar.browser_contracts import (
 )
 from rail_waitlist.korail_sidecar.browser_service_availability import BrowserProviderUnavailable
 from rail_waitlist.korail_sidecar.pydoll.page_contracts import PydollPageSnapshot, PydollTrainRow
+from rail_waitlist.korail_sidecar.pydoll.reservation_driver import (
+    _RESERVATION_CLICK_OBSERVATION_SCRIPT,
+    _RESERVATION_CLICK_PREPARE_SCRIPT,
+)
 from rail_waitlist.korail_sidecar.pydoll.search_notice import (
     CLOSE_SELECTOR,
     FALLBACK_CLOSE_SELECTOR,
     FALLBACK_OBSERVE_SCRIPT,
     MAX_NOTICE_CLOSE_ACTIONS,
     OBSERVE_NOTICE_SCRIPT,
+    RESERVATION_NOTICE_SCRIPT,
     dismiss_public_search_notices,
 )
 
@@ -618,7 +623,7 @@ async def test_new_public_notice_content_is_closed_using_real_dom(
         await page.close()
 
 
-async def dismiss_fixture_notices(page):
+async def dismiss_fixture_notices(page, *, context="search"):
     async def execute(script, *, return_by_value):
         assert return_by_value
         return script_result(await page.evaluate(script))
@@ -634,7 +639,79 @@ async def dismiss_fixture_notices(page):
         monotonic=time.monotonic,
         sleep=asyncio.sleep,
         timeout_seconds=5,
+        context=context,
     )
+
+
+async def test_reservation_notice_closes_only_public_popup_over_booking_dialog(notice_browser):
+    booking = """<div role="dialog" aria-modal="true" id="booking"
+      style="position:fixed;inset:30px;background:white;z-index:5">
+      <div class="tit_wrap"><h1 class="tit">이용안내</h1></div>
+      <div class="confirm_message">승차할 열차를 확인해 주세요.</div>
+      <button onclick="window.bookingClicks=(window.bookingClicks||0)+1">확인</button></div>"""
+    public = notice_markup(
+        '<img alt="운행 공지">',
+        extra='<input type="checkbox">오늘 그만 보기'
+        '<button onclick="window.surveyClicks=(window.surveyClicks||0)+1">설문조사 참여</button>',
+    )
+    page = await notice_fixture_page(notice_browser, booking + public)
+    try:
+        assert (await page.evaluate(RESERVATION_NOTICE_SCRIPT))["state"] == "public_search_notice"
+        assert await dismiss_fixture_notices(page, context="reservation") is True
+        assert await page.locator("#booking").count() == 1
+        assert await page.evaluate("window.bookingClicks || 0") == 0
+        assert await page.evaluate("window.surveyClicks || 0") == 0
+        assert await page.evaluate(RESERVATION_NOTICE_SCRIPT) == "absent"
+    finally:
+        await page.close()
+
+
+async def test_reservation_context_never_falls_back_to_generic_dialog_dismissal(notice_browser):
+    page = await notice_fixture_page(notice_browser, generic_modal_markup("예약 조치 안내"))
+    try:
+        assert await dismiss_fixture_notices(page, context="reservation") is False
+        assert await page.locator('[role="dialog"]').count() == 1
+    finally:
+        await page.close()
+
+
+async def test_reservation_dispatch_never_clicks_through_popup_using_real_dom(notice_browser):
+    page = await notice_fixture_page(
+        notice_browser,
+        """<button class="reservbtn" style="position:fixed;left:30px;top:30px"
+          onclick="window.requests=(window.requests||0)+1">예매</button>
+        <div id="cover" style="position:fixed;inset:0;background:white;z-index:20"></div>""",
+    )
+    dispatch = (
+        "(() => { const button = document.querySelector('button.reservbtn'); return ("
+        + _RESERVATION_CLICK_PREPARE_SCRIPT
+        + ").call(button); })()"
+    )
+    try:
+        assert await page.evaluate(dispatch) == "covered"
+        assert await page.evaluate("window.requests || 0") == 0
+        await page.locator("#cover").evaluate("node => node.remove()")
+        assert await page.evaluate(dispatch) == "ready"
+        await page.evaluate("""() => {const cover=document.createElement('div');cover.id='late';
+          cover.style='position:fixed;inset:0;background:white;z-index:20';
+          document.body.append(cover);} """)
+        await page.mouse.click(50, 40)
+        observed = dispatch.replace(
+            _RESERVATION_CLICK_PREPARE_SCRIPT, _RESERVATION_CLICK_OBSERVATION_SCRIPT
+        )
+        assert await page.evaluate(observed) == "intercepted"
+        assert await page.evaluate("window.requests || 0") == 0
+        await page.locator("#late").evaluate("node => node.remove()")
+        assert await page.evaluate(dispatch) == "ready"
+        await page.locator("button.reservbtn").click()
+        observed = dispatch.replace(
+            _RESERVATION_CLICK_PREPARE_SCRIPT, _RESERVATION_CLICK_OBSERVATION_SCRIPT
+        )
+        assert await page.evaluate(observed) == "dispatched"
+        assert await page.evaluate(observed) == "unconfirmed"
+        assert await page.evaluate("window.requests") == 1
+    finally:
+        await page.close()
 
 
 async def test_stacked_public_notices_close_topmost_then_next_using_real_dom(notice_browser):

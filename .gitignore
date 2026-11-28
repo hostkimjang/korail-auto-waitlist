@@ -1,6 +1,7 @@
 .env
 .env.*
 !.env.example
+!.env.daily-check.example
 secrets/
 !infra/secrets/
 !infra/secrets/*.example
@@ -53,3 +54,4 @@ id_rsa*
 id_ed25519*
 logs/*
 !logs/README.md
+logs-daily-check/

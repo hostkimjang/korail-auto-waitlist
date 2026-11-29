@@ -814,10 +814,13 @@ production sidecar의 `/readyz`는 브라우저 준비 상태뿐 아니라 공�
 고정 key `rail-waitlist:korail:provider-admission:v1`에는 계정 정보 없이 닫힌 이유·UTC 종료 시각·실제
 로그인 5xx 횟수를 저장합니다. Lua는 Redis `TIME`으로 읽고 원자적으로 가장 늦은 종료 시각을 보존하며,
 같은 시각에는 보호 이유를 우선합니다. 실제 로그인 5xx는 최대 세 단계 300→600→900초, 조회의 공식
-서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출
-제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 그대로 적용하며 기존의 더 긴 대기를 줄이지
+서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하되
+KORAIL 공통 대기(로그인·조회·예약 공유)의 연속 보호·레이트리밋 판정에는 6시간→12시간→24시간 상승 하한을
+적용합니다. 승격 단계는 고정 key `rail-waitlist:korail:protection-escalation:v1`(TTL 7일)에 영속돼 재시작을
+견디고, 새 공식 인증 성공만 리셋합니다(조회 성공은 리셋하지 않습니다). 호출
+제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 적용하며 기존의 더 긴 대기를 줄이지
 않습니다. 예전의 900초 하한은 사용하지 않습니다. 새 공식
-인증 성공은 횟수만 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
+인증 성공은 횟수와 승격 단계를 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
 실제 갱신 뒤 hash TTL은 1일이며 읽기는 갱신하지 않습니다.
 
 저장된 계정의 `last_auth_status=authenticated`와 현재 keepalive 결과는 구분합니다. 그 상태의 계정이

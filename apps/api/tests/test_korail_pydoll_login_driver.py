@@ -1997,7 +1997,11 @@ async def test_background_login_inside_the_submission_interval_never_opens_the_l
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     now = [1_700_000_000.0]
-    pacer = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    pacer = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     await pacer.record_login_submission()
     now[0] += 1777
     probe = AsyncMock(return_value=False)

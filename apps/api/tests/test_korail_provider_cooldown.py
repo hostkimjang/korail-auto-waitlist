@@ -7,6 +7,7 @@ import pytest
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     KEY,
     LOGIN_SUBMISSION_KEY,
+    PROTECTION_ESCALATION_KEY,
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
     RedisProviderCooldown,
@@ -66,30 +67,40 @@ async def test_protection_max_deadline_is_not_shortened_by_queries_or_login() ->
         await hold.check()
     assert (caught.value.reason, caught.value.retry_after_seconds) == (
         "provider_access_restricted",
-        890,
+        21_600 - 10,
     )
-    now[0] += 890
+    now[0] += 21_590
     await hold.check()
 
 
-async def test_protection_hold_uses_configured_seconds_without_a_fifteen_minute_floor() -> None:
+async def test_protection_holds_escalate_six_twelve_twentyfour_and_reset_on_success() -> None:
     now = [1_700_000_000.0]
     hold = MemoryProviderCooldown(clock=lambda: now[0], protection_seconds=90)
-    await hold.protection_detected()
+    for expected in (21_600, 43_200, 86_400, 86_400):
+        await hold.protection_detected()
+        with pytest.raises(ProviderCooldownDeferred) as caught:
+            await hold.check()
+        assert (caught.value.reason, caught.value.retry_after_seconds) == (
+            "provider_access_restricted",
+            expected,
+        )
+        now[0] += expected
+    # A caller interval above the current ladder rung still wins; below it the rung
+    # floors the hold so a protected account is never re-admitted on a short timer.
+    await hold.authentication_succeeded()
+    await hold.protection_detected(43_200)
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await hold.check()
-    assert (caught.value.reason, caught.value.retry_after_seconds) == (
-        "provider_access_restricted",
-        90,
-    )
-    now[0] += 90
-    await hold.check()
+    assert caught.value.retry_after_seconds == 43_200
 
-    # An explicit caller interval may be shorter than the default but never below 60s.
+
+async def test_protection_hold_never_falls_below_the_escalation_floor() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(clock=lambda: now[0], protection_seconds=90)
     await hold.protection_detected(5)
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await hold.check()
-    assert caught.value.retry_after_seconds == 60
+    assert caught.value.retry_after_seconds == 21_600
 
 
 @pytest.mark.parametrize("seconds", [59, 86401, True, 60.0])
@@ -106,17 +117,29 @@ class _RedisFixture:
         self.deadline = 0
         self.reason = "provider_unavailable"
         self.count = 0
+        self.protection_step = 0
         self.failed = False
         self.row = None
         self.operations = []
+        self.escalation_operations: list[str] = []
         self.closed = 0
 
-    async def execute_command(
-        self, command, script, number, key, operation, seconds, minimum_count, reason
-    ):
+    async def execute_command(self, command, script, number, key, operation, *rest):
         assert command == "EVAL"
-        seconds, minimum_count = int(seconds), int(minimum_count)
-        assert number == 1 and key == KEY
+        assert number == 1
+        if key == PROTECTION_ESCALATION_KEY:
+            assert len(rest) == 0 and "step" in script
+            self.escalation_operations.append(operation)
+            if self.failed:
+                raise ConnectionError("fixture transport unavailable")
+            if operation == "bump":
+                self.protection_step = min(3, self.protection_step + 1)
+                return self.protection_step
+            assert operation == "reset"
+            self.protection_step = 0
+            return 0
+        assert key == KEY and len(rest) == 3
+        seconds, minimum_count, reason = int(rest[0]), int(rest[1]), rest[2]
         assert "redis.call('TIME')" in script and "candidate > deadline" in script
         assert "redis.call('PEXPIRE', KEYS[1], 86400000)" in script
         self.operations.append(operation)
@@ -161,15 +184,34 @@ async def test_new_redis_owner_reads_persisted_hold_and_login_sequence() -> None
     assert redis.operations == ["login", "read", "login", "read"]
 
 
-async def test_redis_protection_hold_persists_the_configured_interval() -> None:
+async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
     redis = _RedisFixture()
     await RedisProviderCooldown(redis, protection_seconds=120).protection_detected()
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await RedisProviderCooldown(redis).check()
     assert (caught.value.reason, caught.value.retry_after_seconds) == (
         "provider_access_restricted",
-        120,
+        21_600,
     )
+    assert redis.escalation_operations == ["bump"]
+
+
+async def test_redis_protection_escalation_ladder_survives_restarts_and_resets() -> None:
+    redis = _RedisFixture()
+    for expected in (21_600, 43_200, 86_400):
+        await RedisProviderCooldown(redis, protection_seconds=90).protection_detected()
+        with pytest.raises(ProviderCooldownDeferred) as caught:
+            await RedisProviderCooldown(redis, protection_seconds=90).check()
+        assert caught.value.retry_after_seconds == expected
+        redis.now += expected
+    await RedisProviderCooldown(redis, protection_seconds=90).authentication_succeeded()
+    assert redis.protection_step == 0
+    assert redis.escalation_operations == ["bump", "bump", "bump", "reset"]
+    redis.now += 3 * 86_400
+    await RedisProviderCooldown(redis, protection_seconds=90).protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis, protection_seconds=90).check()
+    assert caught.value.retry_after_seconds == 21_600
 
 
 async def test_redis_read_failure_defers_without_observation_or_writes() -> None:
@@ -183,7 +225,11 @@ async def test_redis_read_failure_defers_without_observation_or_writes() -> None
 
 async def test_login_submission_interval_paces_only_inside_the_window() -> None:
     now = [1_700_000_000.0]
-    hold = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     await hold.admit_login_submission()
     await hold.record_login_submission()
     now[0] += 600
@@ -203,6 +249,35 @@ async def test_login_submission_interval_zero_never_defers() -> None:
     hold = MemoryProviderCooldown()
     await hold.record_login_submission()
     await hold.admit_login_submission()
+
+
+@pytest.mark.parametrize(
+    ("rng_value", "expected_interval"),
+    [(0.0, 1800), (0.5, 2160), (1.0, 2520)],
+)
+async def test_login_submission_jitter_stays_in_the_sampled_band(
+    rng_value: float, expected_interval: int
+) -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        jitter_rng=lambda: rng_value,
+    )
+    await hold.record_login_submission()
+    assert hold.effective_login_submission_interval() == expected_interval
+    now[0] += expected_interval - 1
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.admit_login_submission()
+    assert caught.value.retry_after_seconds == 1
+    now[0] += 1
+    await hold.admit_login_submission()
+
+
+@pytest.mark.parametrize("ratio", [-0.1, 0.6, True, "0.2"])
+def test_login_submission_jitter_ratio_rejects_out_of_range_values(ratio) -> None:
+    with pytest.raises(ValueError):
+        MemoryProviderCooldown(login_submission_jitter_ratio=ratio)
 
 
 @pytest.mark.parametrize("seconds", [-1, 7201, True, 1800.0])
@@ -292,7 +367,11 @@ async def test_redis_login_submission_unknown_history_fails_closed(row) -> None:
 
 async def test_redis_login_submission_record_failure_still_paces_this_process() -> None:
     redis = _LoginLedgerFixture()
-    hold = RedisProviderCooldown(redis, login_submission_min_interval_seconds=1800)
+    hold = RedisProviderCooldown(
+        redis,
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     redis.failed = True
     await hold.record_login_submission()
     redis.failed = False

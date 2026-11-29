@@ -820,12 +820,14 @@ production sidecar의 `/readyz`는 브라우저 준비 상태뿐 아니라 공�
 인증 성공은 횟수만 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
 실제 갱신 뒤 hash TTL은 1일이며 읽기는 갱신하지 않습니다.
 
-저장된 계정의 `last_auth_status=authenticated`와 현재 keepalive 결과는 구분합니다. 그 상태의 계정이
-실제 예열에서 `provider_blocked`를 받으면 session manager는 provider·credential generation·저장 auth
-revision을 기록하고, 같은 revision의 다음 로그인은 보호 backoff(1800초에서 시작해 반복마다 두 배, 최대
-7200초)가 지난 뒤에만 제출합니다. 그동안 좌석 관측은 인증 대기로 멈춥니다. 자동 재시도가 성공하거나
-새로운 저장 revision·계정 세대 또는 재사용 가능한 같은 세대의 공식 양성 session이 확인되면 이 중단을
-벗어납니다. 과거 성공 이력을 다시 쓰거나 공통 대기를 삭제하지 않습니다.
+실제 예열에서 `last_auth_status=authenticated` 상태의 계정이 `provider_blocked`를 받으면 session manager는
+provider·credential generation·저장 auth revision을 기록하고 같은 쓰기로 저장 행의 상태를
+`provider_blocked`로 강등합니다. 마지막 성공 인증 기록인 `last_authenticated_at`은 유지되고 강등은
+`updated_at`을 회전시키지 않으므로 정지는 결려 있던 revision을 그대로 유지합니다. 같은 revision의 다음
+로그인은 보호 backoff(1800초에서 시작해 반복마다 두 배, 최대 7200초)가 지난 뒤에만 제출합니다. 강등된
+상태는 자동 예매 게이트를 닫으므로 그동안 새 예매는 배정되지 않고 좌석 관측은 인증 대기로 멈춥니다. 자동
+재시도가 성공해 `authenticated`를 다시 쓰거나 새로운 저장 revision·계정 세대 또는 재사용 가능한 같은
+세대의 공식 양성 session이 확인되면 이 중단을 벗어납니다. 공통 대기를 삭제하지 않습니다.
 이 중단은 `rail_provider_accounts`의 halt 컬럼 쌍(정지된 credential generation과 중단 당시 revision의
 micros)으로 저장되어 API 재시작을 견디며, 재시작 후 최초 예열은 정지를 복원해 첫 보호 backoff를 먼저
 기다립니다. 정지는 저장된 행의 revision과 정확히 일치할 때만 유효하므로, 어떤 인증 쓰기든 `updated_at`을

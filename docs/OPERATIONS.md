@@ -1286,7 +1286,11 @@ v1.2.4부터 Pydoll의 실제 공식 검색 XHR·Fetch에서 확인한 HTTP 500~
 한 번의 공식 조회에서 열차·좌석 결과가 돌아오는지 확인합니다. 일반 타임아웃의 조건별 backoff는 그대로입니다.
 
 계정에 저장된 `last_auth_status=authenticated`는 마지막 인증 확인의 기록입니다. 현재 sidecar의
-`session_state`·`locally_reusable`·generation도 함께 확인해야 합니다. 저장된 상태가 인증 완료여도
+`session_state`·`locally_reusable`·generation도 함께 확인해야 합니다. 코레일 보호 응답으로 keepalive
+로그인이 정지되면 정지 기록이 저장 상태를 같은 쓰기로 `provider_blocked`로 강등하고 자동 예매 게이트를
+닫습니다. 저장 상태에 `authenticated`가 떠 있다는 사실만으로 보호가 해제되었다고 판단하지 말고
+`/api/v1/provider-runtime-status`의 `protection_halted`와 sidecar 세션 상태를 함께 확인합니다. 저장된
+상태가 인증 완료여도
 현재 세션이 `auth_required`이면 공식 예약 내역에 접근할 수 있다는 뜻이 아닙니다. 공식 확인이
 `official_read_unavailable`로 끝나면 예약 부재로 확정하거나 결과 불명 제약을 직접 해제하지 않습니다.
 실제 예약 재검증은 현재 공식 예약·발권 내역 확인, 기존 대기의 승인된 rearm, 새 공식 좌석 관측,

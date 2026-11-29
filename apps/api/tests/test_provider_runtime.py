@@ -13,6 +13,7 @@ from rail_waitlist.domain import Provider, ReservationPolicy, WatchStatus
 from rail_waitlist.models import RailProviderAccount, Watch, WatchTransitionHistory
 from rail_waitlist.provider_account_management.application import (
     clear_provider_protection_halt,
+    has_authenticated_provider_account,
     record_provider_protection_halt,
 )
 from rail_waitlist.provider_account_management.models import auth_revision_micros
@@ -238,17 +239,22 @@ async def test_startup_prewarm_recovers_enabled_auth_required_account_and_watch(
 
 
 @pytest.mark.parametrize(
-    ("outcome", "registry_status"),
+    ("outcome", "registry_status", "expected_status"),
     [
-        (ProviderLoginVerificationOutcome.AUTH_REQUIRED, "auth_required"),
-        (ProviderLoginVerificationOutcome.PROVIDER_BLOCKED, "provider_blocked"),
-        (ProviderLoginVerificationOutcome.FAILED, "failed"),
+        (ProviderLoginVerificationOutcome.AUTH_REQUIRED, "auth_required", "authenticated"),
+        (
+            ProviderLoginVerificationOutcome.PROVIDER_BLOCKED,
+            "provider_blocked",
+            "provider_blocked",
+        ),
+        (ProviderLoginVerificationOutcome.FAILED, "failed", "authenticated"),
     ],
 )
-async def test_startup_prewarm_failure_does_not_demote_authenticated_account(
+async def test_startup_prewarm_failure_preserves_last_success_record(
     app,
     outcome: ProviderLoginVerificationOutcome,
     registry_status: str,
+    expected_status: str,
 ) -> None:
     successful_at = datetime.now(UTC) - timedelta(hours=1)
     async with app.state.test_session_factory() as session:
@@ -291,7 +297,9 @@ async def test_startup_prewarm_failure_does_not_demote_authenticated_account(
             select(RailProviderAccount).where(RailProviderAccount.provider == Provider.KORAIL)
         )
         assert account is not None
-        assert account.last_auth_status == "authenticated"
+        # A protection verdict demotes the stored status; other failures leave the last
+        # known status untouched. Every failure keeps the success record and revision.
+        assert account.last_auth_status == expected_status
         assert account.last_authenticated_at is not None
         assert account.last_authenticated_at.replace(tzinfo=UTC) == successful_at
         assert account.updated_at.replace(tzinfo=UTC) == successful_at
@@ -1130,7 +1138,8 @@ async def test_authenticated_revision_paces_keepalive_after_protection_verdict(a
     async with app.state.test_session_factory() as session:
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None
-        assert account.last_auth_status == "authenticated"
+        # The protection verdict demotes the stored status while the halt fence exists.
+        assert account.last_auth_status == "provider_blocked"
 
 
 @pytest.mark.parametrize("change", ["credential_generation", "auth_revision"])
@@ -1170,11 +1179,16 @@ async def test_positive_sidecar_session_lifts_protection_halt(app) -> None:
     verifier.snapshots[Provider.KORAIL] = runtime_snapshot(
         Provider.KORAIL, credential_generation="9", remaining_seconds=1_500.0
     )
-    assert await _tick(app, verifier, registry) == 0
+    # The demoted row recovers through the reusable-session path: the positive session
+    # is persisted as an authenticated record without another external login, which also
+    # drops the process-local fence and the protection retry clock.
+    assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
     assert registry.outcome_for(Provider.KORAIL) == "authenticated"
     assert registry.protection_halted_revisions == {}
 
-    # Once the official session lapses, ordinary keepalive recovery resumes.
+    # Once the official session lapses, ordinary keepalive recovery resumes without
+    # waiting out the protection backoff the halt had started.
     verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
     verifier.outcomes[Provider.KORAIL] = ProviderLoginVerificationOutcome.AUTHENTICATED
     assert await _tick(app, verifier, registry) == 1
@@ -1660,7 +1674,9 @@ async def test_keepalive_protection_verdict_persists_halt_across_restart(app) ->
 
     row = await _halt_row(app)
     assert row is not None
-    assert row.last_auth_status == "authenticated"
+    # The halt write demotes the stored status in the same statement as the fence, so
+    # stored-status consumers (dispatch gate, read models) see the block immediately.
+    assert row.last_auth_status == "provider_blocked"
     assert row.protection_halt_credential_version == 9
     assert row.protection_halt_revision_micros is not None
 
@@ -1676,7 +1692,60 @@ async def test_keepalive_protection_verdict_persists_halt_across_restart(app) ->
     row = await _halt_row(app)
     assert row is not None
     assert row.protection_halt_credential_version == 9
+    assert row.last_auth_status == "provider_blocked"
+
+
+async def test_keepalive_protection_verdict_demotes_status_and_closes_dispatch_gate(
+    app,
+) -> None:
+    """The incident contract: a protection verdict must be visible on the account row.
+
+    Before this behavior the keepalive verdict only wrote the halt pair, so the row
+    kept reading ``authenticated`` for days while every login failed, and consumers of
+    the stored status — the reservation dispatch gate above all — treated the blocked
+    account as usable.
+    """
+    await _seed_account(app, auth_status="authenticated")
+    last_authenticated_at = datetime.now(UTC) - timedelta(hours=2)
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(
+            select(RailProviderAccount).where(RailProviderAccount.provider == Provider.KORAIL)
+        )
+        assert account is not None
+        account.last_authenticated_at = last_authenticated_at
+        await session.commit()
+
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    assert await _tick(app, verifier, registry) == 1
+
+    row = await _halt_row(app)
+    assert row is not None
+    assert row.last_auth_status == "provider_blocked"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(
+            select(RailProviderAccount).where(RailProviderAccount.provider == Provider.KORAIL)
+        )
+        assert account is not None
+        # The last successful authentication record survives the demotion.
+        assert account.last_authenticated_at is not None
+        assert account.last_authenticated_at.replace(tzinfo=UTC) == last_authenticated_at
+        # The reservation dispatch gate reads the stored status and must now be closed.
+        assert await has_authenticated_provider_account(session, Provider.KORAIL) is False
+
+    # The next successful automatic login restores both the status and the gate.
+    verifier.outcomes[Provider.KORAIL] = ProviderLoginVerificationOutcome.AUTHENTICATED
+    _clear_backoff(registry)
+    assert await _tick(app, verifier, registry) == 1
+    row = await _halt_row(app)
+    assert row is not None
     assert row.last_auth_status == "authenticated"
+    assert row.protection_halt_credential_version is None
+    async with app.state.test_session_factory() as session:
+        assert await has_authenticated_provider_account(session, Provider.KORAIL) is True
 
 
 async def test_halted_keepalive_retry_success_lifts_halt_and_resumes_watch(app) -> None:
@@ -1776,15 +1845,18 @@ async def test_official_positive_session_clears_persisted_halt(app) -> None:
         credential_generation="9",
         remaining_seconds=1_500.0,
     )
-    assert await _tick(app, verifier, restarted) == 0
+    # The demoted row recovers through the reusable-session path: the positive session
+    # is persisted as a fresh authenticated record, which clears the halt pair.
+    assert await _tick(app, verifier, restarted) == 1
     assert restarted.outcome_for(Provider.KORAIL) == "authenticated"
 
     after = await _halt_row(app)
     assert after is not None
     assert after.protection_halt_credential_version is None
     assert after.protection_halt_revision_micros is None
-    # The positive evidence stands on the same revision; clearing must not rotate it.
-    assert after.updated_at == before.updated_at
+    # The authenticated write is newer authentication evidence, so it rotates the row
+    # revision and expires the fence it clears.
+    assert after.updated_at != before.updated_at
     assert after.last_auth_status == "authenticated"
     async with app.state.test_session_factory() as session:
         watch = await session.get(Watch, watch_id)
@@ -1812,6 +1884,12 @@ async def test_persisted_halt_expires_when_row_revision_rotates(app) -> None:
         await session.commit()
 
     restarted = ProviderRuntimePrewarmRegistry(completed=True)
+    # The halt pair expired with the rotation, but the demoted status remains, so the
+    # first tick after the restart seeds the protection backoff instead of logging in
+    # immediately. This keeps a lost retry clock from hammering a protected provider.
+    assert await _tick(app, verifier, restarted) == 0
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    _clear_backoff(restarted)
     assert await _tick(app, verifier, restarted) == 1
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
 
@@ -1838,6 +1916,8 @@ async def test_protection_halt_persistence_helpers_use_revision_compare_and_swap
     assert recorded is False
     row = await _halt_row(app)
     assert row is not None and row.protection_halt_credential_version is None
+    # A stale verdict must not demote the stored status either.
+    assert row.last_auth_status == "authenticated"
 
     async with app.state.test_session_factory() as session:
         recorded = await record_provider_protection_halt(
@@ -1851,6 +1931,9 @@ async def test_protection_halt_persistence_helpers_use_revision_compare_and_swap
     assert row is not None
     assert row.protection_halt_credential_version == 9
     assert row.updated_at == stored_updated_at
+    # The halt write demotes the status in the same statement without rotating the
+    # revision it fences, so the fence stays active on the identical row revision.
+    assert row.last_auth_status == "provider_blocked"
 
     async with app.state.test_session_factory() as session:
         cleared = await clear_provider_protection_halt(
@@ -1874,6 +1957,9 @@ async def test_protection_halt_persistence_helpers_use_revision_compare_and_swap
     assert row is not None
     assert row.protection_halt_credential_version is None
     assert row.updated_at == stored_updated_at
+    # Clearing the fence is not authentication evidence; promoting the status back to
+    # authenticated is the authenticated write's job, so the demotion stays.
+    assert row.last_auth_status == "provider_blocked"
 
 
 async def _seed_watch(
@@ -2045,13 +2131,19 @@ async def test_keepalive_on_a_halted_revision_clears_the_halt_and_probes(app) ->
     verifier.snapshots[Provider.KORAIL] = _idle_ready_snapshot(1_200.0)
     restarted = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=900)
 
-    # A locally reusable session of this generation lifts the halt as before, and the due
-    # keepalive is not parked behind the protection backoff the halt would otherwise start.
+    # The demoted row recovers through the reusable-session path: the positive session
+    # lifts the halt and the stored demotion immediately, and on the following tick the
+    # due keepalive probe runs like for any authenticated account — it is not parked
+    # behind the protection backoff the halt had started.
+    assert await _tick(app, verifier, restarted) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert restarted.outcome_for(Provider.KORAIL) == "authenticated"
     assert await _tick(app, verifier, restarted) == 1
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
     assert restarted.protection_halted_revisions == {}
     cleared = await _halt_row(app)
     assert cleared is not None and cleared.protection_halt_credential_version is None
+    assert cleared.last_auth_status == "authenticated"
 
 
 @pytest.mark.parametrize("value", [-1, 1, 299, 3_601])

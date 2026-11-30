@@ -1317,6 +1317,15 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 브라우저 언어를 추가하고, Pydoll 내장 humanize로 로그인 키 간격과 마우스 경로를 사람 입력 범위에
 가깝게 맞춥니다. 외부 입력 흉내 도구나 다른 브라우저 엔진으로는 탐색하지 않습니다.
 
+같은 증상 계열의 조사(t_58223c04)에서 DynaPath 지문이 `Error.prepareStackTrace` 스택 직렬화를
+읽는 것을 확인하고, Pydoll이 관리하는 모든 탭에 Document-start 정화 스크립트를 기본 주입합니다.
+정화는 CDP evaluate가 남기는 빈 스크립트 URL 프레임 같은 주입 흔적만 제거하고 페이지 자체 트랩은
+그대로 동작시킵니다. 로그인 경로는 실측 결과 `Runtime.enable`·`Log.enable`을 보내지 않으므로
+개발자도구 열림과의 공통점이라 지목된 도메인 활성화 자체는 건드리지 않습니다. 주입 실패는
+`KORAIL CDP stack stealth installation failed`(또는 `was not acknowledged`) 경고로만 남고
+로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 스텔스 자체의 실로그인 효과(8002/macro_err1
+회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
+
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서
 확인됐지만 v1.2.5에서는 최종 결과가 인증 필요로 축약됐습니다. v1.2.6은 정상 화면의 로그인 제출 직전에

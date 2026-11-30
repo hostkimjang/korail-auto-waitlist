@@ -1,0 +1,280 @@
+"""Regression contract for CDP stack stealth (card t_58223c04).
+
+Everything here runs against isolated Chromium plus a loopback mock page (no
+railway contact). The mock page keeps a persistent ``Error.prepareStackTrace``
+trap that records every stack serialization, mirroring the DynaPath probe:
+
+* the bare pydoll connection (the pre-fix login driver connection) leaks CDP
+  frames with an empty script URL into those recorded stacks ("trap fires");
+* the production lifecycle installs a Document-start sanitizer so the recorded
+  stacks contain only frames with the real page URL ("trap does not fire").
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
+    STACK_TRACE_STEALTH_SOURCE,
+    install_stack_trace_stealth,
+    parse_stealth_identifier,
+    remove_stack_trace_stealth,
+)
+from rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle import (
+    PydollChromiumLifecycle,
+    _load_pydoll_runtime,
+    configure_chromium_options,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "dynapath_trap_mock.html"
+SCRIPT_SERIAL = (
+    "window.__dp.scriptSerial('dp-inside');"
+    " return JSON.stringify(window.__dp.calls[window.__dp.calls.length - 1]);"
+)
+
+
+@contextmanager
+def serve_trap_page() -> Iterator[str]:
+    body = FIXTURE.read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server naming
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # noqa: N802 - http.server naming
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            payload = b'{"result":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}/"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def install_send_log(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record every CDP method pydoll actually sends through ConnectionHandler."""
+
+    from pydoll.connection.connection_handler import ConnectionHandler
+
+    original = ConnectionHandler.execute_command
+    sent: list[dict[str, Any]] = []
+
+    async def spy(self: Any, command: dict[str, Any], timeout: int = 60) -> Any:
+        sent.append({"method": command.get("method")})
+        return await original(self, command, timeout=timeout)
+
+    monkeypatch.setattr(ConnectionHandler, "execute_command", spy)
+    return sent
+
+
+async def last_trap_call(tab: Any) -> dict[str, Any]:
+    response = await tab.execute_script(SCRIPT_SERIAL, return_by_value=True)
+    call = json.loads(response["result"]["result"]["value"])
+    assert isinstance(call, dict), call
+    return call
+
+
+def production_options_configurer(options: object, *, headless: bool) -> None:
+    configure_chromium_options(options, headless=headless, allow_dedicated_profile=False)
+
+
+@pytest.mark.asyncio
+async def test_bare_pydoll_connection_leaks_cdp_frames_into_trap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Baseline (a): the pre-fix driver connection fires the trap with CDP frames."""
+
+    pytest.importorskip("pydoll.browser")
+    with serve_trap_page() as base_url:
+        runtime = _load_pydoll_runtime()
+        options = runtime.options_factory()
+        production_options_configurer(options, headless=True)
+        browser = runtime.browser_factory(options=options)
+        await browser.__aenter__()
+        tab = await browser.start()
+        try:
+            await tab.go_to(base_url, timeout=20)
+            call = await last_trap_call(tab)
+        finally:
+            with suppress(Exception):
+                await browser.stop()
+            with suppress(Exception):
+                await browser.close()
+
+    files = [frame["file"] for frame in call["frames"]]
+    assert files and files[0].startswith(base_url), files
+    assert "" in files[1:], files
+
+
+@pytest.mark.asyncio
+async def test_production_lifecycle_keeps_trap_stacks_free_of_cdp_frames(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fixed (b): the production login-driver connection does not fire the trap."""
+
+    pytest.importorskip("pydoll.browser")
+    sent = install_send_log(monkeypatch)
+    with serve_trap_page() as base_url:
+        lifecycle = PydollChromiumLifecycle(
+            headless=True,
+            on_response=lambda event: None,
+            attach_network_listener=False,
+            options_configurer=production_options_configurer,
+            owns_dedicated_profile=False,
+        )
+        tab = await lifecycle.start()
+        try:
+            add_positions = [
+                index
+                for index, entry in enumerate(sent)
+                if entry["method"] == "Page.addScriptToEvaluateOnNewDocument"
+            ]
+            evaluate_positions = [
+                index
+                for index, entry in enumerate(sent)
+                if str(entry["method"]).upper().endswith("EVALUATE")
+            ]
+            assert add_positions, sent
+            assert not evaluate_positions or min(add_positions) < min(evaluate_positions)
+
+            await tab.go_to(base_url, timeout=20)  # type: ignore[attr-defined]
+            call = await last_trap_call(tab)
+            files = [frame["file"] for frame in call["frames"]]
+            assert files and all(f.startswith(base_url) for f in files), files
+
+            # A throw inside our own evaluate is serialized for the CDP response;
+            # after stripping there must be no CDP frame left for the trap to see.
+            await tab.execute_script(  # type: ignore[attr-defined]
+                "throw new Error('dp-eval-contract');", return_by_value=True
+            )
+            dump = await tab.execute_script(  # type: ignore[attr-defined]
+                "return JSON.stringify(window.__dp.calls.filter(function (c) {"
+                " return c.msg === 'dp-eval-contract'; }));",
+                return_by_value=True,
+            )
+            entries = json.loads(dump["result"]["result"]["value"])
+            assert entries, dump
+            for entry in entries:
+                assert entry["frames"] == [], entry
+
+            # Rotation: the retired tab's sanitizer is removed and the new tab
+            # receives a fresh Document-start install.
+            await lifecycle.replace_tab()
+            methods = [entry["method"] for entry in sent]
+            assert "Page.removeScriptToEvaluateOnNewDocument" in methods, methods
+            assert methods.count("Page.addScriptToEvaluateOnNewDocument") >= 2, methods
+        finally:
+            await lifecycle.close(raise_on_failure=False)
+
+    methods = {str(entry["method"]) for entry in sent}
+    forbidden = {name for name in methods if name.upper().startswith(("RUNTIME.ENABLE", "LOG."))}
+    assert not forbidden, sorted(forbidden)
+
+
+class RecordingLogger:
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *args: object) -> None:
+        self.warnings.append(message if not args else message % args)
+
+
+class FakeTab:
+    def __init__(self, responses: list[object], *, raises: bool = False) -> None:
+        self.commands: list[dict[str, object]] = []
+        self._responses = responses
+        self._raises = raises
+
+    async def _execute_command(self, command: dict[str, object]) -> object:
+        self.commands.append(command)
+        if self._raises:
+            raise RuntimeError("cdp failure")
+        return self._responses[min(len(self.commands) - 1, len(self._responses) - 1)]
+
+
+def run(coro: Awaitable[object]) -> object:
+    return asyncio.run(coro)  # type: ignore[arg-type]
+
+
+def as_logger(logger: RecordingLogger) -> Any:
+    return logger
+
+
+def test_install_stack_trace_stealth_returns_identifier_and_sends_exact_command() -> None:
+    tab = FakeTab([{"result": {"identifier": "7"}}])
+    logger = RecordingLogger()
+
+    identifier = run(install_stack_trace_stealth(tab, event_logger=as_logger(logger)))
+
+    assert identifier == "7"
+    command = tab.commands[0]
+    assert command["method"] == "Page.addScriptToEvaluateOnNewDocument"
+    params = command["params"]
+    assert isinstance(params, dict) and params["source"] == STACK_TRACE_STEALTH_SOURCE
+    assert logger.warnings == []
+
+
+def test_install_stack_trace_stealth_degrades_to_none_on_failure() -> None:
+    tab = FakeTab([{"error": {"code": -32000, "message": "unavailable"}}])
+    logger = RecordingLogger()
+
+    identifier = run(install_stack_trace_stealth(tab, event_logger=as_logger(logger)))
+
+    assert identifier is None
+    assert logger.warnings == ["KORAIL CDP stack stealth installation was not acknowledged"]
+
+    raising = FakeTab([], raises=True)
+    logger = RecordingLogger()
+    degraded = run(install_stack_trace_stealth(raising, event_logger=as_logger(logger)))
+    assert degraded is None
+    assert logger.warnings == ["KORAIL CDP stack stealth installation failed"]
+
+
+def test_remove_stack_trace_stealth_sends_identifier_and_swallows_failure() -> None:
+    tab = FakeTab([{"result": {}}])
+    logger = RecordingLogger()
+    run(remove_stack_trace_stealth(tab, "7", event_logger=as_logger(logger)))
+    assert tab.commands[0]["method"] == "Page.removeScriptToEvaluateOnNewDocument"
+    assert tab.commands[0]["params"] == {"identifier": "7"}
+    assert logger.warnings == []
+
+    raising = FakeTab([], raises=True)
+    logger = RecordingLogger()
+    run(remove_stack_trace_stealth(raising, "7", event_logger=as_logger(logger)))
+    assert logger.warnings == ["KORAIL CDP stack stealth removal failed"]
+
+
+def test_parse_stealth_identifier_requires_non_empty_string() -> None:
+    assert parse_stealth_identifier({"result": {"identifier": "1"}}) == "1"
+    assert parse_stealth_identifier({"result": {"identifier": ""}}) is None
+    assert parse_stealth_identifier({"result": {}}) is None
+    assert parse_stealth_identifier({"error": {}}) is None
+    assert parse_stealth_identifier(None) is None

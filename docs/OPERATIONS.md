@@ -1330,7 +1330,10 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 그대로 동작시킵니다. 로그인 경로는 실측 결과 `Runtime.enable`·`Log.enable`을 보내지 않으므로
 개발자도구 열림과의 공통점이라 지목된 도메인 활성화 자체는 건드리지 않습니다. 주입 실패는
 `KORAIL CDP stack stealth installation failed`(또는 `was not acknowledged`) 경고로만 남고
-로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 스텔스 자체의 실로그인 효과(8002/macro_err1
+로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 성공한 탭마다
+`KORAIL CDP stack stealth installed identifier=<n>` 정보 로그를 한 줄 남깁니다(t_79b108be — 배포본에서
+주입 성공/실패 흔적이 로그에 전혀 없어 fail-open 침묵과 미실행을 구분할 수 없었던 데 따른 것).
+스텔스 자체의 실로그인 효과(8002/macro_err1
 회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
 운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
 어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
@@ -1342,6 +1345,18 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 구분될 수 있고 `window.__railwaitStealthInstalled` 표시가 남으며, 페이지 내부 `eval` 출처 스택까지
 프레임이 제거될 수 있습니다. 이 스텔스는 오판별 신호 정리일 뿐이며 보호 응답 대응(중단·쿨다운·공식
 채널 안내)과 그 정책은 그대로 적용됩니다.
+로그인 진단 모드(`KORAIL_BROWSER_LOGIN_DIAG`, 기본 `false`, 정확한 `true`/`false`만 — 다른 값은
+어댑터 기동 실패): 배포본에서도 macro_err1이 남는 원인을 가리기 위해, `true`일 때만 ① Document-start
+주입 직후(현재 문서 기준) ② 로그인 본 페이지 이동 직후 ③ 로그인 페이지 이동 직후(이 지점의 채증
+evaluate가 스텔스 소스를 한 번 더 evaluate하므로, 문서-시작 주입이 새 내비게이션에만 적용돼
+로그인 문서를 놓친 경우에도 접근자가 즉시 설치됩니다) ④ 제출 직전 ⑤ 거부 시점에
+`KORAIL LOGIN DIAG stack-stealth stage=<단계> <JSON>` 정보 로그를 남깁니다. JSON은 설치 플래그,
+벤더 트랩 호출 카운터(`Error.prepareStackTrace` 래퍼가 세는 값), 현재 `Error.prepareStackTrace`의
+소유 식별자(래퍼가 벤더 함수를 감싼 것인지 등), 스택 상단 5프레임 샘플(빈 URL/isEval 표기 포함)이며
+비밀값은 들어가지 않습니다. 켜는 절차는 `.env`에 `KORAIL_BROWSER_LOGIN_DIAG=true` 기록 → 어댑터만
+재생성(`up -d`) → 실로그인 1회 채증 → 반드시 `false`로 되돌리고 다시 재생성입니다. 기본 `false`에서는
+채증용 evaluate 명령을 하나도 보내지 않으므로 로그인 경로가 기존과 동일합니다. 채증 evaluate 자체가
+CDP 프레임을 잠시 만들므로 진단 중 채증 지점의 스택 샘플에만 영향을 줍니다.
 
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서

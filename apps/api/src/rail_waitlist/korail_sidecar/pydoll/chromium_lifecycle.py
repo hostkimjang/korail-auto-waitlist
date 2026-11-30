@@ -16,7 +16,11 @@ from typing import Any, Protocol, cast
 from ...file_logging import sanitize_log_text
 from ..browser_contracts import BrowserSourceUnavailable
 from ..chromium_launch import chromium_sandbox_arguments
-from .cdp_stealth import install_stack_trace_stealth, remove_stack_trace_stealth
+from .cdp_stealth import (
+    capture_stack_stealth_evidence,
+    install_stack_trace_stealth,
+    remove_stack_trace_stealth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -425,6 +429,15 @@ class PydollChromiumLifecycle:
         identifier = await install_stack_trace_stealth(tab, event_logger=self._event_logger)
         if identifier is not None:
             self._stack_stealth_identifiers[id(tab)] = identifier
+        # Evidence-only with KORAIL_BROWSER_LOGIN_DIAG off; proves whether the
+        # document that was already loaded when pydoll attach completed received
+        # the sanitizer via the probe's immediate install (card t_79b108be). The
+        # lambda keeps the attribute access lazy so off-mode never touches it.
+        await capture_stack_stealth_evidence(
+            lambda command: tab._execute_command(command),
+            stage="install_current_document",
+            event_logger=self._event_logger,
+        )
 
     async def _collect_stack_stealth(self, tab: _PydollTab) -> None:
         """Remove the sanitizer while the tab being retired can still answer CDP."""

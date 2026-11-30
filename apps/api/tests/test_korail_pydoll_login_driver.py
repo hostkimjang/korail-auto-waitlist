@@ -34,7 +34,10 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
 )
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
-from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import install_stack_trace_stealth
+from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
+    install_stack_trace_stealth,
+    stack_stealth_probe_source,
+)
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginResponseUnavailable
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
@@ -838,6 +841,153 @@ async def test_protected_login_with_stack_stealth_installed_stops_at_one_submiss
         "response_auth_outcome=protection login_err_codes=('macro_err1',)"
     ) in caplog.text
     assert tab.callbacks == {}
+
+
+@pytest.fixture(autouse=True)
+def _default_login_diag_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Every driver test must be independent of a KORAIL_BROWSER_LOGIN_DIAG value
+    # exported in the host environment; diagnosis mode is opt-in (card t_79b108be).
+    monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
+
+
+def _emit_protected_submission(tab: ObservedLoginTab, submit: AsyncMock) -> None:
+    """Make the mocked submit produce the deployed macro_err1 protection verdict."""
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {
+                "body": json.dumps(
+                    {
+                        "dynaPathResultCode": "fixture-private-result",
+                        "errCode": "macro_err1",
+                        "errEngMsg": "fixture-private-english",
+                        "errMsg": "fixture-private-message",
+                        "globalFlag": "fixture-private-flag",
+                        "requestId": "fixture-private-request",
+                    }
+                ),
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+
+
+def _fasten_login_pacing(session: _PydollSession) -> None:
+    session._login_driver._sleep = AsyncMock()
+    session._login_driver._random_uniform = lambda _low, _high: 0.0
+
+
+@pytest.mark.asyncio
+async def test_login_diag_off_sends_no_stack_stealth_probes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the switch off the login path is byte-for-byte the pre-diagnosis flow."""
+
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
+    monkeypatch.setattr(
+        session, "_probe_official_authenticated_session", AsyncMock(return_value=False)
+    )
+    _emit_protected_submission(tab, submit)
+    _fasten_login_pacing(session)
+
+    with pytest.raises(BrowserProtectionDetected) as captured:
+        await session.ensure_authenticated(_credential())
+    assert captured.value.trigger == "marker_macro_err1"
+
+    assert [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"] == []
+
+
+@pytest.mark.asyncio
+async def test_login_diag_mode_probes_at_every_login_checkpoint(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """①+③: main navi, login navi (immediate install), pre-submit, rejection — four probes."""
+
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setenv("KORAIL_BROWSER_LOGIN_DIAG", "true")
+    monkeypatch.setattr(
+        session, "_probe_official_authenticated_session", AsyncMock(return_value=False)
+    )
+    evidence = {
+        "installed": True,
+        "calls": 0,
+        "owner": "railwait>none",
+        "descriptorKind": "accessor",
+        "samples": [],
+    }
+    tab.response_bodies[""] = {"result": {"result": {"value": json.dumps(evidence)}}}
+
+    events: list[object] = []
+
+    async def record_goto(url: str, timeout: int) -> None:
+        events.append(("goto", url))
+
+    tab.go_to.side_effect = record_goto
+
+    original_command = tab._execute_command
+
+    async def record_command(command: dict[str, object]) -> object:
+        if command.get("method") == "Runtime.evaluate":
+            params = command.get("params")
+            assert isinstance(params, dict)
+            assert params["expression"] == stack_stealth_probe_source()
+            assert params["returnByValue"] is True
+            events.append(("probe",))
+        return await original_command(command)
+
+    monkeypatch.setattr(tab, "_execute_command", record_command)
+
+    _emit_protected_submission(tab, submit)
+
+    original_submit = submit.side_effect
+
+    async def recorded_submit() -> None:
+        events.append(("submit",))
+        await original_submit()
+
+    submit.side_effect = recorded_submit
+    _fasten_login_pacing(session)
+    caplog.set_level("INFO")
+
+    with pytest.raises(BrowserProtectionDetected):
+        await session.ensure_authenticated(_credential())
+
+    stages = [
+        m.split("stage=")[1].split(" ")[0]
+        for m in (row.getMessage() for row in caplog.records)
+        if "KORAIL LOGIN DIAG stack-stealth" in m
+    ]
+    assert stages == [
+        "after_main_navigate",
+        "after_login_navigate",
+        "pre_submit",
+        "submission_failure",
+    ]
+    assert all(
+        '"installed": true' in m
+        for m in (
+            row.getMessage()
+            for row in caplog.records
+            if "KORAIL LOGIN DIAG stack-stealth" in row.getMessage()
+        )
+    )
+    assert "fixture-private" not in caplog.text
+
+    probes = [index for index, event in enumerate(events) if event == ("probe",)]
+    gotos = [index for index, event in enumerate(events) if str(event).startswith("('goto'")]
+    submit_index = events.index(("submit",))
+    assert len(probes) == 4
+    assert gotos[0] < probes[0]  # captured only after the main page load
+    assert gotos[1] < probes[1]  # captured only after the login page load
+    assert probes[2] < submit_index  # pre-submit snapshot precedes the credential click
+    assert probes[3] > submit_index  # rejection snapshot follows the marker
 
 
 @pytest.mark.asyncio

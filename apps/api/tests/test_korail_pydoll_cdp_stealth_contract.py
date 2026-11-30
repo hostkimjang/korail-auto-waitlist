@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
+    STACK_STEALTH_ENV,
     STACK_TRACE_STEALTH_SOURCE,
     install_stack_trace_stealth,
     parse_stealth_identifier,
@@ -202,9 +203,13 @@ async def test_production_lifecycle_keeps_trap_stacks_free_of_cdp_frames(
 class RecordingLogger:
     def __init__(self) -> None:
         self.warnings: list[str] = []
+        self.infos: list[str] = []
 
     def warning(self, message: str, *args: object) -> None:
         self.warnings.append(message if not args else message % args)
+
+    def info(self, message: str, *args: object) -> None:
+        self.infos.append(message if not args else message % args)
 
 
 class FakeTab:
@@ -278,3 +283,50 @@ def test_parse_stealth_identifier_requires_non_empty_string() -> None:
     assert parse_stealth_identifier({"result": {}}) is None
     assert parse_stealth_identifier({"error": {}}) is None
     assert parse_stealth_identifier(None) is None
+
+
+@pytest.fixture(autouse=True)
+def _default_stealth_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The operator switch is read at install time; keep every test in this module
+    # independent of a KORAIL_BROWSER_CDP_STEALTH value set in the host environment.
+    monkeypatch.delenv(STACK_STEALTH_ENV, raising=False)
+
+
+def test_stealth_switch_defaults_to_on_and_accepts_exact_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for value in (None, "true", " TRUE "):
+        if value is None:
+            monkeypatch.delenv(STACK_STEALTH_ENV, raising=False)
+        else:
+            monkeypatch.setenv(STACK_STEALTH_ENV, value)
+        tab = FakeTab([{"result": {"identifier": "7"}}])
+        logger = RecordingLogger()
+
+        identifier = run(install_stack_trace_stealth(tab, event_logger=as_logger(logger)))
+
+        assert identifier == "7", value
+    assert tab.commands[0]["method"] == "Page.addScriptToEvaluateOnNewDocument"
+
+
+def test_stealth_switch_false_sends_no_cdp_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(STACK_STEALTH_ENV, "false")
+    tab = FakeTab([{"result": {"identifier": "7"}}])
+    logger = RecordingLogger()
+
+    identifier = run(install_stack_trace_stealth(tab, event_logger=as_logger(logger)))
+
+    assert identifier is None
+    assert tab.commands == []
+    assert logger.infos == ["KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH"]
+
+
+def test_stealth_switch_rejects_unknown_values_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Same fail-loud convention as every other boolean_setting: a typo in the
+    # operator switch must not silently change browser behaviour.
+    monkeypatch.setenv(STACK_STEALTH_ENV, "1")
+    tab = FakeTab([{"result": {"identifier": "7"}}])
+
+    with pytest.raises(RuntimeError, match="KORAIL_BROWSER_CDP_STEALTH must be true or false"):
+        run(install_stack_trace_stealth(tab, event_logger=as_logger(RecordingLogger())))
+    assert tab.commands == []

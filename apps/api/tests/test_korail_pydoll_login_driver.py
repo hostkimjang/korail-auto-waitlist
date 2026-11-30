@@ -32,6 +32,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     ProviderCooldownDeferred,
 )
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
+from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import install_stack_trace_stealth
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginResponseUnavailable
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
@@ -761,6 +762,79 @@ async def test_macro_response_is_promoted_to_provider_protection(
         "fixture-private-request",
     ):
         assert private_value not in caplog.text
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+async def test_protected_login_with_stack_stealth_installed_stops_at_one_submission(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Explicit regression contract on top of the CDP stack stealth (t_58223c04 review item 3).
+
+    With the sanitizer installed on the tab, a protected login response must keep the
+    whole safety chain intact: exactly one submission (no retry in the driver), the
+    same ``BrowserProtectionDetected`` promotion — the signal the runtime uses to stop
+    automatic requests, hold the cooldown and point the user to the official app or
+    website. Those runtime halt/cooldown/notification legs are pinned by
+    ``test_provider_runtime.py`` and ``test_korail_provider_cooldown.py``, and this
+    commit touches none of those files.
+    """
+
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.delenv("KORAIL_BROWSER_CDP_STEALTH", raising=False)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    tab.response_bodies[""] = {"result": {"identifier": "stealth-fixture"}}
+    assert await install_stack_trace_stealth(tab) == "stealth-fixture"
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {
+                "body": json.dumps(
+                    {
+                        "dynaPathResultCode": "fixture-private-result",
+                        "errCode": "macro_err1",
+                        "errEngMsg": "fixture-private-english",
+                        "errMsg": "fixture-private-message",
+                        "globalFlag": "fixture-private-flag",
+                        "requestId": "fixture-private-request",
+                    }
+                ),
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected) as captured:
+        await session.ensure_authenticated(_credential())
+    assert (captured.value.trigger, captured.value.stage) == (
+        "marker_macro_err1",
+        "login_response",
+    )
+    assert submit.await_count == 1
+    add_scripts = [
+        command
+        for command in tab.command_calls
+        if command.get("method") == "Page.addScriptToEvaluateOnNewDocument"
+    ]
+    assert len(add_scripts) == 1
+    assert (
+        "KORAIL login protection response stage=login_response trigger=marker_macro_err1 "
+        "response_auth_outcome=protection login_err_codes=('macro_err1',)"
+    ) in caplog.text
     assert tab.callbacks == {}
 
 

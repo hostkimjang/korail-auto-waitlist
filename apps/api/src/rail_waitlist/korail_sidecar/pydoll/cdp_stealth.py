@@ -29,7 +29,22 @@ import logging
 from collections.abc import Mapping
 from typing import Final, Protocol
 
+from ..runtime import boolean_setting
+
 logger = logging.getLogger("rail_waitlist.korail_browser_adapter_service")
+
+# Operator kill switch (card t_58223c04 review scope item 2): the sanitizer is on
+# by default and one exact `KORAIL_BROWSER_CDP_STEALTH=false` disables it for every
+# tab on the next adapter start. Disabling only reverts the session to the pre-fix
+# fingerprint behaviour; no protection-response logic changes either way.
+STACK_STEALTH_ENV: Final[str] = "KORAIL_BROWSER_CDP_STEALTH"
+
+
+def stack_stealth_enabled() -> bool:
+    """Read the operator switch at install time; exact true/false only, on by default."""
+
+    return boolean_setting(STACK_STEALTH_ENV, True)
+
 
 STACK_TRACE_STEALTH_SOURCE: Final[str] = """
 (function () {
@@ -92,9 +107,13 @@ async def install_stack_trace_stealth(
 
     Login must keep working without the sanitizer (the detection outcome then just
     reverts to the pre-fix behaviour), so any command failure is logged and yields
-    ``None`` instead of raising.
+    ``None`` instead of raising. A disabled ``KORAIL_BROWSER_CDP_STEALTH`` switch is
+    the deliberate, silent form of that same degradation.
     """
 
+    if not stack_stealth_enabled():
+        event_logger.info("KORAIL CDP stack stealth disabled by %s", STACK_STEALTH_ENV)
+        return None
     try:
         response = await tab._execute_command(
             {

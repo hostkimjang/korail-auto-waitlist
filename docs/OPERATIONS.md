@@ -1325,6 +1325,15 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 `KORAIL CDP stack stealth installation failed`(또는 `was not acknowledged`) 경고로만 남고
 로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 스텔스 자체의 실로그인 효과(8002/macro_err1
 회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
+운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
+어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
+재시작(`docker compose restart korail-browser-adapter`) → 어댑터 로그에
+`KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH` 확인 순서입니다. 주입 실패 경고
+(`installation failed`/`was not acknowledged`)는 스위치와 무관한 fail-open이며 어느 쪽이든 보호 판정 규칙은
+동일합니다. 잔여 위험(known_risks, 미해결로 기록): 정화 래퍼 자체는 `Function.prototype.toString`으로
+구분될 수 있고 `window.__railwaitStealthInstalled` 표시가 남으며, 페이지 내부 `eval` 출처 스택까지
+프레임이 제거될 수 있습니다. 이 스텔스는 오판별 신호 정리일 뿐이며 보호 응답 대응(중단·쿨다운·공식
+채널 안내)과 그 정책은 그대로 적용됩니다.
 
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서

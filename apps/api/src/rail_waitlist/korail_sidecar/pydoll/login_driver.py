@@ -217,9 +217,16 @@ class PydollLoginDomDriver:
         owner = self._submission
         if isinstance(error, BrowserProtectionDetected):
             await self._observe_protection_response(owner, error)
-        if isinstance(error, (BrowserProtectionDetected, BrowserRateLimited)) and any(
-            row.request_role == "login_submission" or row.payload_role == "login_submission"
-            for row in owner.diagnostics()
+        # Owner-dependent forensic evidence is optional; the provider verdict is not.
+        # Official-probe-only paths fail with no submission owner, and any raise from this
+        # observer would replace BrowserProtectionDetected/BrowserRateLimited mid-flight.
+        if (
+            owner is not None
+            and isinstance(error, (BrowserProtectionDetected, BrowserRateLimited))
+            and any(
+                row.request_role == "login_submission" or row.payload_role == "login_submission"
+                for row in owner.diagnostics()
+            )
         ):
             _pacing.note_observed_submission()
         header = "unavailable"

@@ -33,6 +33,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     ProviderCooldownDeferred,
 )
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
+from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginResponseUnavailable
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
@@ -1990,6 +1991,53 @@ async def test_restored_profile_probe_preserves_provider_limits(
     assert raised.value is error
     go_to.assert_not_awaited()
     submit_login_form.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [BrowserProtectionDetected(), BrowserRateLimited()],
+    ids=("protected", "rate-limited"),
+)
+async def test_submission_failure_without_diagnostics_owner_preserves_the_original_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    """Failure observation without an owner must never replace the provider verdict.
+
+    The forensic observation widened failure handling to run with ``_submission``
+    unset (official-probe-only paths never open the submission observer). An
+    unguarded ``owner.diagnostics()`` call raised AttributeError there and
+    swallowed BrowserProtectionDetected/BrowserRateLimited, losing the provider
+    rate-limit verdict and its state. Only the owner-dependent observation may
+    be skipped; the original error must propagate untouched.
+    """
+
+    session, go_to, submit_login_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=AsyncMock(side_effect=error)
+    )
+    observed_submission_notes: list[bool] = []
+    monkeypatch.setattr(
+        pacing_module,
+        "note_observed_submission",
+        lambda: observed_submission_notes.append(True),
+    )
+
+    with caplog.at_level("INFO"):
+        with pytest.raises(type(error)) as raised:
+            await session.ensure_authenticated(_credential())
+
+    assert raised.value is error
+    # Without an owner there is no submission evidence, so the pacing note must not fire.
+    assert observed_submission_notes == []
+    # The owner-independent part of the observation still records the failure layer.
+    assert "KORAIL login submission failure observation" in caplog.text
+    assert "requests=[]" in caplog.text
+    go_to.assert_not_awaited()
+    submit_login_form.assert_not_awaited()
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
 
 
 @pytest.mark.asyncio

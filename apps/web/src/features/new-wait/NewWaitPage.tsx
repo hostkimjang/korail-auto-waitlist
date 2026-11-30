@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -34,6 +34,7 @@ import { ReservationPolicyControl } from "./ReservationPolicyControl";
 import {
   canReserveAutomatically,
   defaultReservationPolicy,
+  registrationPolicyForProtection,
 } from "./reservationPolicy";
 import { ServerSeatStatusPanel } from "./ServerSeatStatusPanel";
 import { summarizeServerSeatStatus } from "./serverSeatStatusSummary";
@@ -247,6 +248,32 @@ export function NewWaitPage({
       reservationPolicyManuallySelected: reservationPolicyManuallySelectedRef.current,
     })
   ));
+  // Fail-closed at the registration boundary: while an operator protection hold
+  // is observed, both the first registration and an evidence-recovery resubmission
+  // send `notify_only`. The ref lets the resubmission path (whose snapshot was
+  // captured at click time) still see a hold that arrived mid-request.
+  const protectionInputsRef = useRef({
+    accounts: providerAccounts,
+    statuses: providerRuntimeStatuses,
+  });
+  useLayoutEffect(() => {
+    protectionInputsRef.current = {
+      accounts: providerAccounts,
+      statuses: providerRuntimeStatuses,
+    };
+  }, [providerAccounts, providerRuntimeStatuses]);
+  const completeWithProtectionGuard = useCallback<SeatWatchRegistrationCompletion>(async (args) => {
+    const { accounts, statuses } = protectionInputsRef.current;
+    const reservationPolicy = registrationPolicyForProtection(
+      args.form.reservationPolicy,
+      args.form.providers,
+      accounts,
+      statuses,
+    );
+    return onComplete(reservationPolicy === args.form.reservationPolicy
+      ? args
+      : { ...args, form: { ...args.form, reservationPolicy } });
+  }, [onComplete]);
   const {
     registrationStateForSeat,
     chooseTrainSeat,
@@ -256,7 +283,7 @@ export function NewWaitPage({
     form,
     trains,
     watches,
-    onComplete,
+    onComplete: completeWithProtectionGuard,
     onCancelWatch,
     refreshProviderSeatStatus,
   });

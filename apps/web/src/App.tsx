@@ -124,8 +124,11 @@ export function App(): ReactElement {
   } = useProviderAccountSettings({
     authenticated: auth.authenticated,
     demo: auth.demo,
-    runtimePollingEnabled: activeView === "settings"
-      && settingsActiveSection === "rail-accounts",
+    // The new-wait fail-closed policy decides from the live protection hold, so the
+    // runtime status must stay fresh while that screen is open too. The hidden-tab
+    // pause / resume-refresh contract lives inside the hook.
+    runtimePollingEnabled: activeView === "new"
+      || (activeView === "settings" && settingsActiveSection === "rail-accounts"),
     pushToast: setToast,
   });
   const automaticReservation = useAutomaticReservationAvailability({

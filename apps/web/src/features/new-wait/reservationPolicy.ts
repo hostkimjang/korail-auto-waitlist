@@ -75,3 +75,21 @@ export function defaultReservationPolicy(
     ? "reserve_once_before_payment"
     : "notify_only";
 }
+
+/**
+ * Fail-closed guard for the watch-registration payload. A hold observed now
+ * outranks the policy captured in the form earlier (the form may predate the
+ * hold or a recovery resubmission), so this only ever downgrades to
+ * `notify_only` and never upgrades.
+ */
+export function registrationPolicyForProtection(
+  policy: ReservationPolicy,
+  selectedProviders: ReadonlyArray<RailProvider>,
+  accounts: ReadonlyArray<ProviderAccount>,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus>,
+): ReservationPolicy {
+  if (policy !== "reserve_once_before_payment") return policy;
+  return selectedProviders.some((provider) => protectionHeldFor(provider, accounts, runtimeStatuses))
+    ? "notify_only"
+    : policy;
+}

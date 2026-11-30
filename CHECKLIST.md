@@ -1588,4 +1588,4 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지
-관측했으며 원인은 미확정입니다. 동일 Pydoll fixture 전체와 Python Playwright의 직접 CDP 검증은 유지합니다.- [ ] 계정 보호 상태(protectionHalted)가 로그인 성공(authenticated)보다 우선하여 표시되고, 예약 시 fail-closed 판정이 이루어지는지 확인했는가?
+관측했으며 원인은 미확정입니다. 동일 Pydoll fixture 전체와 Python Playwright의 직접 CDP 검증은 유지합니다.

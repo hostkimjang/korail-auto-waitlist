@@ -1417,6 +1417,20 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 | `network_failed` | 탐색 전송 오류, 관측한 POST의 전송 실패 또는 응답 미완료입니다. 코드만으로 DNS 등 세부 원인을 확정할 수 없습니다. |
 | `page_load_failed` | 위 증거가 없고 로그인 화면·스크립트·컨트롤 또는 제출을 확인하지 못했습니다. 페이지 자체 장애를 확정하는 값은 아닙니다. |
 
+`failure_layer=page_load_failed`이면 관측 직후 `KORAIL login page load forensics stage=... payload=...`
+로그가 한 줄 더 남습니다(카드 t_fe9a7c4b, 채증 전용 — 판정·재시도 간격을 바꾸지 않으며 다른 계층에서는
+기록되지 않습니다). payload는 세 가지 증거만 담습니다: 페이지 상태 프로브(URL은 `scheme://host/path`만 남기고
+query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색 유형과 경과 시간, 가시성 상태),
+`Page.getNavigationHistory`의 이동 이력(항목 수·현재 색인·닫힌 전이 유형 목록·reload 항목 수·현재 항목 경로),
+그리고 직전 입력 검증이 실패한 경우 대상 입력 재읽기(핸들 연결 여부, 새로 질의한 입력 개수, 값의 길이와
+불리언 — 값 원문은 남기지 않음). 현재 문서의 탐색 유형 `reload`나 이력의 reload 항목은 "제출 직전 페이지가
+리로드됐다"는 근거이고, 핸들이 분리된 채 새 입력이 비어 있으면 "페이지는 그대로이고 필드만 초기화됐다"는
+근거이며, URL이 `/ticket/login`에서 벗어나면 리다이렉트 근거입니다. 프로브는 수동적 읽기인
+`Runtime.evaluate`와 `Page.getNavigationHistory`를 각 최대 1회 보내고 Page domain을 켜거나 이벤트
+리스너를 등록하지 않으며, 읽지 못하면 `capture_errors`의 닫힌 token으로 강등됩니다. 이 줄에도 비밀번호·
+로그인 ID·query token 등 비밀 원문과 브라우저 오류 원문은 나타나지 않습니다. 실채증 결과로 ~29초 주기
+원인을 확정하는 판단은 배포 후 리드가 진행합니다.
+
 `public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은
 버립니다. `initiator_public_frames`에는 공개 source ID·query 존재·줄·UTF-16 열만 최대

@@ -18,6 +18,7 @@ from ..browser_contracts import (
 )
 from ..browser_service_availability import BrowserProviderUnavailable as _BrowserProviderUnavailable
 from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from . import login_page_forensics as _page_forensics
 from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
@@ -228,6 +229,9 @@ class PydollLoginDomDriver:
             _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission] | None
         ) = None
         self._submission: _submission_owner.PydollLoginSubmission | None = None
+        # Last failed input attestation (card t_fe9a7c4b): consumed and logged by the
+        # page-layer failure observation. Evidence only; never gates the login verdict.
+        self._pending_input_forensics: dict[str, object] | None = None
         self._capture_protection_screenshot = (
             capture_protection_screenshot or self._capture_current_login_page
         )
@@ -311,6 +315,40 @@ class PydollLoginDomDriver:
             json.dumps(
                 [asdict(row) for row in owner.diagnostics()] if owner else [], sort_keys=True
             ),
+        )
+        if layer == "page_load_failed":
+            # The page layer is where the deployed ~29s self-reload hypotheses live;
+            # only this layer gets the extra passive page-state capture (card t_fe9a7c4b).
+            await self._log_page_load_forensics(error)
+
+    async def _log_page_load_forensics(self, error: Exception | None) -> None:
+        """Log the page state at a page-layer login failure; evidence, never a verdict.
+
+        Distinguishes the card t_fe9a7c4b hypotheses from one log line: a historical
+        reload entry or a current document whose own navigation type is ``reload``
+        proves a frame move, a fresh-but-empty input behind a detached handle proves
+        an in-place re-render, and a URL off ``/ticket/login`` proves a redirect. The
+        capture sends only the passive reads documented in ``login_page_forensics``;
+        any failure there degrades to fixed tokens inside the payload.
+        """
+
+        stage = error.stage if isinstance(error, BrowserSourceUnavailable) else "unavailable"
+        pending = self._pending_input_forensics
+        self._pending_input_forensics = None
+        try:
+            async with asyncio.timeout(min(5.0, self._timeout_seconds)):
+                payload = await _page_forensics.capture_login_page_forensics(
+                    self._execute_command,
+                    timeout_seconds=min(2.0, self._timeout_seconds),
+                )
+        except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
+            payload = {"capture_errors": ["capture_aborted"]}
+        if pending is not None:
+            payload = {**payload, "input": pending}
+        self._event_logger.info(
+            "KORAIL login page load forensics stage=%s payload=%s",
+            stage,
+            json.dumps(payload, sort_keys=True),
         )
 
     async def _observe_protection_response(
@@ -627,31 +665,75 @@ class PydollLoginDomDriver:
     ) -> None:
         """Attest the live input without returning its value or resetting its state."""
 
-        result = await self._port._login_step(
-            stage,
-            control.execute_script(
-                """function(selector, expected) {
-                  const visible = e => {
-                    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-                    return r.width > 0 && r.height > 0 && s.display !== 'none'
-                      && s.visibility !== 'hidden';
-                  };
-                  const panels = [...document.querySelectorAll(
-                    '.tabPage.active[role=tabpanel]')].filter(visible);
-                  const inputs = panels.length === 1
-                    ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
-                  return inputs.length === 1 && inputs[0] === this && this.isConnected
-                    && !this.disabled && !this.readOnly && this.value === expected;
-                }""",
-                arguments=[{"value": selector}, {"value": expected}],
-                return_by_value=True,
-            ),
-        )
+        try:
+            result = await self._port._login_step(
+                stage,
+                control.execute_script(
+                    """function(selector, expected) {
+                      const visible = e => {
+                        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+                        return r.width > 0 && r.height > 0 && s.display !== 'none'
+                          && s.visibility !== 'hidden';
+                      };
+                      const panels = [...document.querySelectorAll(
+                        '.tabPage.active[role=tabpanel]')].filter(visible);
+                      const inputs = panels.length === 1
+                        ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
+                      return inputs.length === 1 && inputs[0] === this && this.isConnected
+                        && !this.disabled && !this.readOnly && this.value === expected;
+                    }""",
+                    arguments=[{"value": selector}, {"value": expected}],
+                    return_by_value=True,
+                ),
+            )
+        except Exception:
+            # Evidence for card t_fe9a7c4b: an unreadable handle is itself reload
+            # evidence — a full reload destroys the execution context, an in-place
+            # SPA reset does not. The raise path and stage stay byte-for-byte the
+            # login_step mapping (BrowserSourceUnavailable(stage) from the cause).
+            self._pending_input_forensics = {
+                "failure_mode": "evaluation_error",
+                "stage": stage,
+            }
+            raise
         outer = result.get("result") if isinstance(result, Mapping) else None
         inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
         if not isinstance(inner, Mapping) or inner.get("value") is not True:
             # A stale or unexpectedly populated form cannot authorize a credential POST.
+            await self._capture_input_forensics(control, selector, stage)
             raise BrowserSourceUnavailable(stage)
+
+    async def _capture_input_forensics(self, control: Any, selector: str, stage: str) -> None:
+        """Best-effort re-read of the failed input; never changes the login verdict.
+
+        The probe re-queries the selector from the *current* document and reports
+        only booleans and lengths (card t_fe9a7c4b): whether the attested handle is
+        still connected, how many live inputs a fresh query finds, and the length
+        of the fresh value. A cleared field after a re-render and a populated-but-
+        different field are told apart without the password ever crossing CDP.
+        """
+
+        payload: dict[str, object] = {
+            "failure_mode": "attestation_false",
+            "stage": stage,
+            "selector": selector,
+        }
+        probe: object = None
+        try:
+            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                probe = await control.execute_script(
+                    _page_forensics.INPUT_STATE_PROBE_SOURCE,
+                    arguments=[{"value": selector}],
+                    return_by_value=True,
+                )
+        except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
+            payload["probe_error"] = True
+        parsed = _page_forensics.parse_input_probe(probe)
+        if parsed is not None:
+            payload["probe"] = parsed
+        elif "probe_error" not in payload:
+            payload["probe_unavailable"] = True
+        self._pending_input_forensics = payload
 
     async def close_submission_observer(self) -> None:
         context = self._submission_context

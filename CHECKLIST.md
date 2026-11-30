@@ -1647,6 +1647,17 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   트랩 카운터·스택 샘플·`prepareStackTrace` 소유 식별자 채증(mock 회귀에서 이동·채증 후 카운터 0
   실측, 채증 evaluate가 즉시 설치를 겸해 문서-시작 주입 누락 경로도 교정). 실로그인 diag 채증
   결과 해석과 배포 반영은 리드 진행 후 CHECKLIST 운영 확인 항목으로 남긴다
+- [x] 로그인 페이지 리로드 채증(t_fe9a7c4b): 배포본 prewarm-login의 `login_input_mismatch`/
+  `page_load_failed` 반복(로그인 탭 준비 후 ~29초, marker 8002 없음, POST 없음) 원인을 구분할 채증으로
+  `failure_layer=page_load_failed`일 때만 남는 `KORAIL login page load forensics` 로그 1줄 추가(채증 전용,
+  운영 코드 판정·제어 흐름 변경 없음). payload는 닫힌 형태만 남긴다 — 페이지 URL(scheme+host+path,
+  query·fragment는 존재 불리언), readyState, 현재 문서의 탐색 유형·경과 시간·가시성,
+  `Page.getNavigationHistory`의 이동 이력과 reload 항목 수, 입력 검증 실패 시 대상 입력 재읽기(값 원문
+  대신 길이·불리언). 수동적 읽기 `Runtime.evaluate`·`Page.getNavigationHistory` 각 최대 1회, Page domain
+  미사용·리스너 미등록, 읽기 실패는 `capture_errors` 닫힌 token으로 강등. mock 회귀 18건('입력 후 제출
+  전 프레임 이동' 시나리오의 채증 필드 계약 포함, 철도 무접촉)과 로그인 계열 538건·경계/전송/런타임
+  1,039건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet 통과. 실채증 결과 해석과
+  ~29초 주기 원인 판단은 배포 후 리드 진행(아래 후속 항목과 함께 관리)
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인

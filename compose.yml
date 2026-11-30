@@ -429,6 +429,10 @@ services:
       # KORAIL의 실제 OCI 검증을 통과한 Pydoll non-headless 경로를 내부 Xvfb에서
       # 실행합니다. noVNC는 compose.korail-gui.yml을 명시한 진단에서만 열립니다.
       KORAIL_BROWSER_GUI_ENABLED: "${KORAIL_BROWSER_GUI_ENABLED:-true}"
+      # 기본 false는 Chrome 자체 샌드박스를 유지합니다. --no-sandbox는 headful GUI에
+      # "지원되지 않는 플래그" 배너(뷰포트 델타 신호)를 띄우므로 true opt-in만 추가합니다.
+      # Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 true로 설정합니다.
+      KORAIL_BROWSER_DISABLE_SANDBOX: "${KORAIL_BROWSER_DISABLE_SANDBOX:-false}"
       KORAIL_NOVNC_ENABLED: "false"
       KORAIL_NOVNC_INPUT_ENABLED: "false"
       DISPLAY: :99

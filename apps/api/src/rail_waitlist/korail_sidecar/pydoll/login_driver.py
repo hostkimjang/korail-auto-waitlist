@@ -6,6 +6,7 @@ import asyncio
 import contextlib as _contextlib
 import json
 import logging
+import random
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
@@ -51,6 +52,21 @@ __all__ = [
     "logging",
     "login_step",
 ]
+
+# Humanized login pacing (t_1b26de04 audit). KORAIL kept rejecting automated logins with
+# ``macro_err1``; two submission-time tells survived the earlier review: a direct login-URL
+# goto with zero page presence, and a fixed few-seconds-ready-to-submit pattern. A human
+# visitor arrives at the site root, reads the page, and pauses after filling the form
+# before committing the credential. These module constants are the closed uniform-draw
+# bounds for the two real sleeps; operators read the added login latency here. Tests shrink
+# or inject these through the driver's ``sleep``/random seams instead of hardcoding a
+# constant dwell, and the login-driver contract tests pin the production bounds.
+LOGIN_ENTRY_MAIN_URL = "https://www.korail.com/"
+LOGIN_ENTRY_LOGIN_URL = "https://www.korail.com/ticket/login"
+MAIN_PAGE_DWELL_MIN_SECONDS = 8.0
+MAIN_PAGE_DWELL_MAX_SECONDS = 20.0
+PRE_SUBMIT_DWELL_MIN_SECONDS = 10.0
+PRE_SUBMIT_DWELL_MAX_SECONDS = 40.0
 
 
 class LoginAttemptState(Protocol):
@@ -120,6 +136,7 @@ type SnapshotReader = Callable[[], Awaitable[PydollPageSnapshot]]
 type ExactVisibleReader = Callable[[str, str], Awaitable[bool]]
 type ExactTextWaiter = Callable[[str, str], Awaitable[Any]]
 type ResponseSafetyGuard = Callable[[PydollPageSnapshot, str], None]
+type RandomUniform = Callable[[float, float], float]
 
 
 async def login_step(stage: str, awaitable: Awaitable[Any]) -> Any:
@@ -161,6 +178,7 @@ class PydollLoginDomDriver:
         response_safety_guard: ResponseSafetyGuard,
         monotonic: Callable[[], float],
         sleep: Callable[[float], Awaitable[None]],
+        random_uniform: RandomUniform | None = None,
         event_logger: logging.Logger,
         observe_submission: Callable[
             [], _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission]
@@ -184,6 +202,7 @@ class PydollLoginDomDriver:
         self._response_safety_guard = response_safety_guard
         self._monotonic = monotonic
         self._sleep = sleep
+        self._random_uniform: RandomUniform = random_uniform or random.uniform
         self._event_logger = event_logger
         self._observe_submission = observe_submission
         self._manual_session_only = manual_session_only
@@ -361,10 +380,24 @@ class PydollLoginDomDriver:
                 deferred.retry_after_seconds,
             )
             raise
+        # A human arrives through the site root and stays there before opening the login
+        # layer; the direct login-URL goto was itself one of the audited macro tells. A
+        # failed main load is fail-closed (no login goto, no submission): the warm-up must
+        # never grow into an extra login attempt.
+        await self._port._login_step(
+            "login_main_navigate",
+            self._go_to(
+                LOGIN_ENTRY_MAIN_URL,
+                max(1, self._timeout_ms // 1000),
+            ),
+        )
+        main_dwell = self._random_uniform(MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS)
+        if main_dwell > 0:
+            await self._sleep(main_dwell)
         await self._port._login_step(
             "login_page_navigate",
             self._go_to(
-                "https://www.korail.com/ticket/login",
+                LOGIN_ENTRY_LOGIN_URL,
                 max(1, self._timeout_ms // 1000),
             ),
         )
@@ -510,6 +543,16 @@ class PydollLoginDomDriver:
         await self._require_input_value(
             password, password_selector, credential.password, "login_input_mismatch"
         )
+        # Verified inputs to the click is the second audited tell: the old flow clicked
+        # within a fixed few seconds of the form becoming ready. This real dwell draws
+        # from the module range before the response observer opens, so the armed group,
+        # the pacing record, and the captured submission all stay adjacent to the click.
+        # A zero draw is the injected fast path (test seam), never a production bound.
+        pre_submit_dwell = self._random_uniform(
+            PRE_SUBMIT_DWELL_MIN_SECONDS, PRE_SUBMIT_DWELL_MAX_SECONDS
+        )
+        if pre_submit_dwell > 0:
+            await self._sleep(pre_submit_dwell)
         await self.close_submission_observer()
         context = self._observe_submission()
         submission = await self._port._login_step("login_response", context.__aenter__())

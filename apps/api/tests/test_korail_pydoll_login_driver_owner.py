@@ -63,6 +63,7 @@ OWNER_DEFINITIONS = {
 OWNER_TYPE_ALIASES = {
     "ExactTextWaiter",
     "ExactVisibleReader",
+    "RandomUniform",
     "ResponseSafetyGuard",
     "SnapshotReader",
 }

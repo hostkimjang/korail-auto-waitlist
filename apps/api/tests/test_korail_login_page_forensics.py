@@ -82,6 +82,7 @@ def _session_with_forensics_tab(
     *,
     page_probe: object = PAGE_PROBE_VALUE,
     nav_history: object = NAV_HISTORY_RESPONSE,
+    activation_visibility: str | None = "visible",
 ) -> tuple[_PydollSession, list[dict[str, object]]]:
     monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
     session = _PydollSession(
@@ -95,6 +96,16 @@ def _session_with_forensics_tab(
     async def execute_command(command: dict[str, object]) -> object:
         commands.append(command)
         if command.get("method") == "Runtime.evaluate":
+            params = command.get("params")
+            expression = params.get("expression") if isinstance(params, dict) else None
+            if expression == forensics.VISIBILITY_PROBE_SOURCE:
+                # The activation envelope re-reads visibility around each seam
+                # call (card t_c49fbbe9 gates the POST on it): tests that walk
+                # past the gate need a confirmed reading here, separate from the
+                # failure-moment page probe value below.
+                if activation_visibility is None:
+                    return {"result": {"exceptionDetails": {"text": "fixture"}}}
+                return {"result": {"result": {"value": {"visibility": activation_visibility}}}}
             return {"result": {"result": {"value": page_probe}}}
         if command.get("method") == "Page.getNavigationHistory":
             return nav_history
@@ -103,7 +114,8 @@ def _session_with_forensics_tab(
     session._tab = SimpleNamespace(
         _execute_command=execute_command,
         go_to=AsyncMock(),
-        bring_to_front=AsyncMock(),
+        # pydoll returns the raw CDP response; the driver classifies it (t_c49fbbe9).
+        bring_to_front=AsyncMock(return_value={"id": 1, "result": {}}),
         execute_script=AsyncMock(return_value={"result": {"result": {"value": None}}}),
     )
     monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
@@ -506,6 +518,51 @@ def test_visibility_probe_parser_fails_closed() -> None:
     assert forensics.parse_visibility_probe(None) is None
     assert forensics.parse_visibility_probe({}) is None
     assert forensics.parse_visibility_probe({"result": {"exceptionDetails": {}}}) is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        # A CDP error response with a value still riding along is unreadable
+        # evidence (card t_c49fbbe9): the state was not successfully measured.
+        {
+            "id": 1,
+            "error": {"code": -32000, "message": "fixture-error"},
+            "result": {"result": {"value": {"visibility": "hidden"}}},
+        },
+        {"id": 1, "error": {"code": -32601, "message": "fixture-error"}},
+        {"id": 1, "error": {}},
+        # exceptionDetails inside the Runtime.evaluate result, with a value.
+        {
+            "result": {
+                "exceptionDetails": {"text": "fixture"},
+                "result": {"value": {"visibility": "visible"}},
+            }
+        },
+        {"result": {"exceptionDetails": {}, "result": {"value": {"visibility": "visible"}}}},
+        # exceptionDetails at the top level of the response.
+        {
+            "exceptionDetails": {"text": "fixture"},
+            "result": {"result": {"value": {"visibility": "hidden"}}},
+        },
+    ],
+)
+def test_visibility_probe_parser_rejects_error_bearing_responses_even_with_a_value(
+    response: dict[str, object],
+) -> None:
+    assert forensics.parse_visibility_probe(response) is None
+
+
+@pytest.mark.asyncio
+async def test_measure_page_visibility_returns_none_for_error_response_with_a_value() -> None:
+    async def errored(command: dict[str, object]) -> object:
+        return {
+            "id": 3,
+            "error": {"code": -32000, "message": "fixture-error"},
+            "result": {"result": {"value": {"visibility": "visible"}}},
+        }
+
+    assert await forensics.measure_page_visibility(errored) is None
 
 
 @pytest.mark.asyncio

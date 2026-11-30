@@ -1665,11 +1665,17 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   컨트롤 탐색 직전과 입력값 검증 직전에 각 1회 활성화한다. 활성화는 채증을 겸한다: 지점마다
   `KORAIL login tab activation observation` 로그 1줄(관찰 지점, `activated/failed/timed_out/no_seam`
   닫힌 token, 직전·직후 재측정 `document.visibilityState`와 `hidden_to_visible` 불리언)이 남고, 해당
-  제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드로 병합된다. 활성화
-  실패 시에는 새 stage 코드를 만들지 않고 입력 재실행·강제 재시도 없이 기존 검증이 이전 stage 코드로
-  fail-closed 거부한다(입력 방식·재시도 정책·게이트 불변). mock 회귀 20건(활성화 순서/채증/실패
-  경로 10건 + 포렌식 모듈 가시성 파싱·측정 10건, 철도 무접촉)과 로그인/포렌식/스텔스/composition/
-  경계/런타임 계열 19개 스위트 1,666건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
+  제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드로 병합된다. 중간 리뷰
+  지적 3건(카드 t_c49fbbe9)으로 계약을 보강했다: pydoll은 CDP error 응답을 예외 없이 반환하므로
+  `bring_to_front` 반환값을 검사해 `error` 필드·비정상 반환을 `failed`로 기록하고, 활성화 미확신
+  (`failed`/`timed_out`, 또는 재측정이 읽히면서 여전히 `hidden`)이면 POST·클릭을 건너뛰며 기존
+  `login_method_tab`/`login_input_mismatch` stage로만 기록한다(새 stage 코드·입력 재실행·강제 재시도
+  없음, `visible→visible`과 측정 불가 `None`은 실패 근거 아님). 활성화 관측은 시도 단위로
+  격리·정리되고 가시성 프롭은 error/exceptionDetails 동반 응답을 측정 불가로 강등한다(입력
+  방식·재시도 정책·게이트 불변). RED→GREEN mock 회귀 순증 17건(활성화 파일 10건: 반환값
+  판정 4·제출 생략 4·시도 격리 2, 포렌식 파일 7건: error 응답 파싱 6·측정 1)과 기존
+  실패 경로 테스트 2건을 새 계약으로 다시 고정했으며(철도 무접촉), 로그인/포렌식/스텔스/composition/
+  경계/런타임 계열 19개 스위트, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
   통과. 배포 후 실로그인에서 활성화 후 입력값 보존(`fresh_value_length>0`)과 `login_input_mismatch`
   미반복 여부는 아래 운영 확인 항목으로 남긴다(배포 후 리드 재실행·해석)
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열

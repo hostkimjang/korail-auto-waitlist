@@ -40,6 +40,11 @@ def prepare(monkeypatch, *, selected: bool, identity: list[bool], password: list
         True,
         humanized_login_input=False,
     )
+    # The activation seam (t_f1dcf1fe/t_c49fbbe9) must be confirmed-activated for
+    # these input-path tests to walk past the gate; no _execute_command means the
+    # visibility re-reads report "no reading", which is deliberately not failure
+    # evidence.
+    session._tab = SimpleNamespace(bring_to_front=AsyncMock(return_value=None))
     method = SimpleNamespace(click=AsyncMock())
     controls = input_control(identity), input_control(password), SimpleNamespace(click=AsyncMock())
     monkeypatch.setattr(

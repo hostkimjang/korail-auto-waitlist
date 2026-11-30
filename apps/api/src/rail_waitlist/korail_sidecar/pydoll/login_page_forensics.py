@@ -223,13 +223,20 @@ def parse_visibility_probe(response: object) -> str | None:
 
     Fail-closed like every other parser here: an exception-shaped or drifted
     response yields ``None`` so the activation observation reports "no reading"
-    rather than guessing a visibility transition.
+    rather than guessing a visibility transition. A CDP ``error`` response or an
+    ``exceptionDetails`` marker makes the whole response unreadable even when a
+    value rode along with it (card t_c49fbbe9): a state read that raced an
+    exception is not trustworthy evidence of the live visibility.
     """
 
     if not isinstance(response, Mapping):
         return None
+    if response.get("error") is not None or response.get("exceptionDetails") is not None:
+        return None
     outer = response.get("result")
-    inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
+    if not isinstance(outer, Mapping) or outer.get("exceptionDetails") is not None:
+        return None
+    inner = outer.get("result", outer)
     value = inner.get("value") if isinstance(inner, Mapping) else None
     if not isinstance(value, Mapping):
         return None

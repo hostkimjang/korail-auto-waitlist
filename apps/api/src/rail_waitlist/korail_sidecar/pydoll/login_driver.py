@@ -153,6 +153,11 @@ class LoginTabActivation(Protocol):
     form out from under the driver (deployed evidence 2026-12-01, card
     t_fe9a7c4b), so the adapter raises the tab to the foreground before it
     scans or attests the form.
+
+    pydoll resolves every command future with the raw CDP response mapping
+    (``commands_manager.resolve_command`` never raises on an ``error`` field),
+    so the driver classifies the returned response itself: a CDP error is a
+    failed activation, not an exception-only event (card t_c49fbbe9).
     """
 
     def __call__(self) -> Awaitable[object]: ...
@@ -182,6 +187,24 @@ async def login_step(stage: str, awaitable: Awaitable[Any]) -> Any:
         raise
     except Exception as error:
         raise BrowserSourceUnavailable(stage) from error
+
+
+def _activation_response_outcome(response: object) -> str:
+    """Map one ``Tab.bring_to_front`` return to the closed activation outcome.
+
+    pydoll's ``ConnectionHandler.execute_command`` resolves the command future
+    with the parsed CDP message — an ``error`` response arrives WITHOUT an
+    exception (card t_c49fbbe9, review of t_f1dcf1fe), so the driver reads the
+    response itself. A mapping without an ``error`` key is the CDP success
+    shape; ``None`` stays accepted for injected seams; any other type is drift
+    and fails closed.
+    """
+
+    if response is None:
+        return "activated"
+    if isinstance(response, Mapping):
+        return "failed" if "error" in response else "activated"
+    return "failed"
 
 
 class PydollLoginDomDriver:
@@ -256,6 +279,11 @@ class PydollLoginDomDriver:
         )
 
     async def ensure_authenticated(self, credential: KorailCredentialInput) -> bool:
+        # One login attempt = one activation-evidence context (card t_c49fbbe9):
+        # a fresh attempt never inherits the previous attempt's observations, and
+        # an attempt never leaks its own evidence into the next one — including
+        # failure paths that never reached submit_login_form.
+        self._tab_activation_observations = []
         try:
             authenticated = await self._ensure_authenticated(credential)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
@@ -271,6 +299,7 @@ class PydollLoginDomDriver:
             raise
         finally:
             await self.close_submission_observer()
+            self._tab_activation_observations = []
 
     async def _diag_stack_stealth(self, stage: str) -> None:
         """One KORAIL_BROWSER_LOGIN_DIAG capture point; a silent no-op when off."""
@@ -294,11 +323,14 @@ class PydollLoginDomDriver:
         not).
 
         The behavior addition is bounded on purpose: exactly one activation per
-        call site, no input is re-typed, no gate is relaxed, and no failure stage
-        is introduced. A failed activation is recorded and the flow continues —
-        the existing attestation stays fail-closed and rejects the unverified form
-        with its previous stage code, so activation can never force a retry or
-        authorize an unattested credential POST.
+        call site, no input is re-typed, and no new failure stage is introduced.
+        Contract change (card t_c49fbbe9, review of t_f1dcf1fe): the caller uses
+        :meth:`_activation_unconfirmed` on the returned observation and SKIPS the
+        credential POST when activation is unconfirmed — an exception, a timeout,
+        a CDP ``error`` response (pydoll returns those without raising, so the
+        return value is classified here), or a re-read that still proves
+        ``hidden``. A skipped POST reduces provider traffic in the safe direction;
+        there is never a new retry, re-type, or stage code.
         """
 
         observation: dict[str, object] = {"stage": observation_stage}
@@ -316,11 +348,13 @@ class PydollLoginDomDriver:
             outcome = "activated"
             try:
                 async with asyncio.timeout(max(0.1, timeout_seconds)):
-                    await seam()
+                    activation_response = await seam()
             except TimeoutError:
                 outcome = "timed_out"
             except Exception:  # noqa: BLE001 -- activation must never change the verdict.
                 outcome = "failed"
+            else:
+                outcome = _activation_response_outcome(activation_response)
             observation["outcome"] = outcome
             after = await _page_forensics.measure_page_visibility(
                 self._execute_command,
@@ -337,6 +371,28 @@ class PydollLoginDomDriver:
             json.dumps(observation, sort_keys=True),
         )
         return observation
+
+    @staticmethod
+    def _activation_unconfirmed(observation: Mapping[str, object]) -> bool:
+        """True when an activation attempt cannot prove the tab is foreground.
+
+        Card t_c49fbbe9 (contract change): the credential POST requires a
+        trusted activation — the seam succeeded (``activated``/``no_seam``) AND
+        the immediate re-read never proves the tab stayed back. ``failed`` and
+        ``timed_out`` are unconfirmed by definition; ``before=hidden`` with a
+        readable ``after`` that is not ``visible`` is unconfirmed even when the
+        seam itself succeeded, because the form may already be re-rendering.
+        Deliberately NOT failure evidence: an unmeasurable re-read (``None``)
+        keeps flowing exactly as before — the value attestation remains
+        fail-closed there — and ``visible -> visible`` means the tab was already
+        foreground, never an activation failure.
+        """
+
+        if observation.get("outcome") in {"failed", "timed_out"}:
+            return True
+        before = observation.get("visibility_before")
+        after = observation.get("visibility_after")
+        return before == "hidden" and after is not None and after != "visible"
 
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
@@ -572,6 +628,8 @@ class PydollLoginDomDriver:
         credential: KorailCredentialInput,
         attempt: LoginAttemptState | None = None,
     ) -> bool:
+        # Same attempt-evidence context as ensure_authenticated (card t_c49fbbe9).
+        self._tab_activation_observations = []
         try:
             authenticated = await self._authenticate_in_place(credential, attempt)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
@@ -587,6 +645,7 @@ class PydollLoginDomDriver:
             raise
         finally:
             await self.close_submission_observer()
+            self._tab_activation_observations = []
 
     async def _authenticate_in_place(
         self,
@@ -665,7 +724,15 @@ class PydollLoginDomDriver:
         # re-rendering the tabpanel mid-scan, mirroring a human who actually
         # looks at the tab they are typing into.
         self._tab_activation_observations = []
-        await self._activate_login_tab("pre_control_scan")
+        activation = await self._activate_login_tab("pre_control_scan")
+        if self._activation_unconfirmed(activation):
+            # The tab is not confirmed foreground: scanning or typing into a
+            # form the SPA may already be re-rendering is the deployed failure
+            # shape (card t_fe9a7c4b), so the submission is refused before any
+            # control traffic. Card t_c49fbbe9: no POST is dispatched and no new
+            # stage code exists — the refused scan's existing stage labels this
+            # skip (docs/OPERATIONS.md documents how to read it).
+            raise BrowserSourceUnavailable("login_method_tab")
         tab = await self._port._login_step(
             "login_method_tab",
             self._port._wait_for_unique_login_method_tab(credential.login_method),
@@ -716,9 +783,14 @@ class PydollLoginDomDriver:
         # The deployed failure shape (card t_fe9a7c4b): inputs typed while the tab
         # was hidden, re-rendered empty, rejected at exactly this value gate. One
         # more activation immediately before attestation gives the foreground state
-        # a last chance to hold; a still-hidden page fails closed below with the
-        # existing stage code.
-        await self._activate_login_tab("pre_value_attestation")
+        # a last chance to hold; card t_c49fbbe9 turns "still not confirmed" here
+        # into a skipped submission — even values that would have matched do not
+        # authorize a POST into a form the SPA may still re-render — and the
+        # refusal reuses this point's existing stage code (no new vocabulary, no
+        # re-typing, no retry).
+        activation = await self._activate_login_tab("pre_value_attestation")
+        if self._activation_unconfirmed(activation):
+            raise BrowserSourceUnavailable("login_input_mismatch")
         await self._require_input_value(
             login_id, identity_selector, credential.login_id, "login_input_mismatch"
         )

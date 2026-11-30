@@ -5,15 +5,22 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from rail_waitlist.korail_browser_adapter_service import create_adapter_app
-from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
+from rail_waitlist.korail_sidecar.browser_contracts import (
+    BrowserProtectionDetected,
+    BrowserSourceUnavailable,
+)
 from rail_waitlist.korail_sidecar.contracts import KorailLoginVerifyResult
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing
 from rail_waitlist.korail_sidecar.pydoll.login_submission import (
     LoginSubmissionSnapshot,
     PydollLoginResponseUnavailable,
+)
+from rail_waitlist.provider_adapters.korail_browser_auth_policy import (
+    project_login_verification_result,
 )
 
 TOKEN = "k" * 32
@@ -39,6 +46,63 @@ class FailedLogin:
 
     async def prewarm_credentials(self, credential: object) -> bool:
         return await self.verify_credentials(credential)
+
+
+class BlockedLogin:
+    def __init__(self, submit: bool) -> None:
+        self.submit = submit
+
+    async def verify_credentials(self, _credential: object) -> bool:
+        with pacing.login_submission_pacing(
+            MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.REQUIRED
+        ):
+            pacing.note_observed_submission()
+        raise BrowserProtectionDetected(stage="login_response")
+
+    async def prewarm_credentials(self, _credential: object) -> bool:
+        with pacing.login_submission_pacing(
+            MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.BACKGROUND
+        ):
+            await pacing.record_login_submission()  # Not evidence that a request left the browser.
+            if self.submit:
+                pacing.note_observed_submission()
+        raise BrowserProtectionDetected(stage="login_response")
+
+
+@pytest.mark.parametrize(
+    ("path", "submit", "classified"),
+    [
+        ("/v1/prewarm-login", False, False),
+        ("/v1/prewarm-login", True, True),
+        ("/v1/verify-login", True, False),
+    ],
+)
+def test_only_observed_background_submission_is_classified(path, submit, classified):
+    app = create_adapter_app(
+        token=TOKEN, readiness_probe=ready, reservation_client=BlockedLogin(submit)
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            path,
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json={
+                "credential": {
+                    "login_id": "fixture-account",
+                    "password": "fixture-password",
+                    "version": "1",
+                }
+            },
+        )
+    assert response.status_code == 200
+    assert response.json() == (
+        {"outcome": "provider_blocked", "background_submission_blocked": True}
+        if classified
+        else {"outcome": "provider_blocked"}
+    )
+    result = project_login_verification_result(
+        KorailLoginVerifyResult.model_validate(response.json())
+    )
+    assert result.background_submission_blocked is classified
 
 
 class ManualLoginRequired:

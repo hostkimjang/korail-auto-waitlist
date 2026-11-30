@@ -212,6 +212,11 @@ class PydollLoginDomDriver:
             return
         if isinstance(error, BrowserProtectionDetected):
             await self._observe_protection_response(owner, error)
+        if isinstance(error, (BrowserProtectionDetected, BrowserRateLimited)) and any(
+            row.request_role == "login_submission" or row.payload_role == "login_submission"
+            for row in owner.diagnostics()
+        ):
+            _pacing.note_observed_submission()
         header = "unavailable"
         try:
             # The actor closes this tab on failure. Read its existing DOM before

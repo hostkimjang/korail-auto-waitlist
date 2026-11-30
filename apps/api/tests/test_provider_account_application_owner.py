@@ -38,6 +38,7 @@ LOCAL_DEFINITIONS = {
     "record_provider_protection_halt": ast.AsyncFunctionDef,
     "clear_provider_protection_halt": ast.AsyncFunctionDef,
 }
+OWNER_ONLY_DEFINITIONS = {"mark_provider_session_not_checked": ast.AsyncFunctionDef}
 OWNER_ASSIGNMENTS = {
     "ProviderCredentials",
     "RailLoginMethod",
@@ -177,6 +178,7 @@ CANONICAL_CONSUMERS = {
         "SUPPORTED_ACCOUNT_PROVIDERS",
         "clear_provider_protection_halt",
         "get_enabled_provider_credentials",
+        "mark_provider_session_not_checked",
         "record_provider_protection_halt",
         "update_provider_auth_status",
     },
@@ -303,7 +305,7 @@ def test_provider_account_owner_has_exact_definitions_and_dependency_boundary() 
         for alias in node.names
     }
 
-    assert definitions == LOCAL_DEFINITIONS
+    assert definitions == LOCAL_DEFINITIONS | OWNER_ONLY_DEFINITIONS
     assert assignments == OWNER_ASSIGNMENTS
     assert imports == OWNER_IMPORTS
     direct_imports = {

@@ -71,9 +71,12 @@ class KorailLoginVerifyResult(_InternalModel):
     failure_kind: Literal["provider_submission_failed", "provider_cooldown"] | None = None
     retry_after_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
     cooldown_reason: ProviderCooldownReasonValue | None = None
+    background_submission_blocked: Literal[True] | None = None
 
     @model_validator(mode="after")
     def validate_submission_failure(self) -> KorailLoginVerifyResult:
+        if self.background_submission_blocked is not None and self.outcome != "provider_blocked":
+            raise ValueError("background submission protection requires a blocked outcome")
         if self.failure_kind is None:
             if self.retry_after_seconds is not None or self.cooldown_reason is not None:
                 raise ValueError("login retry requires a classified failure")

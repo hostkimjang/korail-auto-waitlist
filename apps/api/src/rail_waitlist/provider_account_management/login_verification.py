@@ -35,8 +35,13 @@ class ProviderLoginVerification:
     failure_kind: _typing.Literal["provider_submission_failed", "provider_cooldown"] | None = None
     retry_after_seconds: int | None = None
     cooldown_reason: _ProviderCooldownReasonValue | None = None
+    background_submission_blocked: bool = False
 
     def __post_init__(self) -> None:
+        if self.background_submission_blocked and (
+            self.outcome is not ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
+        ):
+            raise ValueError("background submission protection requires a blocked outcome")
         if self.failure_kind is None:
             if self.retry_after_seconds is not None or self.cooldown_reason is not None:
                 raise ValueError("login retry requires a classified failure")

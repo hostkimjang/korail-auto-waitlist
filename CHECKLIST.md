@@ -1020,6 +1020,8 @@
 - [x] 철도 provider login verify/prewarm·session telemetry를 feature owner로 이동하고 sanitized 결과·legacy pickle 호환 보존
 - [x] 철도 provider session prewarm·generation fence·재사용 session 복구 UoW를 feature runtime owner로 이동하고 legacy pickle 호환 보존
 - [x] 로그인 session keepalive가 불확실할 때 같은 호출에서 즉시 재로그인하고, KORAIL 전용 재사용 창 비례 갱신 임계값·원인별 backoff 분리·revision당 bounded 복구로 만료 뒤 재확인 지연 제거
+- [x] 백그라운드 예열의 만료 전 갱신·세션 복구 경로에 자동 예약 수요 게이트 적용. KORAIL의 확인된 백그라운드 제출 보호에만 2h → 6h → 12h 적용, 재시작 시 DB 보호 정지 복원. 만료·미확인 세션의 `not_checked` 전이와 화면 표시는 fixture로 검증.
+- [ ] 배포 후 KORAIL 자동 예약 수요가 없을 때 백그라운드 로그인 제출이 멈추는지, 수요가 생긴 뒤 관리 루프가 다음 주기에 예열을 허용하는지 운영 로그로 확인.
 - [x] 재사용된 browser session이 이전 조회의 submit latch 때문에 HTTP replay capture를 영구히 거부하던 문제를 search actor의 `reset_search_state` 선행 초기화로 수정하고 회귀 테스트 추가
 - [x] replay `source_unavailable`에 URL·쿠키·본문 없는 운영 진단 분류(`detail`)를 추가하고 `cold_reinit` 로그에 노출
 - [x] 브라우저 전용 관측의 실측 비용을 반영해 `관측 지연` 안내 유예를 30초에서 300초로 조정

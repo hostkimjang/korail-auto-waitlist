@@ -179,6 +179,12 @@ class LoginRequestDiagnostic:
     # None means CDP did not supply request headers; an empty tuple means the headers were
     # observed and none of the closed security names was present. Values are never kept.
     request_security_header_names: tuple[str, ...] | None = None
+    # Closed evidence for the DynaPath decoration header (lead steering t_fe9a7c4b, from
+    # t_81565dc5): None = header map not supplied, "missing" = map observed and header
+    # absent, "numeric:<digits>" = the exact value kept only when it is pure digits (the
+    # RE evidence says this header carries date-style numbers), otherwise "opaque:<len>".
+    request_dynapath_deferred: str | None = None
+    response_dynapath_deferred: str | None = None
     # True when an initiator frame came from a differently hashed official-CDN bundle, so
     # the pinned callsite columns above cannot decide this request's role.
     public_bundle_pin_drift: bool = False
@@ -275,6 +281,36 @@ def _security_header_names(headers: object) -> tuple[str, ...] | None:
         if isinstance(key, str) and key.lower() in _LOGIN_SECURITY_HEADER_ALLOW_LIST
     }
     return tuple(sorted(names))
+
+
+_LOGIN_DEFERRED_HEADER_NAME = "x-dynapath-deferred"
+_DEFERRED_NUMERIC_VALUE_PATTERN = re.compile(r"[0-9]{1,20}")
+
+
+def _deferred_header_evidence(headers: object) -> str | None:
+    """Classify the DynaPath decoration header without keeping opaque values.
+
+    The header is decoration, not credential, and t_81565dc5 showed its numeric form
+    encodes a date comparison — so digit-only values are kept verbatim while anything
+    else is reduced to its length. Never returns the raw value for non-digit forms.
+    """
+
+    if not isinstance(headers, Mapping):
+        return None
+    observed = False
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == _LOGIN_DEFERRED_HEADER_NAME:
+            observed = True
+            if isinstance(value, str):
+                if _DEFERRED_NUMERIC_VALUE_PATTERN.fullmatch(value):
+                    return f"numeric:{value}"
+                if len(value) <= 1000:
+                    return f"opaque:{len(value)}"
+                return "opaque:>1000"
+            break
+    if not observed:
+        return "missing"
+    return "opaque:unknown"
 
 
 def _response_media(value: object) -> LoginResponseMedia:
@@ -1115,6 +1151,7 @@ class PydollLoginSubmission:
                     initiator_public_frames=initiator.public_frames,
                     initiator_public_frames_truncated=initiator.public_frames_truncated,
                     request_security_header_names=_security_header_names(request.get("headers")),
+                    request_dynapath_deferred=_deferred_header_evidence(request.get("headers")),
                     public_bundle_pin_drift=initiator.bundle_pin_drift,
                     evidence_complete=self._diagnostic_evidence_complete
                     and params.get("redirectResponse") is None,
@@ -1136,7 +1173,9 @@ class PydollLoginSubmission:
         response = params.get("response")
         if isinstance(response, Mapping):
             self._diagnostics[index] = replace(
-                self._diagnostics[index], response_media=_response_media(response.get("mimeType"))
+                self._diagnostics[index],
+                response_media=_response_media(response.get("mimeType")),
+                response_dynapath_deferred=_deferred_header_evidence(response.get("headers")),
             )
         if (
             not isinstance(response, Mapping)

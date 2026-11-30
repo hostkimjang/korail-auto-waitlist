@@ -1847,6 +1847,67 @@ def test_request_security_headers_retain_closed_allow_list_names_only(
 
 
 @pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (None, None),
+        ({"Referer": "fixture-private"}, "missing"),
+        ({"x-dynapath-deferred": "1764576000123"}, "numeric:1764576000123"),
+        ({"X-DynaPath-Deferred": "0"}, "numeric:0"),
+        ({"x-dynapath-deferred": "true"}, "opaque:4"),
+        ({"x-dynapath-deferred": ""}, "opaque:0"),
+        ({"x-dynapath-deferred": "1" * 21}, "opaque:21"),
+        ({"x-dynapath-deferred": "fixture-private"}, "opaque:15"),
+        ({"x-dynapath-deferred": None}, "opaque:unknown"),
+    ],
+    ids=(
+        "uncaptured",
+        "header-missing",
+        "numeric-date",
+        "numeric-zero",
+        "flag-text",
+        "empty",
+        "too-long-digits",
+        "opaque-token",
+        "non-string-value",
+    ),
+)
+def test_dynapath_deferred_request_header_keeps_only_closed_evidence(
+    headers: object,
+    expected: str | None,
+) -> None:
+    # Lead steering t_fe9a7c4b (t_81565dc5): the decoration header's real value is the
+    # next rejection-analysis lever. Digits (the RE-proven date form) survive verbatim;
+    # anything else is reduced to a length so no opaque token leaks.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(headers=headers))
+    row = owner.diagnostics()[0]
+    assert row.request_dynapath_deferred == expected
+    assert row.response_dynapath_deferred is None
+    encoded = json.dumps(asdict(row)) + repr(vars(owner))
+    assert "fixture-private" not in encoded
+
+
+def test_dynapath_deferred_response_header_evidence_is_captured() -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request())
+    event = response()
+    params = event["params"]
+    assert isinstance(params, dict)
+    response_data = params["response"]
+    assert isinstance(response_data, dict)
+    response_data["headers"] = {
+        "X-DynaPath-Deferred": "1764576000456",
+        "Content-Type": "application/json",
+    }
+    owner.on_response_received(event)
+    row = owner.diagnostics()[0]
+    assert row.response_dynapath_deferred == "numeric:1764576000456"
+    assert row.request_dynapath_deferred is None
+
+
+@pytest.mark.parametrize(
     ("post_data", "expected_shape"),
     [
         ("fixture-private-opaque-wrapper-blob", "unknown_shape"),

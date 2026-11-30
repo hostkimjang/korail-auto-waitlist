@@ -23,6 +23,7 @@ from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
 from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as forensics
 from rail_waitlist.korail_sidecar.pydoll.auth_contracts import KorailCredentialInput
+from rail_waitlist.korail_sidecar.pydoll.login_driver import LOGIN_ENTRY_MAIN_URL
 
 FORENSICS_MARKER = "KORAIL login page load forensics"
 OBSERVATION_MARKER = "KORAIL login submission failure observation"
@@ -494,3 +495,97 @@ def test_probe_scripts_are_closed_literals() -> None:
     assert "cookie" not in forensics.PAGE_STATE_PROBE_SOURCE.lower()
     assert "localStorage" not in forensics.PAGE_STATE_PROBE_SOURCE
     assert Path(forensics.__file__).name == "login_page_forensics.py"
+
+
+@pytest.mark.asyncio
+async def test_journal_reports_our_issued_navigations_against_the_page_history(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Lead steering t_fe9a7c4b (t_81565dc5): the ~29s abort is not a DynaPath reload,
+    # so the log must answer whether WE moved the frame. The journal carries every
+    # go_to this driver issued, sanitized and aged against the capture moment — here
+    # the login-page goto sits at ~29.5s before the failure, matching the production
+    # signature that the forensics was built to attribute.
+    session, _commands = _session_with_forensics_tab(monkeypatch)
+    clock = {"now": 100.0}
+    driver = session._login_driver
+    driver._evidence_monotonic = lambda: clock["now"]
+    pacing_ticks: list[float] = []
+    driver._monotonic = lambda: pacing_ticks.append(1.0) or 1.0
+    driver._journal_navigation("login_main_navigate", LOGIN_ENTRY_MAIN_URL)
+    clock["now"] = 108.25
+    driver._journal_navigation(
+        "login_page_navigate", "https://www.korail.com/ticket/login?dp=fixture-nav-token"
+    )
+    # Journaling must never consume the injected pacing clock: existing fixtures
+    # calibrate their wait loops on its exact call sequence.
+    assert pacing_ticks == []
+    clock["now"] = 137.75
+    caplog.set_level("INFO")
+
+    await driver._observe_submission_failure(BrowserSourceUnavailable("login_input_mismatch"))
+
+    (line,) = _forensics_lines(caplog)
+    assert _forensics_payload(line)["issued_by_us"] == [
+        {
+            "label": "login_main_navigate",
+            "url": {
+                "url": "https://www.korail.com/",
+                "query_present": False,
+                "fragment_present": False,
+            },
+            "age_ms": 37750,
+        },
+        {
+            "label": "login_page_navigate",
+            "url": {
+                "url": "https://www.korail.com/ticket/login",
+                "query_present": True,
+                "fragment_present": False,
+            },
+            "age_ms": 29500,
+        },
+    ]
+    assert "fixture-nav-token" not in line
+    assert "dp=" not in line  # query text never crosses into the log line.
+
+
+@pytest.mark.asyncio
+async def test_journal_is_reported_empty_when_the_failure_preceded_our_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # An empty journal next to a non-empty navigation history is itself the evidence
+    # that the observed frame moves came from the page, not from this driver.
+    session, _commands = _session_with_forensics_tab(monkeypatch)
+    caplog.set_level("INFO")
+
+    await session._login_driver._observe_submission_failure(
+        BrowserSourceUnavailable("visible_control")
+    )
+
+    (line,) = _forensics_lines(caplog)
+    payload = _forensics_payload(line)
+    assert payload["issued_by_us"] == []
+    assert payload["navigation"]["entry_count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_journal_reports_only_the_most_recent_ten_issued_navigations(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, _commands = _session_with_forensics_tab(monkeypatch)
+    driver = session._login_driver
+    for index in range(12):
+        driver._journal_navigation("login_return_search", f"https://www.korail.com/p{index}")
+    caplog.set_level("INFO")
+
+    await driver._observe_submission_failure(BrowserSourceUnavailable("visible_control"))
+
+    (line,) = _forensics_lines(caplog)
+    issued = _forensics_payload(line)["issued_by_us"]
+    assert len(issued) == 10
+    assert issued[0]["url"]["url"] == "https://www.korail.com/p2"
+    assert issued[-1]["url"]["url"] == "https://www.korail.com/p11"

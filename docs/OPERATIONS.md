@@ -1428,7 +1428,11 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 근거이며, URL이 `/ticket/login`에서 벗어나면 리다이렉트 근거입니다. 프로브는 수동적 읽기인
 `Runtime.evaluate`와 `Page.getNavigationHistory`를 각 최대 1회 보내고 Page domain을 켜거나 이벤트
 리스너를 등록하지 않으며, 읽지 못하면 `capture_errors`의 닫힌 token으로 강등됩니다. 이 줄에도 비밀번호·
-로그인 ID·query token 등 비밀 원문과 브라우저 오류 원문은 나타나지 않습니다. 실채증 결과로 ~29초 주기
+로그인 ID·query token 등 비밀 원문과 브라우저 오류 원문은 나타나지 않습니다. payload에는 또한
+`issued_by_us`가 붙습니다 — 이 드라이버가 직접 issued한 이동(레이블·정규화 경로·채증 시점 기준 경과
+밀리초, 최근 10건)만 나열해, 관찰된 이동을 우리 코드가 일으켰는지 페이지가 스스로 일으켰는지 구분합니다
+(t_81565dc5 RE로 ~29초 재호출은 DynaPath발 리로드가 아님이 확인되어 기원 분리가 채증 목적에 추가됐습니다).
+저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
 `public_callsite`는 확인된 공개 번들의 정확한
@@ -1438,7 +1442,7 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 `initiator_kind`·`initiator_frame_count`·`initiator_source_scopes`는 빈 스택과 등록되지
 않은 스크립트를 구분하는 닫힌 관측입니다. 출처는 검증한 공개 번들·코레일 origin·
 공식 CDN·제3자·빈 값/불명 범위만 기록합니다. 비동기 stack은 판정용 최대 64프레임과
-출력용 공개 좌표 최대 8개를 구분합니다. `public_bundle_pin_drift`는 공식 CDN의 `/bundle/bundle.<hash>.js` 같은 해시 번들 프레임이 관측되었으나 그 해시가 분류기가 검증한 번들과 다를 때만 `true`입니다. 이 값이 `true`면 좌표 기준 판정은 무력화되며, 해시 문자열이나 URL은 남기지 않고 불리언만 남깁니다. `request_security_header_names`는 요청 header 이름에서 닫힌 목록(`m-token`, `x-dynapath-m-token`)의 존재만 기록하고 값은 남기지 않습니다. 이름이 없는 빈 목록과 header를 수집하지 못해 확인 불가한 `null`을 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
+출력용 공개 좌표 최대 8개를 구분합니다. `public_bundle_pin_drift`는 공식 CDN의 `/bundle/bundle.<hash>.js` 같은 해시 번들 프레임이 관측되었으나 그 해시가 분류기가 검증한 번들과 다를 때만 `true`입니다. 이 값이 `true`면 좌표 기준 판정은 무력화되며, 해시 문자열이나 URL은 남기지 않고 불리언만 남깁니다. `request_security_header_names`는 요청 header 이름에서 닫힌 목록(`m-token`, `x-dynapath-m-token`)의 존재만 기록하고 값은 남기지 않습니다. 이름이 없는 빈 목록과 header를 수집하지 못해 확인 불가한 `null`을 구분합니다. `request_dynapath_deferred`와 `response_dynapath_deferred`는 DynaPath 장식 header(`x-dynapath-deferred`)의 분류만 남깁니다: 순수 숫자값은 실값(`numeric:<숫자>`, t_81565dc5에서 날짜 비교 수치가 확인돼 판단 근거로 보존), 그 외 모양은 길이만(`opaque:<길이>`), header 수집 불가와 부재(`missing`)를 구분합니다 — 불투명 토큰 원문은 어떤 경우에도 남지 않습니다. `response_media`는 CDP MIME에서 JSON·HTML·
 텍스트·기타·불명만 분류합니다. 완료된 단일 HTTP 200 JSON은 최대 64 KiB를 메모리에서
 한 번 읽어 허용된 인증 결과와 `macro_err1`만 판정한 뒤 폐기합니다. 로그에는 최대 두 단계·
 32개의 필드 이름과 `accepted | rejected | challenge | protection | not_login_result | unavailable`

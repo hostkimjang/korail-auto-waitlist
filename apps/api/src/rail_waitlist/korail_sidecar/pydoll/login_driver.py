@@ -7,6 +7,7 @@ import contextlib as _contextlib
 import json
 import logging
 import random
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
@@ -232,6 +233,15 @@ class PydollLoginDomDriver:
         # Last failed input attestation (card t_fe9a7c4b): consumed and logged by the
         # page-layer failure observation. Evidence only; never gates the login verdict.
         self._pending_input_forensics: dict[str, object] | None = None
+        # Evidence-only journal (lead steering t_fe9a7c4b): every navigation this driver
+        # itself issues, so page forensics can tell "our sidecar moved the frame" apart
+        # from "the page moved itself". Pure bookkeeping; nothing reads it for a verdict.
+        self._issued_navigations: list[tuple[str, str, float]] = []
+        # A separate clock domain for that journal: the injected monotonic is a test
+        # seam whose call sequence existing fixtures calibrate with tick iterators, so
+        # evidence bookkeeping must never consume those ticks. The composition root
+        # injects time.monotonic, which makes the two domains identical in production.
+        self._evidence_monotonic: Callable[[], float] = time.monotonic
         self._capture_protection_screenshot = (
             capture_protection_screenshot or self._capture_current_login_page
         )
@@ -321,6 +331,11 @@ class PydollLoginDomDriver:
             # only this layer gets the extra passive page-state capture (card t_fe9a7c4b).
             await self._log_page_load_forensics(error)
 
+    def _journal_navigation(self, label: str, url: str) -> None:
+        """Record that this driver itself issued a navigation (evidence only, no verdict)."""
+
+        self._issued_navigations.append((label, url, self._evidence_monotonic()))
+
     async def _log_page_load_forensics(self, error: Exception | None) -> None:
         """Log the page state at a page-layer login failure; evidence, never a verdict.
 
@@ -345,6 +360,22 @@ class PydollLoginDomDriver:
             payload = {"capture_errors": ["capture_aborted"]}
         if pending is not None:
             payload = {**payload, "input": pending}
+        # Lead steering t_fe9a7c4b (t_81565dc5 RE): the ~29s re-observation is not a
+        # DynaPath-caused reload, so the log must answer "did we move the frame or did
+        # the page?". This journal lists exactly the navigations this driver issued, and
+        # the reader compares their ages against the navigation history in the payload.
+        now = self._evidence_monotonic()
+        payload = {
+            **payload,
+            "issued_by_us": [
+                {
+                    "label": label,
+                    "url": _page_forensics.sanitize_page_url(url),
+                    "age_ms": max(0, round((now - issued_at) * 1000)),
+                }
+                for label, url, issued_at in self._issued_navigations[-10:]
+            ],
+        }
         self._event_logger.info(
             "KORAIL login page load forensics stage=%s payload=%s",
             stage,
@@ -452,6 +483,7 @@ class PydollLoginDomDriver:
         # layer; the direct login-URL goto was itself one of the audited macro tells. A
         # failed main load is fail-closed (no login goto, no submission): the warm-up must
         # never grow into an extra login attempt.
+        self._journal_navigation("login_main_navigate", LOGIN_ENTRY_MAIN_URL)
         await self._port._login_step(
             "login_main_navigate",
             self._go_to(
@@ -463,6 +495,7 @@ class PydollLoginDomDriver:
         main_dwell = self._random_uniform(MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS)
         if main_dwell > 0:
             await self._sleep(main_dwell)
+        self._journal_navigation("login_page_navigate", LOGIN_ENTRY_LOGIN_URL)
         await self._port._login_step(
             "login_page_navigate",
             self._go_to(
@@ -960,6 +993,7 @@ class PydollLoginDomDriver:
             raise self._login_response_failure(submission) from None
 
     async def confirm_authenticated_search(self, attempt: LoginAttemptState) -> bool:
+        self._journal_navigation("login_return_search", self._page_url)
         await self._port._login_step(
             "login_return_search",
             self._go_to(

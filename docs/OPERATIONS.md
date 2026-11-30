@@ -472,6 +472,11 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
   (`catalog_origin=bundled_snapshot`)을 쓰고, 열차 시간표는 코레일·SRT 공식 조회만 씁니다. 키가 있으면 TAGO와
   코레일 공개 역 안내로 역 목록을 24시간마다 다시 수집하고, 공식 조회가 안 될 때 TAGO 시간표로 대신합니다.
   관리형 설치는 `railwait configure --path <설치 폴더>`로 넣습니다.
+- Chromium sandbox 우회: `KORAIL_BROWSER_DISABLE_SANDBOX`. 정확한 값 `true`로 설정할 때만 Pydoll과
+  직접 CDP 기동 인자에 `--no-sandbox`를 추가하며, 기본(미설정·다른 값)은 sandbox를 켜 둡니다. 코레일
+  -8002 매크로 거부가 `--no-sandbox`를 자동화 신호로 반응하므로(2026-11-30 동일 계정 A/B 실측) user
+  namespace를 만들지 못해 Chrome 기동이 실패하는 환경에서만 켭니다. 격리 브라우저 테스트는 별도
+  `KORAIL_BROWSER_TEST_DISABLE_SANDBOX`를 사용합니다.
 
 ### 역 카탈로그 전수 점검
 
@@ -1384,7 +1389,9 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
 
 - `KORAIL Chromium launch argv`는 Pydoll이 `Popen`에 넘긴 실제 인자를 프로세스 생성 직후 한 번 기록합니다.
   알려진 실행 파일 이름과 허용한 플래그만 남기며 실행 파일 전체 경로·프로필 경로·프록시 값·그 밖의 인자는 가립니다.
-  인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
+  기동 계약 플래그(`--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--no-first-run`,
+  `--no-default-browser-check` 등)는 허용 목록에 있어 그대로 표시되므로 `-8002` 조사 시 플래그 유무를 이 로그로
+  바로 확인할 수 있습니다. 인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
 - `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.
   비밀번호 표시 전환과 무관하게 아이디·비밀번호를 포함한 입력칸, 편집·임베드 요소는 가립니다. 입력값은 읽지 않으며,
   캡처 전후 마스킹을 확인할 수 없거나 탭이 응답하지 않으면 저장하지 않습니다. 추가 이동이나 로그인 제출은 없습니다.

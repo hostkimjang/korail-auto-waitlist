@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
-from rail_waitlist.korail_sidecar.chromium_launch import isolated_test_chromium_arguments
+from rail_waitlist.korail_sidecar.chromium_launch import (
+    chromium_sandbox_arguments,
+    isolated_test_chromium_arguments,
+)
 
 
 @pytest.mark.parametrize("value", ["", "false", "1", "yes"])
@@ -21,3 +24,45 @@ def test_isolated_browser_test_can_disable_chromium_sandbox(
     monkeypatch.setenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", "true")
 
     assert isolated_test_chromium_arguments() == ("--no-sandbox",)
+
+
+@pytest.mark.parametrize("value", ["", "false", "1", "yes"])
+def test_production_launch_keeps_the_sandbox_without_exact_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    value: str,
+) -> None:
+    # KORAIL's -8002 macro rejection treats --no-sandbox as an automation signal
+    # (2026-11-30 same-account A/B), so no production launch may add it implicitly.
+    monkeypatch.setenv("KORAIL_BROWSER_DISABLE_SANDBOX", value)
+    monkeypatch.delenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", raising=False)
+
+    assert chromium_sandbox_arguments() == ()
+
+
+def test_production_launch_adds_no_sandbox_only_for_exact_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_DISABLE_SANDBOX", " TRUE ")
+    monkeypatch.delenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", raising=False)
+
+    assert chromium_sandbox_arguments() == ("--no-sandbox",)
+
+
+def test_isolated_test_opt_in_still_feeds_the_canonical_sandbox_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The browser-test image and the isolated fullstack fixture keep their own env;
+    # the canonical launch gate must honour it without a second flag emission.
+    monkeypatch.delenv("KORAIL_BROWSER_DISABLE_SANDBOX", raising=False)
+    monkeypatch.setenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", "true")
+
+    assert chromium_sandbox_arguments() == ("--no-sandbox",)
+
+
+def test_both_opt_ins_emit_the_sandbox_flag_exactly_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_DISABLE_SANDBOX", "true")
+    monkeypatch.setenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", "true")
+
+    assert chromium_sandbox_arguments() == ("--no-sandbox",)

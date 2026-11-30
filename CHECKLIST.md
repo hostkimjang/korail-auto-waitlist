@@ -1378,6 +1378,10 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 실제 SRT 혼잡 시간대에 접속 대기 진입→통과→조회 재개 또는 caller timeout→late 종료 로그 순서와 비밀값 미노출 확인
 - [ ] 새 60/90초 timeout과 UUID correlation 배포 뒤 실제 SRT 혼잡 시간대에서 조기 caller 실패 감소, queue→query→late 종료의 동일 `provider_call_id`와 secret-free 로그 확인
 - [x] Playwright v1.55.0 Chromium seccomp 프로필과 최소 `SYS_CHROOT` capability를 KORAIL adapter에만 적용하고 `pwuser`·읽기 전용 루트·`cap_drop: ALL`·`no-new-privileges`를 보존한 재배포 확인
+- [x] Chromium 기동 인자에서 `--no-sandbox` 기본 제거(코레일 -8002 거부 실측 대응): canonical gate와 직접 CDP가
+  `KORAIL_BROWSER_DISABLE_SANDBOX`·격리 테스트 env가 정확한 `true`일 때만 플래그를 1회 추가하고 argv 마스킹
+  allowlist에 `--disable-blink-features=AutomationControlled`·`--no-first-run`·`--no-default-browser-check`를
+  추가. launch·lifecycle·direct CDP·모듈 경계 스위트 800건 exit 0
 - [x] OCI ARM64 네이티브 환경에서 KORAIL sidecar `/readyz`와 보호 응답 뒤 HTTP 423 cooldown·fail-closed 동작 확인
 - [x] OCI ARM64 네이티브 환경의 Pydoll GUI/non-headless 1회 읽기 조회에서 서울→부산 열차 13개와 좌석 상태 판독, page·desktop 캡처 확인
 - [x] 기본 배포를 noVNC listener 없는 내부 Xvfb Pydoll non-headless 모드로 전환하고 전체 재배포 뒤 sidecar HTTP 경계의 서울→부산 열차 13개·좌석 상태 판독 확인
@@ -1389,6 +1393,9 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 보호 응답과 호출 제한 뒤 정상 복구 확인
 - [ ] 자동화 은닉 플래그(`--disable-blink-features=AutomationControlled`)와 보호 승격 대기(6h→12h→24시간)
   배포 뒤 실 로그에서 `macro_err1` 발생 감소와 `navigator.webdriver` 미노출 확인(운영 관측 전, 미검증)
+- [ ] `--no-sandbox` 기본 제거 배포 뒤 `KORAIL Chromium launch argv` 로그에 `--no-sandbox` 없이 기동하는지,
+  같은 로그에 신규 allowlist 플래그들이 마스킹 없이 나타나는지, 코레일 자동 로그인이 `-8002/macro_err1`
+  없이 통과하는지 실 로그로 확인(어댑터 이미지 재빌드·GUI 모드 실검증은 리드 계획, 미검증)
 - [ ] 철도 계정 연결 해제 뒤 게이트 초기화 실환경 확인: 대시보드 연결 해제 후 새 로그인이 대기·승격
   단계·제출 마커 만료를 기다리지 않고 즉시 저장 통과, 재보호 시 새 세대로서 다시 백오프 누적으로
   저장되는지 확인(운영 관측 전, 미검증)

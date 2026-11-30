@@ -619,6 +619,56 @@ async def test_provider_account_save_is_deferred_without_persisting_credentials(
         assert await session.scalar(select(RailProviderAccount)) is None
 
 
+async def test_unlink_resets_retry_gates_so_a_fresh_save_is_accepted(client, app) -> None:
+    from rail_waitlist.korail_sidecar.provider_cooldown import (
+        MemoryProviderCooldown,
+        ProviderCooldownDeferred,
+    )
+
+    cooldown = MemoryProviderCooldown(
+        protection_seconds=120, login_submission_min_interval_seconds=1800
+    )
+    app.state.korail_provider_cooldown = cooldown
+
+    class GatedVerifier:
+        """Mirrors the real save path: the verification login passes the admission gate."""
+
+        async def verify(self, provider, credentials):
+            try:
+                await cooldown.check()
+            except ProviderCooldownDeferred as error:
+                return ProviderLoginVerification(
+                    ProviderLoginVerificationOutcome.FAILED,
+                    failure_kind="provider_cooldown",
+                    cooldown_reason=error.reason,
+                    retry_after_seconds=error.retry_after_seconds,
+                )
+            return ProviderLoginVerification(ProviderLoginVerificationOutcome.AUTHENTICATED)
+
+    app.state.provider_login_verifier = GatedVerifier()
+    body = {
+        "login_method": "membership_number",
+        "login_id": "fixture-account",
+        "password": "fixture-password",
+        "enabled": True,
+    }
+
+    assert (await client.put("/api/v1/provider-accounts/korail", json=body)).status_code == 200
+    await cooldown.protection_detected()
+    await cooldown.record_login_submission()
+    gated = await client.put("/api/v1/provider-accounts/korail", json=body)
+    assert gated.status_code == 503
+    assert (await client.delete("/api/v1/provider-accounts/korail")).status_code == 204
+    # Unlinking discards pacing bound to the removed credentials: the gate, the ladder
+    # rung, and the submission marker all reset so a fresh save is not held up.
+    assert cooldown.remaining() == 0
+    assert cooldown.login_submission_remaining() == 0
+    saved = await client.put("/api/v1/provider-accounts/korail", json=body)
+    assert saved.status_code == 200
+    async with app.state.test_session_factory() as session:
+        assert await session.scalar(select(RailProviderAccount)) is not None
+
+
 async def test_first_insert_resume_cancellation_propagates_without_commit_or_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

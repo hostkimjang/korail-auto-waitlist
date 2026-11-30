@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -25,6 +26,7 @@ from .schemas import (
 )
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_admin)])
+LOGGER = logging.getLogger(__name__)
 Session = Annotated[AsyncSession, Depends(get_session)]
 ProviderAccountPath = Literal[Provider.KORAIL, Provider.SRT]
 
@@ -169,10 +171,21 @@ async def provider_accounts_upsert(
 @router.delete("/provider-accounts/{provider}", status_code=204)
 async def provider_accounts_delete(
     provider: ProviderAccountPath,
+    request: Request,
     response: Response,
     session: Session,
 ) -> Response:
     await delete_provider_account(session, provider)
+    if provider == Provider.KORAIL:
+        # The Redis gates paced submissions of the credentials just removed; keeping
+        # them would hold the next fresh save at 503 for up to 24 hours. A reset
+        # failure must not undo the unlink, so it is logged and swallowed.
+        cooldown = getattr(request.app.state, "korail_provider_cooldown", None)
+        if cooldown is not None:
+            try:
+                await cooldown.reset_account_gates()
+            except Exception:  # noqa: BLE001 -- pacing reset is best-effort by design.
+                LOGGER.warning("KORAIL provider gate reset failed after unlink")
     response.headers["Cache-Control"] = "no-store"
     response.status_code = 204
     return response

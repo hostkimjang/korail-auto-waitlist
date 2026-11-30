@@ -84,6 +84,10 @@ class ProviderCooldown(Protocol):
         """Remember one official credential submission, whatever its verdict."""
         ...
 
+    async def reset_account_gates(self) -> None:
+        """Discard pacing bound to the removed credentials after an explicit unlink."""
+        ...
+
     async def close(self) -> None: ...
 
 
@@ -259,6 +263,18 @@ class MemoryProviderCooldown:
 
     async def record_login_submission(self) -> None:
         self.note_login_submission()
+
+    async def reset_account_gates(self) -> None:
+        # An explicit account unlink removes the credentials these gates paced. The
+        # next save starts from a clean admission hold, ladder rung, and submission
+        # marker; only this in-memory view is cleared (production uses the Redis owner).
+        async with self._lock:
+            self._deadline = 0.0
+            self._reason = "provider_unavailable"
+            self._login_failures = 0
+            self._protection_step = 0
+            self._last_login_submission = None
+            self._login_submission_interval_multiplier = 1.0
 
     async def close(self) -> None:
         return None
@@ -549,6 +565,22 @@ class RedisProviderCooldown:
             await self._login_submission_command("record")
         except Exception:  # noqa: BLE001 -- best-effort ledger write, details redacted.
             return
+
+    async def reset_account_gates(self) -> None:
+        # Unlinking the rail account discards the credentials these gates paced, so the
+        # shared admission hold, escalation ladder, and submission marker are all cleared
+        # in one atomic DEL. A failed DEL raises; the unlink itself already succeeded, so
+        # the caller logs and swallows it and the previous hold simply stays (fail-safe).
+        async with self._lock:
+            await self._fallback.reset_account_gates()
+            deleted: object = await asyncio.wait_for(
+                self._redis.execute_command(
+                    "DEL", KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY
+                ),
+                timeout=3,
+            )
+            if type(deleted) is not int or deleted < 0:
+                raise ValueError("invalid provider gate reset")
 
     async def close(self) -> None:
         if self._owns_client:

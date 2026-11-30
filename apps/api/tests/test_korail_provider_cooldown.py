@@ -118,15 +118,37 @@ class _RedisFixture:
         self.reason = "provider_unavailable"
         self.count = 0
         self.protection_step = 0
+        self.submitted_at_ms: int | None = None
+        self.deleted_keys: set[str] = set()
         self.failed = False
         self.row = None
         self.operations = []
         self.escalation_operations: list[str] = []
         self.closed = 0
 
-    async def execute_command(self, command, script, number, key, operation, *rest):
-        assert command == "EVAL"
+    async def execute_command(self, command, *arguments):
+        assert command in {"EVAL", "DEL"}
+        if command == "DEL":
+            self.deleted_keys.update(str(argument) for argument in arguments)
+            self.deadline = 0
+            self.reason = "provider_unavailable"
+            self.count = 0
+            self.protection_step = 0
+            self.submitted_at_ms = None
+            return len(arguments)
+        script, number, key, operation, *rest = arguments
         assert number == 1
+        if key == LOGIN_SUBMISSION_KEY:
+            assert len(rest) == 0
+            if self.failed:
+                raise ConnectionError("fixture transport unavailable")
+            if operation == "record":
+                self.submitted_at_ms = int(self.now * 1000)
+                return 0
+            assert operation == "read"
+            if self.submitted_at_ms is None:
+                return -1
+            return max(0, int(self.now * 1000) - self.submitted_at_ms)
         if key == PROTECTION_ESCALATION_KEY:
             assert len(rest) == 0 and "step" in script
             self.escalation_operations.append(operation)
@@ -278,6 +300,40 @@ async def test_login_submission_jitter_stays_in_the_sampled_band(
 def test_login_submission_jitter_ratio_rejects_out_of_range_values(ratio) -> None:
     with pytest.raises(ValueError):
         MemoryProviderCooldown(login_submission_jitter_ratio=ratio)
+
+
+async def test_memory_reset_account_gates_clears_admission_escalation_and_pacing() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        protection_seconds=90,
+        login_submission_min_interval_seconds=1800,
+    )
+    await hold.protection_detected()
+    await hold.record_login_submission()
+    await hold.reset_account_gates()
+    await hold.check()
+    await hold.admit_login_submission()
+    assert hold.effective_login_submission_interval() == 1800
+    # The escalation ladder restarts at rung one for freshly registered credentials.
+    await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 21_600
+
+
+async def test_redis_reset_account_gates_clears_all_three_gate_keys() -> None:
+    redis = _RedisFixture()
+    hold = RedisProviderCooldown(redis, protection_seconds=90)
+    await hold.protection_detected()
+    await hold.record_login_submission()
+    with pytest.raises(ProviderCooldownDeferred):
+        await RedisProviderCooldown(redis).check()
+    await RedisProviderCooldown(redis).reset_account_gates()
+    await RedisProviderCooldown(redis).check()
+    await RedisProviderCooldown(redis).admit_login_submission()
+    assert redis.protection_step == 0
+    assert redis.deleted_keys == {KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY}
 
 
 @pytest.mark.parametrize("seconds", [-1, 7201, True, 1800.0])

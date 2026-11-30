@@ -20,6 +20,8 @@ from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDef
 from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
+from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
+from .login_protection_capture import capture_login_protection_screenshot
 from .page_contracts import PydollPageSnapshot
 
 __all__ = [
@@ -165,6 +167,7 @@ class PydollLoginDomDriver:
         ],
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
+        capture_protection_screenshot: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -189,6 +192,9 @@ class PydollLoginDomDriver:
             _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission] | None
         ) = None
         self._submission: _submission_owner.PydollLoginSubmission | None = None
+        self._capture_protection_screenshot = (
+            capture_protection_screenshot or self._capture_current_login_page
+        )
 
     async def ensure_authenticated(self, credential: KorailCredentialInput) -> bool:
         try:
@@ -197,40 +203,58 @@ class PydollLoginDomDriver:
             await self.close_submission_observer()
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
-        except _submission_owner.PydollLoginResponseUnavailable:
-            await self._observe_submission_failure()
-            raise
-        except (BrowserProtectionDetected, BrowserRateLimited) as error:
-            await self._observe_submission_failure(error)
+        except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
+            if (
+                not isinstance(error, BrowserSourceUnavailable)
+                or error.stage != "manual_login_required"
+            ):
+                await self._observe_submission_failure(error)
             raise
         finally:
             await self.close_submission_observer()
 
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
-        if owner is None:
-            return
         if isinstance(error, BrowserProtectionDetected):
             await self._observe_protection_response(owner, error)
         header = "unavailable"
-        try:
-            # The actor closes this tab on failure. Read its existing DOM before
-            # disposal; this never probes, retries, or turns a failure into success.
-            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
-                authenticated = await self._port._has_authenticated_header()
-            if type(authenticated) is bool:
-                header = "present" if authenticated else "absent"
-        except Exception:  # noqa: BLE001 -- diagnostic reads preserve the original failure.
-            header = "unavailable"
+        backend_layer = pydoll_login_error_layer(error)
+        if owner is not None:
+            try:
+                # Read only the existing DOM before tab disposal; never probe or retry.
+                async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                    authenticated = await self._port._has_authenticated_header()
+                if type(authenticated) is bool:
+                    header = "present" if authenticated else "absent"
+            except Exception as read_error:
+                if pydoll_login_error_layer(read_error) == "browser_failed":
+                    backend_layer = "browser_failed"
+        snapshot = owner.snapshot() if owner is not None else None
+        layer = classify_login_failure_layer(
+            browser_ready=backend_layer != "browser_failed",
+            submission_state=snapshot.state if snapshot else None,
+            submission_status=429
+            if isinstance(error, BrowserRateLimited)
+            else (snapshot.status if snapshot else None),
+            submission_failure=snapshot.failure if snapshot else None,
+            observed_err_codes=owner.observed_err_codes() if owner is not None else (),
+            protection_trigger=(
+                error.trigger if isinstance(error, BrowserProtectionDetected) else None
+            ),
+            navigation_transport_failed=backend_layer == "network_failed",
+        )
         self._event_logger.info(
-            "KORAIL login submission failure observation header=%s requests=%s",
+            "KORAIL login submission failure observation header=%s failure_layer=%s requests=%s",
             header,
-            json.dumps([asdict(row) for row in owner.diagnostics()], sort_keys=True),
+            layer,
+            json.dumps(
+                [asdict(row) for row in owner.diagnostics()] if owner else [], sort_keys=True
+            ),
         )
 
     async def _observe_protection_response(
         self,
-        owner: _submission_owner.PydollLoginSubmission,
+        owner: _submission_owner.PydollLoginSubmission | None,
         error: BrowserProtectionDetected,
     ) -> None:
         """Record the login response's own error code after a protection verdict.
@@ -241,23 +265,40 @@ class PydollLoginDomDriver:
         """
 
         outcome: str = "unavailable"
+        if owner is not None:
+            try:
+                # The marker can render before this observer handles loadingFinished.
+                for _ in range(self.PROTECTION_RESPONSE_SETTLE_POLLS):
+                    if owner.snapshot().state not in {"posted", "in_flight"}:
+                        break
+                    await self._sleep(0.1)
+                async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                    outcome = await owner.classify_completed_response(self._execute_command)
+            except Exception:  # noqa: BLE001 -- diagnostics preserve the original verdict.
+                outcome = "unavailable"
+        # Capture the same rejected surface before the owner releases the tab.
         try:
-            # The marker can render before this observer handles loadingFinished.
-            for _ in range(self.PROTECTION_RESPONSE_SETTLE_POLLS):
-                if owner.snapshot().state not in {"posted", "in_flight"}:
-                    break
-                await self._sleep(0.1)
-            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
-                outcome = await owner.classify_completed_response(self._execute_command)
+            async with asyncio.timeout(min(5.0, self._timeout_seconds)):
+                screenshot = await self._capture_protection_screenshot()
         except Exception:  # noqa: BLE001 -- diagnostics preserve the original verdict.
-            outcome = "unavailable"
+            screenshot = None
         self._event_logger.warning(
             "KORAIL login protection response stage=%s trigger=%s "
-            "response_auth_outcome=%s login_err_codes=%s",
+            "response_auth_outcome=%s login_err_codes=%s screenshot=%s",
             error.stage,
             error.trigger,
             outcome,
-            owner.observed_err_codes(),
+            owner.observed_err_codes() if owner is not None else (),
+            screenshot if screenshot is not None else "unavailable",
+        )
+
+    async def _capture_current_login_page(self) -> str | None:
+        return await capture_login_protection_screenshot(
+            evaluate=lambda script: self._execute_script(
+                script, return_by_value=True, await_promise=True, timeout=2000
+            ),
+            execute_command=self._execute_command,
+            event_logger=self._event_logger,
         )
 
     def _log_submission_terminal(
@@ -316,6 +357,7 @@ class PydollLoginDomDriver:
             ),
         )
         if not await self._port._submit_login_form(credential):
+            await self._observe_submission_failure()
             return False
         if not await self._port._wait_for_login_authentication(attempt):
             return False
@@ -336,11 +378,12 @@ class PydollLoginDomDriver:
             await self.close_submission_observer()
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
-        except _submission_owner.PydollLoginResponseUnavailable:
-            await self._observe_submission_failure()
-            raise
-        except (BrowserProtectionDetected, BrowserRateLimited) as error:
-            await self._observe_submission_failure(error)
+        except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
+            if (
+                not isinstance(error, BrowserSourceUnavailable)
+                or error.stage != "manual_login_required"
+            ):
+                await self._observe_submission_failure(error)
             raise
         finally:
             await self.close_submission_observer()
@@ -360,6 +403,7 @@ class PydollLoginDomDriver:
                 return True
             raise BrowserSourceUnavailable("manual_login_required")
         if not await self._port._submit_login_form(credential):
+            await self._observe_submission_failure()
             return False
         return await self._port._wait_for_login_authentication(attempt)
 

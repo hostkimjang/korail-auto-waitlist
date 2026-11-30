@@ -1354,8 +1354,17 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 함께 확인하고, readiness나 과거 인증 시각만으로 로그인 복구를 판정하지 않습니다.
 
 `KORAIL login submission failure observation`은 실패 직후 같은 탭의 로그아웃 표시와
-요청별 닫힌 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
-원래 실패를 성공으로 바꾸지 않습니다. `public_callsite`는 확인된 공개 번들의 정확한
+요청별 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
+`failure_layer`는 다음 관측 근거를 요약합니다. 이 값은 인증 판정이나 재시도 간격을 바꾸지 않습니다.
+
+| `failure_layer` | 관측 근거 |
+| --- | --- |
+| `server_rejection` | 공식 보호 마커 또는 응답 오류 코드, 로그인 요청의 HTTP 오류. HTTP 200만으로는 거절로 보지 않습니다. |
+| `browser_failed` | 확인된 거절 없이 Chromium 기동이나 브라우저와의 CDP 연결에 실패했습니다. |
+| `network_failed` | 탐색 전송 오류, 관측한 POST의 전송 실패 또는 응답 미완료입니다. 코드만으로 DNS 등 세부 원인을 확정할 수 없습니다. |
+| `page_load_failed` | 위 증거가 없고 로그인 화면·스크립트·컨트롤 또는 제출을 확인하지 못했습니다. 페이지 자체 장애를 확정하는 값은 아닙니다. |
+
+`public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은
 버립니다. `initiator_public_frames`에는 공개 source ID·query 존재·줄·UTF-16 열만 최대
 8개 남기며 잘림·잘못된 좌표는 불완전한 initiator로 처리합니다.
@@ -1371,14 +1380,36 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 응답 값 중에서는 최상위 `errCode`만 영숫자·`_.-` 32자 이내일 때 `response_err_codes`에 남기고, 다른 모양은
 `<unrecognized>`로 바꿉니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은 로그인 응답 본문을 닫기 전에
 한 번 읽어 `KORAIL login protection response stage=... trigger=... response_auth_outcome=...
-login_err_codes=('macro_err1',)`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
+login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
 `KORAIL login session probe response outcome=... login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·
 `errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다.
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.
 요청 본문도 값과 필드 이름을 남기지 않고 부재·해석 불가·무관·부분 로그인·추가 필드 포함·
-정확 로그인이라는 형태만 기록합니다.
+정확 로그인이라는 형태만 기록합니다. SPA의 multipart 요청은 64 KiB·32개 필드 이내에서 경계와
+필드 이름만 확인합니다. 기존 필드에 `Device`·`Version`을 더한 정확한 집합은 `exact_login`입니다.
+이는 관측용 분류이며, 제출하는 본문과 응답 판정은 변경하지 않습니다.
+
+#### 로그인 보호 거절 증적
+
+- `KORAIL Chromium launch argv`는 Pydoll이 `Popen`에 넘긴 실제 인자를 프로세스 생성 직후 한 번 기록합니다.
+  알려진 실행 파일 이름과 허용한 플래그만 남기며 실행 파일 전체 경로·프로필 경로·프록시 값·그 밖의 인자는 가립니다.
+  인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
+- `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.
+  비밀번호 표시 전환과 무관하게 아이디·비밀번호를 포함한 입력칸, 편집·임베드 요소는 가립니다. 입력값은 읽지 않으며,
+  캡처 전후 마스킹을 확인할 수 없거나 탭이 응답하지 않으면 저장하지 않습니다. 추가 이동이나 로그인 제출은 없습니다.
+- 저장 경로는 `APP_LOG_FILE`과 같은 디렉터리의 `login-protection-<KST 시각>.png`입니다. 컨테이너
+  `/logs/korail-browser-adapter/`는 호스트 `logs/korail-browser-adapter/`에 바인드됩니다. 파일은 생성부터 `0600`이며,
+  기본 최신 20장을 보존합니다(프로세스 환경 `KORAIL_BROWSER_PROTECTION_SCREENSHOT_RETENTION`, 1~100장).
+  `screenshot=unavailable`이면 `KORAIL login protection screenshot outcome=...`에서 원인을 확인합니다.
+  페이지 문구가 담긴 운영 자료이므로 파일을 외부 공유·로그 수집·백업에 포함하지 마세요.
+- 로그인 없이 공개 화면 렌더링만 확인할 때는 새 임시 프로필을 쓰는 수동 진단을 한 번 실행합니다. 주소에 인증 정보나
+  쿼리 문자열을 넣지 마세요. 운영 중인 계정의 실패 화면을 대신하는 검증은 아닙니다.
+
+```bash
+docker compose exec korail-browser-adapter python -m rail_waitlist.korail_page_screenshot_probe --url https://www.korail.com/ticket/login --output /logs/korail-browser-adapter/probe.png
+```
 
 `path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다.
 검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있어야 동적 경로를

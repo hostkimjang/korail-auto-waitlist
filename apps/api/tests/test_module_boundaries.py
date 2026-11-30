@@ -12096,6 +12096,7 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         "_load_pydoll_runtime",
         "_load_response_received_event",
         "browser_profile_mode_setting",
+        "chromium_launch_argv_text",
         "dedicated_browser_profile_directory",
         "cleanup_dedicated_profile_singletons",
         "set_chromium_binary",
@@ -12124,6 +12125,7 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         ("typing", 0, "cast", None),
         ("browser_contracts", 2, "BrowserSourceUnavailable", None),
         ("chromium_launch", 2, "isolated_test_chromium_arguments", None),
+        ("file_logging", 3, "sanitize_log_text", None),
     }
 
 
@@ -12172,6 +12174,7 @@ def test_pydoll_chromium_lifecycle_has_exact_canonical_production_consumers() ->
             consumers.add(relative_name)
 
     assert consumers == {
+        "rail_waitlist/korail_page_screenshot_probe.py",
         "rail_waitlist/korail_pydoll_browser.py",
         "rail_waitlist/korail_sidecar/pydoll/login_submission_context.py",
         "rail_waitlist/korail_sidecar/pydoll/reservation_list_response.py",

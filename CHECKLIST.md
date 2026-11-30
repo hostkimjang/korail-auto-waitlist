@@ -164,6 +164,10 @@
   Chrome은 ko-KR·맑은 고딕이었다. 로그인 driver의 type_text·click에 Pydoll humanize를 적용해 클릭 전
   mousemove 0회·고정 54ms 키 간격(실측)을 궤적 이동·지터가 있는 입력으로 교체했다. 관련 pytest 542건·
   ruff·mypy 통과, 배포 후 실제 로그인 표본 확인은 미완료
+- [x] KORAIL 보호 거절에서 입력칸을 가린 PNG 저장·경로 기록, Chromium 실제 인자 마스킹, 실패 계층 분류를
+  모의 테스트로 확인. letsKorail SPA multipart 본문은 필드 집합만 분류하며 제출·보호 판정은 그대로 유지
+- [ ] 운영 컨테이너에서 공개 화면의 수동 진단과 실제 보호 거절 시 로그 바인드의 마스킹된 PNG 생성 확인.
+  이 확인을 위해 철도 계정 로그인을 새로 시도하지 않음
 - [x] Windows 호스트 Chrome 154의 새 임시 profile에서 앞선 actionability 시간 초과를 CDP
   `Debugger.enable` 계측 충돌로 분리. 계측 제거 뒤 문자별 키 입력·exact 값·버튼 actionability·일반 클릭과
   공식 제출까지 통과했지만 HTTP 200 JSON `macro_err1` 보호 응답으로 끝남. 조회·예약 0회, 공유 대기

@@ -289,6 +289,9 @@ IP는 기록하지 않습니다.
 execution lease의 owner/fencing 값, 계정 식별자와 NetFunnel key를 그대로 쓰거나 변환·hash해 추적 ID로
 재사용하지 않습니다. 동일 query singleflight에 여러 호출자가 참여하면 각 `request_id`를 하나의
 `provider_call_id`에 연결하되 특정 호출자가 공유 작업 전체를 소유한 것처럼 기록하지 않습니다.
+KORAIL 로그인 보호 화면은 공식 로그인 탭에서 입력칸·편집 요소·임베드 표면을 가린 뒤에만 제한적으로
+저장합니다. 마스킹을 확인할 수 없으면 파일을 남기지 않으며, 저장된 이미지는 운영 로그 바인드에서만
+열람합니다. Chromium 기동 로그는 실제 인자 중 허용한 값만 기록하고 나머지를 가립니다.
 KORAIL 예약 팝업 로그도 원문 제목·본문·버튼·DOM·URL을 저장하지 않고, 예매 전후 phase, 닫힌 dialog kind,
 control shape, dialog 수와 `none/dismiss_attempted/dismiss_succeeded/dismiss_failed`,
 `consent_accept_attempted/consent_accept_succeeded/consent_accept_failed` 같은 bounded action만

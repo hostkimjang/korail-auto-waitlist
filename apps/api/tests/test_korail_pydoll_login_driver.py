@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import inspect
 import json
 import shutil
@@ -2022,3 +2023,359 @@ async def test_background_login_inside_the_submission_interval_never_opens_the_l
     with login_submission_pacing(pacer, LoginSubmissionPurpose.REQUIRED):
         assert await session.ensure_authenticated(_credential()) is True
     submit_login_form.assert_awaited_once_with(_credential())
+
+
+# --- protection-rejection forensic evidence (2026-11-30) ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_protection_rejection_records_layer_and_screenshot_path(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    caplog.set_level("INFO")
+    calls: list[str] = []
+
+    async def capture() -> str | None:
+        calls.append("capture")
+        return "/logs/korail-browser-adapter/login-protection-20261130-100233-083909.png"
+
+    session._login_driver._capture_protection_screenshot = capture
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {"body": json.dumps({"errCode": "macro_err1"}), "base64Encoded": False}
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected):
+        await session.ensure_authenticated(_credential())
+
+    assert calls == ["capture"]
+    assert (
+        "login_err_codes=('macro_err1',) "
+        "screenshot=/logs/korail-browser-adapter/login-protection-20261130-100233-083909.png"
+    ) in caplog.text
+    observation = next(
+        row.getMessage()
+        for row in caplog.records
+        if "login submission failure observation" in row.getMessage()
+    )
+    assert "failure_layer=server_rejection" in observation
+
+
+@pytest.mark.asyncio
+async def test_marker_8002_captures_masked_png_through_session_ports(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setenv("APP_LOG_FILE", str(tmp_path / "current.log"))
+    caplog.set_level("INFO")
+    png = b"\x89PNG\r\n\x1a\nfixture"
+    order: list[str] = []
+
+    async def evaluate(script: str, **kwargs: object) -> object:
+        assert kwargs["return_by_value"] is True and kwargs["await_promise"] is True
+        order.append("mask" if "createElement" in script else "verify")
+        return {"result": {"result": {"value": True}}}
+
+    original_command = tab._execute_command
+
+    async def execute(command: dict[str, object]) -> object:
+        if command["method"] == "Page.captureScreenshot":
+            assert tab.callbacks  # The failure is observed before the tab is released.
+            order.append("capture")
+            return {"result": {"data": base64.b64encode(png).decode("ascii")}}
+        return await original_command(command)
+
+    monkeypatch.setattr(tab, "execute_script", evaluate, raising=False)
+    monkeypatch.setattr(tab, "_execute_command", execute)
+    monkeypatch.setattr(
+        session,
+        "_snapshot",
+        AsyncMock(
+            return_value=PydollPageSnapshot(
+                "Code: 8002", (), url="https://www.korail.com/ticket/login"
+            )
+        ),
+    )
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        await session.ensure_authenticated(_credential())
+
+    assert caught.value.trigger == "marker_code_8002"
+    submit.assert_awaited_once()
+    tab.go_to.assert_awaited_once()
+    assert order == ["mask", "capture", "verify"]
+    (target,) = tmp_path.glob("login-protection-*.png")
+    assert target.read_bytes() == png
+    assert f"screenshot={target}" in caplog.text
+    assert "failure_layer=server_rejection" in caplog.text
+    assert _credential().password not in caplog.text
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["none", "raises"])
+async def test_protection_screenshot_capture_stays_inside_the_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    caplog.set_level("INFO")
+
+    async def capture() -> str | None:
+        if outcome == "raises":
+            raise RuntimeError("fixture-private-capture-failure")
+        return None
+
+    session._login_driver._capture_protection_screenshot = capture
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {"body": json.dumps({"errCode": "macro_err1"}), "base64Encoded": False}
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected):
+        await session.ensure_authenticated(_credential())
+
+    assert "screenshot=unavailable" in caplog.text
+    assert "fixture-private-capture-failure" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_protection_without_log_directory_reports_unavailable_screenshot(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.delenv("APP_LOG_FILE", raising=False)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {"body": json.dumps({"errCode": "macro_err1"}), "base64Encoded": False}
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected):
+        await session.ensure_authenticated(_credential())
+
+    # The session wires real capture; with no log bind it must degrade to one outcome log.
+    assert "KORAIL login protection screenshot outcome=disabled" in caplog.text
+    assert "screenshot=unavailable" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected_layer"),
+    [("network", "network_failed"), ("missing", "page_load_failed")],
+)
+async def test_login_failure_observation_separates_network_and_page_layers(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    expected_layer: str,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    caplog.set_level("INFO")
+
+    async def fail() -> None:
+        if failure == "network":
+            tab.request()
+            tab.emit("failed", {"requestId": "login", "errorText": "net::ERR_CONNECTION_RESET"})
+
+    submit.side_effect = fail
+    if failure == "missing":
+        ticks = iter((0.0, 0.0, 2.0))
+        session._login_driver._monotonic = lambda: next(ticks, 2.0)
+
+    with pytest.raises(BrowserSourceUnavailable):
+        await session.ensure_authenticated(_credential())
+
+    observation = next(
+        row.getMessage()
+        for row in caplog.records
+        if "login submission failure observation" in row.getMessage()
+    )
+    assert f"failure_layer={expected_layer}" in observation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected_layer"),
+    [("navigate", "network_failed"), ("cdp", "browser_failed"), ("controls", "page_load_failed")],
+)
+async def test_login_failure_layer_before_submission(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+    expected_layer: str,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    caplog.set_level("INFO")
+    if failure == "controls":
+        monkeypatch.setattr(session, "_wait_for_login_controls", AsyncMock(return_value=None))
+        assert await session.ensure_authenticated(_credential()) is False
+    else:
+        exceptions = pytest.importorskip("pydoll.exceptions")
+        tab.go_to.side_effect = (
+            exceptions.NavigationError("https://fixture.invalid", "net::ERR_NAME_NOT_RESOLVED")
+            if failure == "navigate"
+            else exceptions.WebSocketConnectionClosed()
+        )
+        with pytest.raises(BrowserSourceUnavailable):
+            await session.ensure_authenticated(_credential())
+    submit.assert_not_awaited()
+    assert f"failure_layer={expected_layer}" in caplog.text
+    assert "fixture.invalid" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_observed_protection_outlasts_a_browser_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    caplog.set_level("INFO")
+    disconnected = type("ConnectionException", (RuntimeError,), {"__module__": "pydoll.exceptions"})
+    monkeypatch.setattr(
+        session, "_has_authenticated_header", AsyncMock(side_effect=[False, False, disconnected()])
+    )
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/fixture-protection-transport"
+        tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
+        tab.response(200, url=url, resource_type="Fetch", mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {"body": json.dumps({"errCode": "macro_err1"}), "base64Encoded": False}
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected):
+        await session.ensure_authenticated(_credential())
+
+    observation = next(
+        row.getMessage()
+        for row in caplog.records
+        if "login submission failure observation" in row.getMessage()
+    )
+    assert "failure_layer=server_rejection" in observation
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        (
+            {
+                "browser_ready": False,
+                "submission_state": "completed",
+                "submission_status": 200,
+                "submission_failure": None,
+                "protection_trigger": "marker_macro_err1",
+            },
+            "server_rejection",
+        ),
+        (
+            {
+                "browser_ready": True,
+                "submission_state": "completed",
+                "submission_status": 403,
+                "submission_failure": "http_error",
+            },
+            "server_rejection",
+        ),
+        (
+            {
+                "browser_ready": True,
+                "submission_state": "failed",
+                "submission_status": None,
+                "submission_failure": "network_error",
+            },
+            "network_failed",
+        ),
+        (
+            {
+                "browser_ready": True,
+                "submission_state": "pending",
+                "submission_status": None,
+                "submission_failure": None,
+            },
+            "page_load_failed",
+        ),
+        (
+            {
+                "browser_ready": True,
+                "submission_state": "pending",
+                "submission_status": None,
+                "submission_failure": None,
+                "observed_err_codes": ("macro_err1",),
+            },
+            "server_rejection",
+        ),
+    ],
+)
+def test_login_failure_layer_priority_contract(kwargs: dict[str, object], expected: str) -> None:
+    from rail_waitlist.korail_sidecar.pydoll.login_failure_layer import (
+        classify_login_failure_layer,
+    )
+
+    assert classify_login_failure_layer(**kwargs) == expected

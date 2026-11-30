@@ -13,6 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from ...file_logging import sanitize_log_text
 from ..browser_contracts import BrowserSourceUnavailable
 from ..chromium_launch import isolated_test_chromium_arguments
 
@@ -177,6 +178,38 @@ PydollResponseEventLoader = Callable[[], object]
 PydollResponseCallback = Callable[[dict[str, Any]], None]
 
 
+def chromium_launch_argv_text(command: list[str]) -> str:
+    """Project the exact Popen argv through a closed value allowlist, without changing it."""
+    safe_flags = {
+        "--headless",
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-save-password-bubble",
+        "--disable-sync",
+        "--restore-last-session",
+        "--profile-directory=Default",
+    }
+    masked_flags = {"--proxy-server", "--user-data-dir", "--profile-directory", "--password"}
+    binaries = {"chrome", "chromium", "chromium-browser", "google-chrome", "Google Chrome"}
+    binary = Path(command[0]).name if command else ""
+    safe = [binary if binary in binaries else "[REDACTED]"]
+    for arg in command[1:]:
+        name, separator, value = arg.partition("=")
+        if arg in safe_flags or (
+            name == "--remote-debugging-port"
+            and separator
+            and value.isascii()
+            and value.isdecimal()
+            and 0 < len(value) <= 5
+        ):
+            safe.append(arg)
+        elif name in masked_flags:
+            safe.append(f"{name}=[REDACTED]" if separator else name)
+        else:
+            safe.append("[REDACTED]")
+    return sanitize_log_text(" ".join(safe))
+
+
 def _load_pydoll_runtime() -> PydollChromiumRuntime:
     try:
         from pydoll.browser import Chrome
@@ -185,11 +218,16 @@ def _load_pydoll_runtime() -> PydollChromiumRuntime:
     except ImportError as error:
         raise BrowserSourceUnavailable("browser_import") from error
 
+    # Pydoll 2.23.1 logs raw argv at DEBUG before invoking our process creator.
+    logging.getLogger(BrowserProcessManager.__module__).setLevel(logging.WARNING)
+
     def create_process(command: list[str]) -> subprocess.Popen[bytes]:
         # Pydoll 2.23.1 captures both streams but never drains them. Chromium can
         # block on a full stderr pipe before answering CDP. Raw browser output
         # is not an application diagnostic and may contain provider material.
-        return subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        logger.info("KORAIL Chromium launch argv: %s", chromium_launch_argv_text(command))
+        return process
 
     def create_browser(*, options: _ChromiumOptions) -> _PydollBrowser:
         # Pydoll's default chooses an unchecked port from a small fixed range and
@@ -393,6 +431,10 @@ class PydollChromiumLifecycle:
             return tab
         except BaseException as error:
             await self.close(raise_on_failure=False)
+            if isinstance(error, Exception):
+                self._event_logger.info(
+                    "KORAIL Chromium startup failure observation failure_layer=browser_failed"
+                )
             if isinstance(error, BrowserSourceUnavailable):
                 raise
             if not isinstance(error, Exception):

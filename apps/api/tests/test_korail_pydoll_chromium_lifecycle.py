@@ -680,3 +680,43 @@ async def test_probe_uses_same_gui_options_and_cleanup_without_network_listener(
 
     assert options.headless is False
     assert events == ["browser:enter", "browser:start", "browser:exit"]
+
+
+def test_browser_launch_logs_the_real_argv_once_and_masked(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    processes: list[list[str]] = []
+
+    class FakePopen:
+        def __init__(self, command: list[str], **kwargs: object) -> None:
+            self.pid = 123
+            processes.append(list(command))
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    runtime = lifecycle_module._load_pydoll_runtime()
+    options = runtime.options_factory()
+    chrome = runtime.browser_factory(options=options)
+    binary = "/ms-playwright/chromium-1/chrome-linux/chrome"
+    args = [
+        "--headless",
+        "--proxy-server=https://fixture-user:fixture-pass@proxy.example",
+        "--password",
+        "fixture-separated secret",
+        "--user-data-dir=/tmp/fixture-private-profile",
+    ]
+    with caplog.at_level(logging.DEBUG):
+        chrome._browser_process_manager.start_browser_process(binary, 9333, args)
+
+    argv_lines = [row.getMessage() for row in caplog.records if "launch argv" in row.getMessage()]
+    assert len(argv_lines) == 1
+    text = caplog.text
+    assert "--headless" in argv_lines[0]
+    assert "--remote-debugging-port=9333" in argv_lines[0]
+    assert "--proxy-server=[REDACTED]" in argv_lines[0]
+    assert "--user-data-dir=[REDACTED]" in argv_lines[0]
+    for secret in ("fixture-user", "fixture-pass", "fixture-separated", "fixture-private-profile"):
+        assert secret not in text
+    assert processes == [[binary, "--remote-debugging-port=9333", *args]]

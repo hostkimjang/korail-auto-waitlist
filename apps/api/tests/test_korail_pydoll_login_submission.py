@@ -1593,3 +1593,107 @@ async def test_missing_invalid_or_oversize_finished_length_blocks_body_read(
     assert await owner.classify_completed_response(execute) == "unavailable"
     assert called is False
     assert owner.diagnostics()[0].response_auth_outcome == "unavailable"
+
+
+# --- letsKorail SPA login wire shape (2026-11-30 classifier false-positive fix) -----------
+# The deployed SPA bundle sends the login body as multipart/form-data (callApi builds a
+# FormData) and always injects Device+Version. Before this contract was registered the
+# evidence classifier read every multipart body as `invalid`, which operators misread as a
+# malformed credential submission during the macro_err1 protection window.
+
+SPA_LOGIN_PAYLOAD = {**LOGIN_PAYLOAD, "Device": "fixture-private-site", "Version": "999999999"}
+
+
+def multipart_body(fields: dict[str, str], boundary: str = "fixture-boundary") -> str:
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+        for name, value in fields.items()
+    ]
+    return "".join(parts) + f"--{boundary}--\r\n"
+
+
+@pytest.mark.parametrize(
+    "post_data",
+    [
+        multipart_body(SPA_LOGIN_PAYLOAD),
+        multipart_body(
+            {key: value for key, value in SPA_LOGIN_PAYLOAD.items() if key != "useKeySec"}
+            | {"useKeySecFlg": "Y"}
+        ),
+        urlencode(SPA_LOGIN_PAYLOAD),
+        json.dumps(SPA_LOGIN_PAYLOAD),
+    ],
+    ids=("multipart", "multipart-keysec-flag-variant", "form", "json"),
+)
+def test_spa_login_wire_shape_is_exact_login(post_data: str) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(post_data=post_data))
+
+    row = owner.diagnostics()[0]
+    assert row.payload_role == "login_submission"
+    assert row.request_payload_shape == "exact_login"
+    retained = json.dumps(asdict(row)) + repr(vars(owner))
+    for private_value in ("fixture-private-site", "fixture-private-encrypted-password"):
+        assert private_value not in retained
+
+
+@pytest.mark.parametrize(
+    ("post_data", "expected_shape"),
+    [
+        ("--fixture-boundary--\r\n", "invalid"),
+        (
+            multipart_body({f"fixture-field-{index}": "v" for index in range(33)}),
+            "invalid",
+        ),
+        (
+            multipart_body({"UserId": "fixture-private-account"}).removesuffix(
+                "--fixture-boundary--\r\n"
+            )
+            + multipart_body({"UserId": "fixture-private-duplicate"}),
+            "invalid",
+        ),
+        (
+            multipart_body(
+                {
+                    "hidTicketNo": "fixture-private-ticket\r\nContent-Disposition: "
+                    'form-data; name="UserId"'
+                }
+            ),
+            "unrelated",
+        ),
+        (multipart_body({"UserId": "fixture-private-account"})[:-5], "invalid"),
+        (
+            multipart_body({"hidTicketNo": "fixture-private-ticket"}),
+            "unrelated",
+        ),
+        ('--x\r\nContent-Disposition: form-data; name="\uac00\uae00"\r\n\r\nv\r\n--x--', "invalid"),
+    ],
+    ids=(
+        "empty",
+        "over-field-limit",
+        "duplicate-field",
+        "header-like-value",
+        "truncated",
+        "unknown-fields",
+        "non-ascii-name",
+    ),
+)
+def test_multipart_payload_bounds_fail_closed_and_drop_values(
+    post_data: str,
+    expected_shape: str,
+) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(post_data=post_data))
+
+    row = owner.diagnostics()[0]
+    assert row.payload_role == "unresolved"
+    assert row.request_payload_shape == expected_shape
+    retained = json.dumps(asdict(row)) + repr(vars(owner))
+    for private_value in (
+        "fixture-private-account",
+        "fixture-private-ticket",
+        "fixture-private-duplicate",
+    ):
+        assert private_value not in retained

@@ -87,11 +87,17 @@ _LOGIN_PAYLOAD_BASE_FIELDS = frozenset(
         "deviceId",
     }
 )
+# The letsKorail SPA adds Device and Version to its wire form. Recognize the exact
+# field-name set in diagnostics only; it must not affect the login verdict.
+_SPA_LOGIN_INJECTED_FIELDS = frozenset({"Device", "Version"})
 _LOGIN_PAYLOAD_FIELD_SETS = frozenset(
     {
         _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec"},
         _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySecFlg"},
     }
+)
+_SPA_LOGIN_PAYLOAD_FIELD_SETS = frozenset(
+    keys | _SPA_LOGIN_INJECTED_FIELDS for keys in _LOGIN_PAYLOAD_FIELD_SETS
 )
 _LOGIN_PAYLOAD_KNOWN_FIELDS = _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec", "useKeySecFlg"}
 # KORAIL's own error code (for example ``macro_err1``) is a short closed token. Only the
@@ -99,6 +105,12 @@ _LOGIN_PAYLOAD_KNOWN_FIELDS = _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec", "useKey
 # private. A present value of any other shape is recorded as a fixed placeholder.
 _LOGIN_ERR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,32}")
 LOGIN_ERR_CODE_UNRECOGNIZED = "<unrecognized>"
+# Match only the disposition of a boundary-delimited, header-only FormData field.
+_MULTIPART_BOUNDARY_PATTERN = re.compile(r"--[A-Za-z0-9'()+_,./:=?-]{1,70}")
+_MULTIPART_FORM_FIELD_PATTERN = re.compile(
+    r'Content-Disposition:[ \t]*form-data;[ \t]*name="([^"\r\n]{1,128})"', re.IGNORECASE
+)
+_MULTIPART_FORM_FIELD_LIMIT = 32
 
 
 def sanitized_login_err_code(value: object) -> str:
@@ -266,6 +278,36 @@ def _load_bounded_json(value: str) -> object:
     return payload
 
 
+def _multipart_form_field_names(value: str) -> frozenset[str] | None:
+    opening_end = value.find("\r\n", 0, 75)
+    if opening_end < 0 or not _MULTIPART_BOUNDARY_PATTERN.fullmatch(value, 0, opening_end):
+        return None
+    delimiter = "\r\n" + value[:opening_end]
+    start = opening_end + 2
+    names: set[str] = set()
+    while len(names) < _MULTIPART_FORM_FIELD_LIMIT:
+        header_end = value.find("\r\n\r\n", start, start + 200)
+        if header_end < 0:
+            return None
+        header = _MULTIPART_FORM_FIELD_PATTERN.fullmatch(value, start, header_end)
+        if header is None or header[1] in names:
+            return None
+        names.add(header[1])
+        # Scan for the MIME delimiter only. Never copy or parse the field value.
+        end = value.find(delimiter, header_end + 4)
+        while end != -1:
+            after = end + len(delimiter)
+            if value.startswith("--", after) and value[after + 2 :] in {"", "\r\n"}:
+                return frozenset(names)
+            if value.startswith("\r\n", after):
+                start = after + 2
+                break
+            end = value.find(delimiter, after)
+        else:
+            return None
+    return None
+
+
 def _bounded_payload_keys(value: object) -> frozenset[str] | None:
     """Read only a bounded field-name set and immediately discard all values."""
 
@@ -274,6 +316,11 @@ def _bounded_payload_keys(value: object) -> frozenset[str] | None:
     try:
         if len(value.encode("utf-8")) > _BODY_LIMIT:
             return None
+        if value.startswith("--"):
+            multipart_keys = _multipart_form_field_names(value)
+            if multipart_keys is None or not _payload_key_names_are_valid(tuple(multipart_keys)):
+                return None
+            return multipart_keys
         if value.lstrip().startswith("{"):
             payload = _load_bounded_json(value)
             if not isinstance(payload, Mapping) or len(payload) > 32:
@@ -289,33 +336,42 @@ def _bounded_payload_keys(value: object) -> frozenset[str] | None:
             keys = tuple(key for key, _ in pairs)
             if len(keys) != len(set(keys)):
                 return None
-        if not keys or any(
-            not isinstance(key, str)
-            or not 0 < len(key) <= 128
-            or any(ord(char) < 33 or ord(char) > 126 for char in key)
-            for key in keys
-        ):
+        if not keys or not _payload_key_names_are_valid(keys):
             return None
         return frozenset(keys)
     except Exception:  # noqa: BLE001 -- provider-controlled diagnostics fail closed.
         return None
 
 
+def _payload_key_names_are_valid(keys: tuple[str, ...]) -> bool:
+    return all(
+        isinstance(key, str) and 0 < len(key) <= 128 and all(33 <= ord(char) <= 126 for char in key)
+        for key in keys
+    )
+
+
 def _request_payload_diagnostics(
     value: object,
-) -> tuple[LoginRequestPayloadRole, LoginRequestPayloadShape]:
+) -> tuple[LoginRequestPayloadRole, LoginRequestPayloadShape, bool]:
     if value is None:
-        return "unresolved", "absent"
+        return "unresolved", "absent", False
     keys = _bounded_payload_keys(value)
     if keys is None:
-        return "unresolved", "invalid"
-    if keys in _LOGIN_PAYLOAD_FIELD_SETS:
-        return "login_submission", "exact_login"
+        return "unresolved", "invalid", False
+    if keys in _LOGIN_PAYLOAD_FIELD_SETS or keys in _SPA_LOGIN_PAYLOAD_FIELD_SETS:
+        # The response classifier keeps its legacy JSON/form recognition rule.
+        return (
+            "login_submission",
+            "exact_login",
+            keys in _LOGIN_PAYLOAD_FIELD_SETS
+            and isinstance(value, str)
+            and not value.startswith("--"),
+        )
     if _LOGIN_PAYLOAD_BASE_FIELDS < keys:
-        return "unresolved", "login_with_additions"
+        return "unresolved", "login_with_additions", False
     if keys & _LOGIN_PAYLOAD_KNOWN_FIELDS:
-        return "unresolved", "partial_login"
-    return "unresolved", "unrelated"
+        return "unresolved", "partial_login", False
+    return "unresolved", "unrelated", False
 
 
 def _encoded_data_length(value: object) -> int | None:
@@ -692,6 +748,7 @@ class PydollLoginSubmission:
         self._response_sizes: dict[str, int | None] = {}
         self._body_read_attempted_sequences: set[int] = set()
         self._diagnostics: list[LoginRequestDiagnostic] = []
+        self._legacy_login_payload_sequences: set[int] = set()
         self._diagnostic_evidence_complete = True
         self._transport_failed_sequences: set[int] = set()
         self._group_revision = 0
@@ -709,6 +766,7 @@ class PydollLoginSubmission:
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
         self._diagnostics.clear()
+        self._legacy_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
         self._diagnostic_evidence_complete = True
         self._snapshot = LoginSubmissionSnapshot("missing")
@@ -727,6 +785,7 @@ class PydollLoginSubmission:
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
         self._diagnostics.clear()
+        self._legacy_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
 
     def snapshot(self) -> LoginSubmissionSnapshot:
@@ -788,7 +847,7 @@ class PydollLoginSubmission:
                 response,
                 recognized_login_request=(
                     diagnostic.request_role == "login_submission"
-                    or diagnostic.payload_role == "login_submission"
+                    or diagnostic.sequence in self._legacy_login_payload_sequences
                 ),
             )
         if (
@@ -914,11 +973,13 @@ class PydollLoginSubmission:
                 self._fail("ambiguous")
                 return
             initiator = _initiator_diagnostics(params.get("initiator"))
-            payload_role, request_payload_shape = (
+            payload_role, request_payload_shape, legacy_login_payload = (
                 _request_payload_diagnostics(request.get("postData"))
                 if method == "POST"
-                else ("unresolved", "absent")
+                else ("unresolved", "absent", False)
             )
+            if legacy_login_payload:
+                self._legacy_login_payload_sequences.add(len(self._diagnostics) + 1)
             self._diagnostics.append(
                 LoginRequestDiagnostic(
                     sequence=len(self._diagnostics) + 1,

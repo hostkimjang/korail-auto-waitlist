@@ -853,6 +853,11 @@
 
 ## 구현됨
 
+- [x] API 전체 pytest를 검증 전용 컨테이너 러너로 실행(`make verify-api-container`): `apps/api/Dockerfile.test`가
+  `test`·`browser` extra와 `uv.lock`이 잠근 Playwright Chromium을 이미지에 넣어 호스트 의존 0으로 전체 스위트를 돌리고,
+  네트워크 없이 띄워 철도 실계정에 접촉하지 않는다. 운영 이미지 레이어는 그대로이며 ruff·mypy는 호스트
+  `make verify-api` 경로 유지. 호스트 uv pytest는 Chromium 미설치 호스트에서 브라우저 테스트군을 검증하지 못하므로
+  부분 검증으로 취급한다
 - [x] 모바일·데스크톱 반응형 웹과 PWA
 - [x] 모든 화면 푸터의 릴리스 버전·업데이트 날짜(요일) 표시와 저장소 `CHANGELOG.md` 맨 위 항목 일치 회귀
 - [x] 가상 키보드 가용 높이를 반영하는 모바일·터치 태블릿 전용 역 선택 화면

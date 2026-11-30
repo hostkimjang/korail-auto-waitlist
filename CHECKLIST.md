@@ -1637,6 +1637,12 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled` 표시·eval 프레임 과잉 제거) 기록,
   보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가. POLICY 개정 문구('사용자와 같은
   행동은 허용' 원칙)는 문서 카드 t_fb19d3ae 소관으로 이 브랜치는 POLICY_AND_SAFETY.md를 수정하지 않음
+- [x] 로그인 진단 모드(t_79b108be): 배포본(8a2006b)에서도 macro_err1이 남는 원인을 구분하기 위한
+  `KORAIL_BROWSER_LOGIN_DIAG`(기본 false, 어댑터 재생성으로 반영) 추가. 주입 성공 로그 1줄 상시화 +
+  진단 시 5개 지점(주입 직후/본 페이지·로그인 페이지 이동 후/제출 직전/거부 시)의 설치 여부와
+  트랩 카운터·스택 샘플·`prepareStackTrace` 소유 식별자 채증(mock 회귀에서 이동·채증 후 카운터 0
+  실측, 채증 evaluate가 즉시 설치를 겸해 문서-시작 주입 누락 경로도 교정). 실로그인 diag 채증
+  결과 해석과 배포 반영은 리드 진행 후 CHECKLIST 운영 확인 항목으로 남긴다
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인

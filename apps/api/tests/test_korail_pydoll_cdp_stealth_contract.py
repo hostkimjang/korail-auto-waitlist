@@ -24,11 +24,15 @@ from typing import Any
 import pytest
 
 from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
+    LOGIN_DIAG_ENV,
     STACK_STEALTH_ENV,
     STACK_TRACE_STEALTH_SOURCE,
+    capture_stack_stealth_evidence,
     install_stack_trace_stealth,
     parse_stealth_identifier,
+    parse_stealth_probe_payload,
     remove_stack_trace_stealth,
+    stack_stealth_probe_source,
 )
 from rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle import (
     PydollChromiumLifecycle,
@@ -290,6 +294,7 @@ def _default_stealth_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # The operator switch is read at install time; keep every test in this module
     # independent of a KORAIL_BROWSER_CDP_STEALTH value set in the host environment.
     monkeypatch.delenv(STACK_STEALTH_ENV, raising=False)
+    monkeypatch.delenv(LOGIN_DIAG_ENV, raising=False)
 
 
 def test_stealth_switch_defaults_to_on_and_accepts_exact_true(
@@ -342,3 +347,244 @@ def test_compose_delivers_stealth_switch_to_the_browser_adapter() -> None:
     assert 'KORAIL_BROWSER_CDP_STEALTH: "${KORAIL_BROWSER_CDP_STEALTH:-true}"' in adapter_section
     example = (repo_root / ".env.example").read_text(encoding="utf-8")
     assert "KORAIL_BROWSER_CDP_STEALTH" in example
+
+
+def test_compose_delivers_login_diag_switch_to_the_browser_adapter() -> None:
+    # Same whitelist argument as above (card t_79b108be): the diagnosis switch is
+    # only real if compose actually forwards it to the adapter process.
+    repo_root = Path(__file__).resolve().parents[3]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    adapter_section = compose.split("\n  korail-browser-adapter:\n", 1)[1]
+    assert 'KORAIL_BROWSER_LOGIN_DIAG: "${KORAIL_BROWSER_LOGIN_DIAG:-false}"' in adapter_section
+    example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    assert "KORAIL_BROWSER_LOGIN_DIAG" in example
+
+
+def test_install_logs_one_success_line_with_the_identifier() -> None:
+    # The deployed adapter log had no injection evidence at all (card t_79b108be):
+    # success must leave one short identifier-bearing line, secret-free.
+    tab = FakeTab([{"result": {"identifier": "7"}}])
+    logger = RecordingLogger()
+
+    identifier = run(install_stack_trace_stealth(tab, event_logger=as_logger(logger)))
+
+    assert identifier == "7"
+    assert logger.infos == ["KORAIL CDP stack stealth installed identifier=7"]
+    assert logger.warnings == []
+
+
+def test_probe_source_immediate_installs_and_reports_evidence_fields() -> None:
+    probe = stack_stealth_probe_source()
+    assert probe.startswith(STACK_TRACE_STEALTH_SOURCE)
+    assert "window.__railwaitStealthDiag = true;" in probe
+    assert "__railwaitStealthOwnerTag" in probe
+    assert "descriptorKind" in probe
+
+
+def test_injected_source_counts_trap_calls_and_owner_identity() -> None:
+    # The wrapper must count every vendor-trap serialization and remember the
+    # inner function so the probe can say what `Error.prepareStackTrace` reads
+    # back as (card t_79b108be item ①): wrapper-over-vendor, wrapper-only, or none.
+    assert "window.__railwaitStealthCalls += 1;" in STACK_TRACE_STEALTH_SOURCE
+    assert "wrapped.__railwaitInner = fn;" in STACK_TRACE_STEALTH_SOURCE
+    assert "window.__railwaitStealthSamples" in STACK_TRACE_STEALTH_SOURCE
+    assert "getFileName" in STACK_TRACE_STEALTH_SOURCE
+    assert "isEval" in STACK_TRACE_STEALTH_SOURCE
+
+
+def test_parse_stealth_probe_payload_requires_a_json_mapping() -> None:
+    good = {"result": {"result": {"value": json.dumps({"installed": True})}}}
+    assert parse_stealth_probe_payload(good) == {"installed": True}
+    assert parse_stealth_probe_payload({"result": {"result": {"value": 5}}}) is None
+    assert parse_stealth_probe_payload({"result": {"result": {"value": "[1,2]"}}}) is None
+    assert parse_stealth_probe_payload({"result": {}}) is None
+    assert parse_stealth_probe_payload(None) is None
+
+
+class RecordingCommands:
+    def __init__(self, responses: list[object], *, raises: bool = False) -> None:
+        self.commands: list[dict[str, object]] = []
+        self._responses = responses
+        self._raises = raises
+
+    async def __call__(self, command: dict[str, object]) -> object:
+        self.commands.append(command)
+        if self._raises:
+            raise RuntimeError("cdp failure")
+        return self._responses[min(len(self.commands) - 1, len(self._responses) - 1)]
+
+
+def test_capture_stack_stealth_evidence_off_sends_nothing() -> None:
+    commands = RecordingCommands([{"result": {"result": {"value": "{}"}}}])
+    logger = RecordingLogger()
+
+    run(
+        capture_stack_stealth_evidence(commands, stage="pre_submit", event_logger=as_logger(logger))
+    )
+
+    assert commands.commands == []
+    assert logger.infos == []
+    assert logger.warnings == []
+
+
+def test_capture_stack_stealth_evidence_on_probes_once_and_logs_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LOGIN_DIAG_ENV, "true")
+    payload = {
+        "installed": True,
+        "calls": 2,
+        "owner": "railwait>src:function (err, frames)",
+        "descriptorKind": "accessor",
+        "samples": [],
+    }
+    commands = RecordingCommands(
+        [{"result": {"result": {"value": json.dumps(payload, ensure_ascii=False)}}}]
+    )
+    logger = RecordingLogger()
+
+    run(
+        capture_stack_stealth_evidence(commands, stage="pre_submit", event_logger=as_logger(logger))
+    )
+
+    assert len(commands.commands) == 1
+    command = commands.commands[0]
+    assert command["method"] == "Runtime.evaluate"
+    params = command["params"]
+    assert isinstance(params, dict)
+    assert params["expression"] == stack_stealth_probe_source()
+    assert params["returnByValue"] is True
+    assert logger.infos == [
+        "KORAIL LOGIN DIAG stack-stealth stage=pre_submit "
+        + json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    ]
+
+
+def test_capture_stack_stealth_evidence_failures_degrade_to_log_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(LOGIN_DIAG_ENV, "true")
+    raising = RecordingCommands([], raises=True)
+    logger = RecordingLogger()
+    run(capture_stack_stealth_evidence(raising, stage="pre_submit", event_logger=as_logger(logger)))
+    assert logger.infos == ["KORAIL LOGIN DIAG stack-stealth stage=pre_submit probe=failed"]
+
+    unparsable = RecordingCommands([{"result": {}}])
+    logger = RecordingLogger()
+    run(
+        capture_stack_stealth_evidence(
+            unparsable, stage="submission_failure", event_logger=as_logger(logger)
+        )
+    )
+    assert logger.infos == [
+        "KORAIL LOGIN DIAG stack-stealth stage=submission_failure probe=sent payload=unavailable"
+    ]
+
+
+def test_login_diag_switch_defaults_off_accepts_exact_true_and_rejects_typos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import login_diag_enabled
+
+    monkeypatch.delenv(LOGIN_DIAG_ENV, raising=False)
+    assert login_diag_enabled() is False
+    monkeypatch.setenv(LOGIN_DIAG_ENV, " TRUE ")
+    assert login_diag_enabled() is True
+    monkeypatch.setenv(LOGIN_DIAG_ENV, "1")
+    try:
+        login_diag_enabled()
+    except RuntimeError as error:
+        assert "KORAIL_BROWSER_LOGIN_DIAG must be true or false" in str(error)
+    else:
+        raise AssertionError("typo switch must fail loud")
+
+
+@pytest.mark.asyncio
+async def test_mock_page_trap_counter_stays_zero_after_register_navigate_and_probes() -> None:
+    """Injection timing contract (card t_79b108be ③).
+
+    With the production lifecycle (Document-start registration happens before the
+    first navigation) the mock login page must load with the sanitizer already
+    installed, the probe's immediate install must confirm it, and registration +
+    navigation + probe + input-like evaluates must leave the vendor trap-call
+    counter at zero. A throwing evaluate is the positive control that the wrapper
+    still fires and strips: its serialized stack keeps zero empty-URL frames and
+    the diag sample records the CDP frame it removed.
+    """
+
+    pytest.importorskip("pydoll.browser")
+    with serve_trap_page() as base_url:
+        lifecycle = PydollChromiumLifecycle(
+            headless=True,
+            on_response=lambda event: None,
+            attach_network_listener=False,
+            options_configurer=production_options_configurer,
+            owns_dedicated_profile=False,
+        )
+        tab = await lifecycle.start()
+        try:
+            await tab.go_to(base_url, timeout=20)  # type: ignore[attr-defined]
+
+            probe = await tab._execute_command(  # type: ignore[attr-defined]
+                {
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": stack_stealth_probe_source(),
+                        "returnByValue": True,
+                    },
+                }
+            )
+            payload = parse_stealth_probe_payload(probe)
+            assert payload is not None, probe
+            assert payload["installed"] is True
+            assert payload["calls"] == 0
+            assert payload["descriptorKind"] == "accessor"
+            assert str(payload["owner"]).startswith("railwait>")
+
+            for _ in range(3):  # input-like evaluates: no error, no serialization.
+                await tab.execute_script(  # type: ignore[attr-defined]
+                    "return document.body.innerText.slice(0, 20);", return_by_value=True
+                )
+            counters = json.loads(
+                (
+                    await tab.execute_script(  # type: ignore[attr-defined]
+                        "return JSON.stringify({ stealthCalls: window.__railwaitStealthCalls,"
+                        " trapCalls: window.__dp.calls.length });",
+                        return_by_value=True,
+                    )
+                )["result"]["result"]["value"]
+            )
+            assert counters == {"stealthCalls": 0, "trapCalls": 0}, counters
+
+            await tab.execute_script(  # type: ignore[attr-defined]
+                "throw new Error('dp-eval-t79b108be');", return_by_value=True
+            )
+            entries = json.loads(
+                (
+                    await tab.execute_script(  # type: ignore[attr-defined]
+                        "return JSON.stringify(window.__dp.calls.filter(function (c) {"
+                        " return c.msg === 'dp-eval-t79b108be'; }));",
+                        return_by_value=True,
+                    )
+                )["result"]["result"]["value"]
+            )
+            assert entries, "wrapper must still delegate to the vendor trap"
+            for entry in entries:
+                assert entry["frames"] == [], entry
+
+            after = json.loads(
+                (
+                    await tab.execute_script(  # type: ignore[attr-defined]
+                        "return JSON.stringify({ stealthCalls: window.__railwaitStealthCalls,"
+                        " samples: window.__railwaitStealthSamples });",
+                        return_by_value=True,
+                    )
+                )["result"]["result"]["value"]
+            )
+            assert after["stealthCalls"] >= 1
+            assert after["samples"], "diag probe must arm top-frame sampling"
+            last = after["samples"][-1]
+            assert last["after"] == [], last
+            assert any(f["file"] == "" or f["eval"] for f in last["before"]), last
+        finally:
+            await lifecycle.close(raise_on_failure=False)

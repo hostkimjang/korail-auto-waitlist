@@ -21,6 +21,7 @@ from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDef
 from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
+from .cdp_stealth import capture_stack_stealth_evidence
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
 from .login_protection_capture import capture_login_protection_screenshot
 from .page_contracts import PydollPageSnapshot
@@ -232,10 +233,23 @@ class PydollLoginDomDriver:
         finally:
             await self.close_submission_observer()
 
+    async def _diag_stack_stealth(self, stage: str) -> None:
+        """One KORAIL_BROWSER_LOGIN_DIAG capture point; a silent no-op when off."""
+
+        await capture_stack_stealth_evidence(
+            self._execute_command,
+            stage=stage,
+            event_logger=self._event_logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+        )
+
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
         if isinstance(error, BrowserProtectionDetected):
             await self._observe_protection_response(owner, error)
+        # Rejection-time count snapshot (KORAIL_BROWSER_LOGIN_DIAG): how often the
+        # vendor trap fired and what its stack looked like at the rejected moment.
+        await self._diag_stack_stealth("submission_failure")
         # Owner-dependent forensic evidence is optional; the provider verdict is not.
         # Official-probe-only paths fail with no submission owner, and any raise from this
         # observer would replace BrowserProtectionDetected/BrowserRateLimited mid-flight.
@@ -391,6 +405,7 @@ class PydollLoginDomDriver:
                 max(1, self._timeout_ms // 1000),
             ),
         )
+        await self._diag_stack_stealth("after_main_navigate")
         main_dwell = self._random_uniform(MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS)
         if main_dwell > 0:
             await self._sleep(main_dwell)
@@ -401,6 +416,10 @@ class PydollLoginDomDriver:
                 max(1, self._timeout_ms // 1000),
             ),
         )
+        # The probe evaluates the sanitizer source itself first, so even a document
+        # whose Document-start injection was missed gets the accessor installed here,
+        # before any form interaction or DynaPath submission stack is serialized.
+        await self._diag_stack_stealth("after_login_navigate")
         if not await self._port._submit_login_form(credential):
             await self._observe_submission_failure()
             return False
@@ -447,6 +466,7 @@ class PydollLoginDomDriver:
             if await self._manual_session_is_authenticated():
                 return True
             raise BrowserSourceUnavailable("manual_login_required")
+        await self._diag_stack_stealth("in_place_pre_submit")
         if not await self._port._submit_login_form(credential):
             await self._observe_submission_failure()
             return False
@@ -553,6 +573,7 @@ class PydollLoginDomDriver:
         )
         if pre_submit_dwell > 0:
             await self._sleep(pre_submit_dwell)
+        await self._diag_stack_stealth("pre_submit")
         await self.close_submission_observer()
         context = self._observe_submission()
         submission = await self._port._login_step("login_response", context.__aenter__())

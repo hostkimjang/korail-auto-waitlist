@@ -34,6 +34,11 @@ BUTTON_BOUNDS = {"x": 400.0, "y": 300.0, "width": 160.0, "height": 48.0}
 CENTER_X = BUTTON_BOUNDS["x"] + BUTTON_BOUNDS["width"] / 2
 CENTER_Y = BUTTON_BOUNDS["y"] + BUTTON_BOUNDS["height"] / 2
 EPSILON = 1e-9
+# Card t_f1dcf1fe: login tab activation (visibility re-read + Page.bringToFront)
+# is tab traffic that belongs to the activation contract, not to the input
+# signature; these tests subtract it instead of pretending it is absent.
+BRING_TO_FRONT_METHOD = "Page.bringToFront"
+ACTIVATION_METHODS = {BRING_TO_FRONT_METHOD, "Runtime.evaluate"}
 
 
 class FakeClock:
@@ -343,8 +348,20 @@ class EventTab:
         self.commands.append(command)
         return {"result": {}}
 
+    async def bring_to_front(self) -> None:
+        # Mirrors pydoll's public Tab.bring_to_front, which sends exactly this
+        # command (card t_f1dcf1fe).
+        self.commands.append({"method": BRING_TO_FRONT_METHOD})
+
     def methods(self) -> set[str]:
         return {str(command["method"]) for command in self.commands}
+
+    def input_events(self) -> list[dict[str, object]]:
+        return [
+            command
+            for command in self.commands
+            if command["method"] in {DISPATCH_KEY_EVENT_METHOD, MOUSE_EVENT_METHOD}
+        ]
 
 
 def prepared_session(
@@ -436,8 +453,11 @@ async def test_humanized_session_types_each_credential_as_key_events(
     ]
     assert mouse_events.count("mouseMoved") in {3, 4, 5}
     assert mouse_events[-2:] == ["mousePressed", "mouseReleased"]
-    # No batched text insertion command reached the page at all.
-    assert tab.methods() <= {DISPATCH_KEY_EVENT_METHOD, MOUSE_EVENT_METHOD}
+    # No batched text insertion command reached the page at all. The only other
+    # traffic is the t_f1dcf1fe activation envelope (visibility re-read +
+    # Page.bringToFront), pinned by the tab-activation contract tests.
+    assert "Input.insertText" not in tab.methods()
+    assert tab.methods() <= {DISPATCH_KEY_EVENT_METHOD, MOUSE_EVENT_METHOD} | ACTIVATION_METHODS
     controls[2].click.assert_not_awaited()
     controls[2].get_bounds_using_js.assert_awaited_once()
 
@@ -457,7 +477,10 @@ async def test_vendor_path_emits_one_batched_call_and_no_input_events(
     controls[0].type_text.assert_awaited_once_with(credential.login_id, humanize=True)
     controls[1].type_text.assert_awaited_once_with(credential.password, humanize=True)
     controls[2].click.assert_awaited_once_with(humanize=True)
-    assert tab.methods() == set()
+    # t_f1dcf1fe: activation is now the only tab traffic on the vendor path
+    # (visibility re-read + Page.bringToFront); the vendor input path still
+    # dispatches no raw input events of its own.
+    assert tab.methods() <= ACTIVATION_METHODS
 
 
 @pytest.mark.asyncio
@@ -487,8 +510,8 @@ async def test_humanized_signature_differs_from_the_batched_signature(
     finally:
         await after_session._login_driver.close_submission_observer()
 
-    before_events = len(before_tab.commands)
-    after_events = len(after_tab.commands)
+    before_events = len(before_tab.input_events())
+    after_events = len(after_tab.input_events())
     assert before_events == 0 and before_calls == 3
     typed_characters = len(credential.login_id) + len(credential.password)
     key_downs = [

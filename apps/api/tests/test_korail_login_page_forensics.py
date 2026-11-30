@@ -103,6 +103,7 @@ def _session_with_forensics_tab(
     session._tab = SimpleNamespace(
         _execute_command=execute_command,
         go_to=AsyncMock(),
+        bring_to_front=AsyncMock(),
         execute_script=AsyncMock(return_value={"result": {"result": {"value": None}}}),
     )
     monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
@@ -304,11 +305,26 @@ async def test_frame_move_between_input_and_submit_logs_closed_reload_forensics(
     assert _credential().password not in line
     assert _credential().login_id not in line
 
-    # One bounded page probe, issued after the verdict, alongside the history read.
+    # One bounded page probe, issued after the verdict, alongside the history
+    # read. Card t_f1dcf1fe adds the activation envelope first: two visibility
+    # re-reads per activation point, all of them before this failure pair.
     assert [command.get("method") for command in commands] == [
+        "Runtime.evaluate",
+        "Runtime.evaluate",
+        "Runtime.evaluate",
+        "Runtime.evaluate",
         "Runtime.evaluate",
         "Page.getNavigationHistory",
     ]
+    expressions: list[str] = []
+    for command in commands:
+        if command.get("method") != "Runtime.evaluate":
+            continue
+        params = command["params"]
+        assert isinstance(params, dict)
+        expressions.append(str(params["expression"]))
+    assert expressions[:4] == [forensics.VISIBILITY_PROBE_SOURCE] * 4
+    assert expressions[4] == forensics.PAGE_STATE_PROBE_SOURCE
 
 
 @pytest.mark.asyncio
@@ -465,6 +481,63 @@ def test_navigation_history_parser_fails_closed() -> None:
     assert forensics.parse_navigation_history(None) is None
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"visibility": "hidden"}, "hidden"),
+        ({"visibility": "visible"}, "visible"),
+        ({"visibility": "prerender"}, "prerender"),
+        ({"visibility": "hidden", "extra": "fixture"}, "hidden"),
+        ({}, None),
+        ({"visibility": "punched"}, None),
+        ({"visibility": 7}, None),
+        ("hidden", None),
+    ],
+)
+def test_visibility_probe_parser_accepts_only_closed_states(
+    value: object, expected: str | None
+) -> None:
+    # t_f1dcf1fe: the activation evidence may only speak the closed visibility
+    # states; every other shape reports "no reading" instead of a guess.
+    assert forensics.parse_visibility_probe({"result": {"result": {"value": value}}}) == expected
+
+
+def test_visibility_probe_parser_fails_closed() -> None:
+    assert forensics.parse_visibility_probe(None) is None
+    assert forensics.parse_visibility_probe({}) is None
+    assert forensics.parse_visibility_probe({"result": {"exceptionDetails": {}}}) is None
+
+
+@pytest.mark.asyncio
+async def test_measure_page_visibility_sends_one_closed_probe_and_never_raises() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"result": {"value": {"visibility": "hidden"}}}}
+
+    assert await forensics.measure_page_visibility(execute) == "hidden"
+    assert commands == [
+        {
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": forensics.VISIBILITY_PROBE_SOURCE,
+                "returnByValue": True,
+            },
+        }
+    ]
+
+    async def detached(command: dict[str, object]) -> object:
+        raise LookupError("fixture-detached")
+
+    assert await forensics.measure_page_visibility(detached) is None
+
+    async def garbage(command: dict[str, object]) -> object:
+        return {"result": {"exceptionDetails": {}}}
+
+    assert await forensics.measure_page_visibility(garbage) is None
+
+
 def test_input_probe_parser_keeps_lengths_and_flags_only() -> None:
     parsed = forensics.parse_input_probe({"result": {"result": {"value": INPUT_PROBE_VALUE}}})
     assert parsed == {
@@ -493,4 +566,9 @@ def test_probe_scripts_are_closed_literals() -> None:
     assert "password" not in forensics.INPUT_STATE_PROBE_SOURCE
     assert "cookie" not in forensics.PAGE_STATE_PROBE_SOURCE.lower()
     assert "localStorage" not in forensics.PAGE_STATE_PROBE_SOURCE
+    # t_f1dcf1fe: the activation re-read reports exactly one field.
+    assert "visibilityState" in forensics.VISIBILITY_PROBE_SOURCE
+    assert forensics.VISIBILITY_PROBE_SOURCE.count("out.") == 1
+    assert "cookie" not in forensics.VISIBILITY_PROBE_SOURCE.lower()
+    assert "value" not in forensics.VISIBILITY_PROBE_SOURCE.lower()
     assert Path(forensics.__file__).name == "login_page_forensics.py"

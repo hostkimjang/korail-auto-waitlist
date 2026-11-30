@@ -832,6 +832,10 @@ class _PydollSession:
             manual_session_only=manual_session_only,
             probe_restored_session=probe_restored_session,
             credential_input=self._credential_input,
+            # Card t_f1dcf1fe: pydoll's own public Tab.bring_to_front (Page.bringToFront)
+            # is the only sanctioned activation call; the resolved tab follows rotation
+            # because the seam reads self._tab at call time.
+            bring_tab_to_front=lambda: self._tab.bring_to_front(),
         )
         self._reservation_driver = PydollReservationDomDriver(
             port=self,

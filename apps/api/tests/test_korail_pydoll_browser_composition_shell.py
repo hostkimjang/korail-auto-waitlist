@@ -403,7 +403,10 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # Humanized login input adds 19 lines: factory/session `humanized_login_input` flag
     # passthrough plus the per-session owner wiring that types identity/password and
     # mouse-clicks submit through raw CDP events (owner logic lives in the leaf module).
-    assert len(source.splitlines()) <= 1_601
+    # Login tab activation adds 4 lines (card t_f1dcf1fe): the driver's
+    # `bring_tab_to_front` seam bound to pydoll's public Tab.bring_to_front plus
+    # its 3-line rationale comment (activation logic itself lives in the driver).
+    assert len(source.splitlines()) <= 1_605
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

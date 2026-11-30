@@ -1658,6 +1658,20 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   전 프레임 이동' 시나리오의 채증 필드 계약 포함, 철도 무접촉)과 로그인 계열 538건·경계/전송/런타임
   1,039건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet 통과. 실채증 결과 해석과
   ~29초 주기 원인 판단은 배포 후 리드 진행(아래 후속 항목과 함께 관리)
+- [x] 로그인 탭 활성화 계약(t_f1dcf1fe): t_fe9a7c4b 실채증(02978ff 실장 후 첫 실패, 1건)이
+  `login_input_mismatch` 지점에서 `visibility=hidden` + 입력 핸들 생존·값만 소실(리로드 이력 없음)을
+  보여 백그라운드 탭의 폼 재렌더 가설을 지지했다. 제출 경로에 계약을 추가: pydoll 공개
+  `Tab.bring_to_front`(`Page.bringToFront`의 소유자는 pydoll이며 어댑터가 명령을 재구현하지 않음)을
+  컨트롤 탐색 직전과 입력값 검증 직전에 각 1회 활성화한다. 활성화는 채증을 겸한다: 지점마다
+  `KORAIL login tab activation observation` 로그 1줄(관찰 지점, `activated/failed/timed_out/no_seam`
+  닫힌 token, 직전·직후 재측정 `document.visibilityState`와 `hidden_to_visible` 불리언)이 남고, 해당
+  제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드로 병합된다. 활성화
+  실패 시에는 새 stage 코드를 만들지 않고 입력 재실행·강제 재시도 없이 기존 검증이 이전 stage 코드로
+  fail-closed 거부한다(입력 방식·재시도 정책·게이트 불변). mock 회귀 20건(활성화 순서/채증/실패
+  경로 10건 + 포렌식 모듈 가시성 파싱·측정 10건, 철도 무접촉)과 로그인/포렌식/스텔스/composition/
+  경계/런타임 계열 19개 스위트 1,666건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
+  통과. 배포 후 실로그인에서 활성화 후 입력값 보존(`fresh_value_length>0`)과 `login_input_mismatch`
+  미반복 여부는 아래 운영 확인 항목으로 남긴다(배포 후 리드 재실행·해석)
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인

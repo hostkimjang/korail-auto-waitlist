@@ -13,8 +13,11 @@ from ..watch_management.models import Watch
 
 LOGGER = logging.getLogger(__name__)
 
-# Watches still eligible for automatic booking. An auth-stalled automatic watch also
-# needs recovery: successful verification can return it to the due selector.
+# Watches still eligible for automatic booking. An auth-stalled watch of any policy also
+# counts: it is parked precisely because the session needs recovery, and verification is
+# what returns it to the due selector. A notified-only watch never demands a keepalive by
+# itself while it is healthy (WATCHING/SCHEDULED), so an idle notify-only deployment still
+# reports zero demand and performs zero background logins.
 KEEPALIVE_DEMAND_WATCH_STATUSES: frozenset[WatchStatus] = frozenset(
     {
         WatchStatus.SCHEDULED,
@@ -31,10 +34,12 @@ async def has_session_keepalive_demand(
     session_factory: async_sessionmaker[AsyncSession],
     provider: Provider,
 ) -> bool | None:
-    """Return whether an active watch could still book automatically on this provider.
+    """Return whether a watch on this provider still needs a usable provider session.
 
-    ``None`` means the read failed. Skip background prewarm for this tick, without
-    erasing retry state or changing admission for required operations.
+    That is an automatic-reservation watch in an active status, or any watch parked in
+    ``AUTH_REQUIRED`` waiting for session recovery. ``None`` means the read failed. Skip
+    background prewarm for this tick, without erasing retry state or changing admission
+    for required operations.
     """
 
     try:
@@ -43,8 +48,9 @@ async def has_session_keepalive_demand(
                 select(Watch.id)
                 .where(
                     Watch.provider == provider,
-                    Watch.reservation_policy == ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT,
                     Watch.status.in_(KEEPALIVE_DEMAND_WATCH_STATUSES),
+                    (Watch.reservation_policy == ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT)
+                    | (Watch.status == WatchStatus.AUTH_REQUIRED),
                 )
                 .limit(1)
             )

@@ -704,7 +704,14 @@ async def recover_provider_sessions_once(
                         expected_credential_version=credential_version,
                         expected_updated_at=account_runtime.updated_at,
                     )
+        keepalive_demand: bool | None = None
         if recovery_attempt or account_runtime.auth_status == "not_checked":
+            # Path B (recovery/restore) crosses the same demand gate as refresh before it
+            # spends the revision budget or flips the stored status; a demand-less restore
+            # would still reconcile the account and retire the immediate-retry allowance.
+            keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+            if keepalive_demand is not True:
+                continue
             restored = await _restore_locally_reusable_session(
                 session_factory, registry, account_runtime, snapshot
             )
@@ -765,7 +772,11 @@ async def recover_provider_sessions_once(
                 continue
             keepalive_probe_age = int(snapshot.last_verified_age_seconds or 0)
         # No cached negative lookup: fresh demand can admit prewarm on the next tick.
-        if await _has_session_keepalive_demand(session_factory, provider) is not True:
+        # A demand already evaluated by the recovery gate above is reused, so one tick
+        # never pays for the same single-row SELECT twice.
+        if keepalive_demand is None:
+            keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+        if keepalive_demand is not True:
             continue
         if not registry.begin_prewarm(
             provider,

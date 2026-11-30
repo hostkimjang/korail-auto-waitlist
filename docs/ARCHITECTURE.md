@@ -954,8 +954,9 @@ browser·reservation actor import 순서와 optional Pydoll backend의 지연 im
 
 API의 provider session manager는 시작 시와 10초 주기마다 세션 상태를 확인합니다. 갱신 임계값 이하인 READY 세션,
 COLD·STALE 세션, 계정 세대 불일치, 그리고 KORAIL keepalive 기한이 된 세션은 예열 후보입니다. 관리자는 예열 직전에
-같은 운영사의 자동 예약 감시 수요를 조회합니다. `auth_required`인 자동 예약 감시도 복구 수요에 포함하고, 수요가 없거나
-조회할 수 없는 주기에는 외부 호출을 시작하지 않습니다. REQUIRED 요청은 이 게이트의 대상이 아닙니다.
+같은 운영사의 세션 수요를 조회하고, DB 상태 복구 정합성 처리 직전에도 같은 게이트를 지납니다. 자동 예약 감시와
+정책과 무관하게 `auth_required`로 인증 복구를 기다리는 감시가 수요이며, 수요가 없거나 조회할 수 없는 주기에는
+외부 호출도 상태 전이도 시작하지 않습니다. REQUIRED 요청은 이 게이트의 대상이 아닙니다.
 
 KORAIL 예열은 먼저 같은 세션의 공식 `loginCheck`를 실행합니다. 공식 양성은 검증 시각과 로컬 재사용 기한을 갱신합니다.
 만료·미확인 상태는 인증 성공으로 표시하지 않고 `not_checked`로 전이하며, 이전 성공 시각과 계정 보호 revision은 보존합니다.

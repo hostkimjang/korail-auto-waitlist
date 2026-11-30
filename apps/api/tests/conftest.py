@@ -22,6 +22,25 @@ def no_status_file_retry_delay(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def human_login_dwell_stays_short_in_tests(monkeypatch):
+    """Zero the humanized login dwells so the suite does not wait 18-60 simulated seconds.
+
+    Production launch ranges are asserted by the login-driver contract tests, which
+    restore the real bounds through their own monkeypatch after this fixture runs.
+    """
+
+    from rail_waitlist.korail_sidecar.pydoll import login_driver
+
+    for name in (
+        "MAIN_PAGE_DWELL_MIN_SECONDS",
+        "MAIN_PAGE_DWELL_MAX_SECONDS",
+        "PRE_SUBMIT_DWELL_MIN_SECONDS",
+        "PRE_SUBMIT_DWELL_MAX_SECONDS",
+    ):
+        monkeypatch.setattr(login_driver, name, 0.0, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def isolate_test_origin():
     """Keep repository .env values from changing deterministic request tests."""
     settings = get_settings()

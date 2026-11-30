@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -1314,7 +1314,7 @@ async def test_failure_observes_existing_header_before_disposal_without_retry(
     header.assert_awaited_once()
     submit.assert_awaited_once()
     probe.assert_not_awaited()
-    assert tab.go_to.await_count == (0 if in_place else 1)
+    assert tab.go_to.await_count == (0 if in_place else 2)
     assert tab.callbacks == {}
     expected_header = "unavailable" if header_outcome == "timeout" else header_outcome
     observations = [
@@ -1646,10 +1646,10 @@ async def test_login_driver_resolves_session_monkeypatch_seams_after_constructio
     assert await session.ensure_authenticated(_credential()) is True
 
     has_authenticated_header.assert_awaited_once_with()
-    go_to.assert_awaited_once_with(
-        "https://www.korail.com/ticket/login",
-        timeout=1,
-    )
+    assert go_to.await_args_list == [
+        call("https://www.korail.com/", timeout=1),
+        call("https://www.korail.com/ticket/login", timeout=1),
+    ]
     submit_login_form.assert_awaited_once_with(_credential())
     wait_for_authentication.assert_awaited_once()
     confirm_authenticated_search.assert_awaited_once()
@@ -2005,7 +2005,10 @@ async def test_restored_profile_probe_falls_back_to_the_existing_login(
     assert await session.ensure_authenticated(_credential()) is True
 
     assert probe.await_count == (1 if probe_restored_session else 0)
-    go_to.assert_awaited_once_with("https://www.korail.com/ticket/login", timeout=1)
+    assert go_to.await_args_list == [
+        call("https://www.korail.com/", timeout=1),
+        call("https://www.korail.com/ticket/login", timeout=1),
+    ]
     submit_login_form.assert_awaited_once_with(_credential())
 
 
@@ -2210,7 +2213,7 @@ async def test_marker_8002_captures_masked_png_through_session_ports(
 
     assert caught.value.trigger == "marker_code_8002"
     submit.assert_awaited_once()
-    tab.go_to.assert_awaited_once()
+    assert tab.go_to.await_count == 2  # main entry + login layer (t_cc134dc3 humanization)
     assert order == ["mask", "capture", "verify"]
     (target,) = tmp_path.glob("login-protection-*.png")
     assert target.read_bytes() == png
@@ -2469,3 +2472,161 @@ def test_login_failure_layer_priority_contract(kwargs: dict[str, object], expect
     )
 
     assert classify_login_failure_layer(**kwargs) == expected
+
+
+# --- humanized login entry and pre-submit dwell (t_cc134dc3, t_1b26de04 audit) ---------
+#
+# The audit found two submission-time tells a human browser does not have: jumping
+# straight to the login URL with zero prior page presence, and clicking submit a fixed
+# few seconds after the form is ready. Both waits below must stay real sleeps bounded
+# by these documented module ranges; tests shrink or fake them only through the
+# injected random/sleep seams.
+
+
+@pytest.fixture()
+def production_human_dwells(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo the suite-wide zeroed dwell ranges so these tests assert production bounds."""
+
+    from rail_waitlist.korail_sidecar.pydoll import login_driver
+
+    monkeypatch.setattr(login_driver, "MAIN_PAGE_DWELL_MIN_SECONDS", 8.0)
+    monkeypatch.setattr(login_driver, "MAIN_PAGE_DWELL_MAX_SECONDS", 20.0)
+    monkeypatch.setattr(login_driver, "PRE_SUBMIT_DWELL_MIN_SECONDS", 10.0)
+    monkeypatch.setattr(login_driver, "PRE_SUBMIT_DWELL_MAX_SECONDS", 40.0)
+
+
+def test_humanization_dwell_ranges_are_documented_module_constants(
+    production_human_dwells: None,
+) -> None:
+    from rail_waitlist.korail_sidecar.pydoll import login_driver
+
+    assert (
+        login_driver.MAIN_PAGE_DWELL_MIN_SECONDS,
+        login_driver.MAIN_PAGE_DWELL_MAX_SECONDS,
+    ) == (8.0, 20.0)
+    assert (
+        login_driver.PRE_SUBMIT_DWELL_MIN_SECONDS,
+        login_driver.PRE_SUBMIT_DWELL_MAX_SECONDS,
+    ) == (10.0, 40.0)
+
+
+def _dwell_recorder(
+    session: _PydollSession,
+    events: list[object],
+) -> None:
+    """Route one login driver's randomness and sleeps into one ordered event list."""
+
+    def fake_uniform(low: float, high: float) -> float:
+        events.append(("uniform", low, high))
+        return 12.0 if low == 8.0 else 37.5
+
+    async def fake_sleep(seconds: float) -> None:
+        events.append(("sleep", seconds))
+
+    session._login_driver._random_uniform = fake_uniform
+    session._login_driver._sleep = fake_sleep
+
+
+@pytest.mark.asyncio
+async def test_login_entry_loads_the_main_page_then_dwells_before_the_login_layer(
+    monkeypatch: pytest.MonkeyPatch,
+    production_human_dwells: None,
+) -> None:
+    probe = AsyncMock(return_value=False)
+    session, go_to, submit_login_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=probe
+    )
+    events: list[object] = []
+
+    async def record_goto(url: str, timeout: int) -> None:
+        events.append(("goto", url, timeout))
+
+    go_to.side_effect = record_goto
+    _dwell_recorder(session, events)
+
+    assert await session.ensure_authenticated(_credential()) is True
+
+    assert events == [
+        ("goto", "https://www.korail.com/", 1),
+        ("uniform", 8.0, 20.0),
+        ("sleep", 12.0),
+        ("goto", "https://www.korail.com/ticket/login", 1),
+    ]
+    # The warm-up is navigation and dwell only: it must not add probes or submissions.
+    probe.assert_awaited_once_with()
+    submit_login_form.assert_awaited_once_with(_credential())
+
+
+@pytest.mark.asyncio
+async def test_main_page_entry_failure_stops_before_the_login_layer(
+    monkeypatch: pytest.MonkeyPatch,
+    production_human_dwells: None,
+) -> None:
+    """A failed main load is fail-closed: no login goto, dwell, or submission follows."""
+
+    probe = AsyncMock(return_value=False)
+    session, go_to, submit_login_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=probe
+    )
+    events: list[object] = []
+    go_to.side_effect = RuntimeError("fixture-main-load-failed")
+    _dwell_recorder(session, events)
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await session.ensure_authenticated(_credential())
+
+    assert raised.value.stage == "login_main_navigate"
+    assert go_to.await_count == 1
+    assert events == []
+    submit_login_form.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_place", [False, True])
+async def test_pre_submit_dwell_is_random_and_precedes_the_submission_click(
+    monkeypatch: pytest.MonkeyPatch,
+    production_human_dwells: None,
+    in_place: bool,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=True),
+    )
+    events: list[object] = []
+
+    async def submitted() -> None:
+        events.append(("click",))
+        url = "https://www.korail.com/ebizweb/common/loginProcess?fixture-private-query"
+        tab.request("fixture-private-request-id", url=url, post_data=_login_post_data())
+        tab.response(
+            200,
+            request_id="fixture-private-request-id",
+            url=url,
+            mime="application/json",
+        )
+        tab.finish("fixture-private-request-id")
+        tab.response_bodies["fixture-private-request-id"] = {
+            "result": {
+                "body": json.dumps({"strResult": "SUCC"}),
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+    _dwell_recorder(session, events)
+
+    result = (
+        await session._authenticate_in_place(_credential())
+        if in_place
+        else await session.ensure_authenticated(_credential())
+    )
+
+    assert result is True
+    uniform_index = events.index(("uniform", 10.0, 40.0))
+    dwell_index = events.index(("sleep", 37.5))
+    click_index = events.index(("click",))
+    assert uniform_index < dwell_index < click_index
+    # The submission observer only arms after the dwell: the first request the
+    # provider can see is triggered by the click, never by the warm-up.

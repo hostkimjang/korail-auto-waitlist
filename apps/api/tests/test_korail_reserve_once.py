@@ -1644,7 +1644,7 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
     assert login_id.clear_calls == password.clear_calls == 0
     assert login_id.attestations == password.attestations == [True, True]
     assert submit.clicks == 1
-    assert session._tab.go_to.await_count == 2
+    assert session._tab.go_to.await_count == 3  # main entry + login + return to search
 
 
 @pytest.mark.asyncio
@@ -1700,7 +1700,7 @@ async def test_session_accepts_official_session_before_login_header_hydrates(
     assert login_id.attestations == password.attestations == [True, True]
     assert submit.clicks == 1
     official_session_probe.assert_awaited_once_with()
-    assert session._tab.go_to.await_count == 2
+    assert session._tab.go_to.await_count == 3  # main entry + login + return to search
 
 
 @pytest.mark.asyncio
@@ -2578,18 +2578,31 @@ async def test_session_fails_closed_when_selected_login_form_does_not_match(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failed_goto", "stage"),
+    [(1, "login_main_navigate"), (2, "login_page_navigate")],
+)
 async def test_session_maps_login_browser_errors_to_a_safe_stage(
     monkeypatch: pytest.MonkeyPatch,
+    failed_goto: int,
+    stage: str,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
     install_completed_login_submission(session)
-    session._tab = SimpleNamespace(go_to=AsyncMock(side_effect=RuntimeError("opaque")))
+    calls = iter(range(1, 100))
+
+    async def go_to(_url: str, timeout: int) -> None:
+        del timeout
+        if next(calls) == failed_goto:
+            raise RuntimeError("opaque")
+
+    session._tab = SimpleNamespace(go_to=go_to)
     monkeypatch.setattr(session, "_has_exact_visible", AsyncMock(return_value=False))
 
     with pytest.raises(BrowserSourceUnavailable) as captured:
         await session.ensure_authenticated(reservation_request().credential)
 
-    assert captured.value.stage == "login_page_navigate"
+    assert captured.value.stage == stage
 
 
 @pytest.mark.asyncio

@@ -82,7 +82,7 @@ CLI로 실행해야 하며 관리 서비스 실행 파일은 바꾸지 않습니
 CLI 생성, 계획 확인·적용, 상태·HTTP·화면 버전 확인을 한 번에 실행합니다. 동작과 옵션은
 [CLI 안내](../apps/cli/README.md#railwait-설치-패키지)에 있습니다.
 
-관리형 설치에서는 웹의 **설정 → 로그·진행 상태 → 앱 업데이트** 또는 `railwait update`를 사용합니다.
+관리형 설치에서는 웹의 **설정 → 로그·진행 상태 → 앱 업데이트** 또는 `railwait update`를 사용합니다. 환경변수 변경은 웹의 **설정 → 서버 설정 (고급: .env 직접 편집)** 또는 `railwait restart --path <경로>`로 반영합니다.
 관리 서비스가 검증한 대상과 계획만 접수하며, 다운로드 → 새 작업 차단 → 기존 작업 종료 확인 →
 DB·설정 암호화 백업 및 복호화 검증 → 앱 교체 → health·digest 확인 → 작업 재개 순서로 실행합니다.
 브라우저가 끊겨도 호스트 관리 작업은 유지됩니다. 조회 오류를 성공으로 표시하지 않습니다.
@@ -1326,7 +1326,7 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 스텔스 자체의 실로그인 효과(8002/macro_err1
 회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
 운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
-어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
+기동 후 readiness probe 단계에서 실패를 감지/알린다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
 재생성(`docker compose up -d korail-browser-adapter`; compose 값 보간은 `restart`에서 다시 읽히지 않으므로
 `up -d`가 필요하다) → 어댑터 로그에
 `KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH` 확인 순서입니다. 주입 실패 경고

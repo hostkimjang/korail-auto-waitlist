@@ -55,8 +55,15 @@ async def provider_runtime_status(
     results: list[RailProviderRuntimeStatusRead] = []
     for provider in (Provider.KORAIL, Provider.SRT):
         protection_halted, next_login_attempt_seconds = registry.login_wait(provider, now)
+        outcome = registry.outcome_for(provider)
         try:
             snapshot = await request.app.state.provider_login_verifier.session_snapshot(provider)
+            if (
+                provider is Provider.KORAIL
+                and outcome in {None, "authenticated"}
+                and not registry.has_current_session_evidence(snapshot)
+            ):
+                outcome = "not_checked"
             results.append(
                 RailProviderRuntimeStatusRead(
                     provider=provider,
@@ -67,7 +74,7 @@ async def provider_runtime_status(
                     last_used_age_seconds=snapshot.last_used_age_seconds,
                     local_reuse_remaining_seconds=snapshot.local_reuse_remaining_seconds,
                     locally_reusable=snapshot.locally_reusable,
-                    prewarm_outcome=registry.outcome_for(provider),
+                    prewarm_outcome=outcome,
                     protection_halted=protection_halted,
                     next_login_attempt_seconds=next_login_attempt_seconds,
                 )
@@ -78,7 +85,11 @@ async def provider_runtime_status(
                     provider=provider,
                     state="stale",
                     locally_reusable=False,
-                    prewarm_outcome=registry.outcome_for(provider),
+                    prewarm_outcome=(
+                        "not_checked"
+                        if provider is Provider.KORAIL and outcome in {None, "authenticated"}
+                        else outcome
+                    ),
                     protection_halted=protection_halted,
                     next_login_attempt_seconds=next_login_attempt_seconds,
                 )

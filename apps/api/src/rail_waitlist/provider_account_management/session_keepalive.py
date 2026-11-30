@@ -1,4 +1,4 @@
-"""Decide whether an idle KORAIL login session is worth an official keepalive probe."""
+"""Decide whether a watch needs background provider authentication."""
 
 from __future__ import annotations
 
@@ -13,9 +13,8 @@ from ..watch_management.models import Watch
 
 LOGGER = logging.getLogger(__name__)
 
-# Watches that are observing, or return to observing on their own, and may still book
-# automatically. Only these justify probing an idle session ahead of a booking; paused,
-# terminal, payment and notify-only watches never start a reservation login.
+# Watches still eligible for automatic booking. An auth-stalled automatic watch also
+# needs recovery: successful verification can return it to the due selector.
 KEEPALIVE_DEMAND_WATCH_STATUSES: frozenset[WatchStatus] = frozenset(
     {
         WatchStatus.SCHEDULED,
@@ -23,6 +22,7 @@ KEEPALIVE_DEMAND_WATCH_STATUSES: frozenset[WatchStatus] = frozenset(
         WatchStatus.OFFICIAL_WAITLIST,
         WatchStatus.SEAT_FOUND,
         WatchStatus.COOLDOWN,
+        WatchStatus.AUTH_REQUIRED,
     }
 )
 
@@ -33,9 +33,8 @@ async def has_session_keepalive_demand(
 ) -> bool | None:
     """Return whether an active watch could still book automatically on this provider.
 
-    ``None`` means the read failed. The caller then skips only this tick's probe and keeps
-    the retry clock of an earlier failed probe. The ordinary refresh before the local reuse
-    deadline still applies, so the account never loses its session over it.
+    ``None`` means the read failed. Skip background prewarm for this tick, without
+    erasing retry state or changing admission for required operations.
     """
 
     try:

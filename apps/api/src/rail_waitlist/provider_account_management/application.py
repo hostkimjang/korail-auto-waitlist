@@ -318,6 +318,28 @@ async def update_provider_auth_status(
     return provider_account_read(account)
 
 
+async def mark_provider_session_not_checked(
+    session: AsyncSession,
+    provider: Provider,
+    *,
+    expected_credential_version: int,
+    expected_updated_at: datetime,
+) -> None:
+    """Invalidate stale session evidence without rotating the protected auth revision."""
+    await session.execute(
+        update(RailProviderAccount)
+        .where(
+            RailProviderAccount.provider == provider,
+            RailProviderAccount.enabled.is_(True),
+            RailProviderAccount.credential_version == expected_credential_version,
+            RailProviderAccount.updated_at == expected_updated_at,
+            RailProviderAccount.last_auth_status == "authenticated",
+        )
+        .values(last_auth_status="not_checked", updated_at=expected_updated_at)
+    )
+    await session.commit()
+
+
 async def record_provider_protection_halt(
     session: AsyncSession,
     provider: Provider,

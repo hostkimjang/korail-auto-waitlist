@@ -67,6 +67,7 @@ from .contracts import (
 )
 from .provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
 from .pydoll.login_submission import PydollLoginResponseUnavailable
+from .pydoll.login_submission_pacing import LoginSubmissionObservation, observe_login_submission
 from .runtime import KorailBrowserEngine
 from .search_coordinator import KorailBrowserAutomation
 from .search_progress import SearchProgress
@@ -1004,6 +1005,16 @@ def create_adapter_app(
             version=request.credential.version,
             login_method=KorailLoginMethod(request.credential.login_method),
         )
+        prewarm_credential = cast(Callable[[object], Awaitable[bool]], prewarm)
+        with observe_login_submission() as observation:
+            return await _run_prewarm_login(prewarm_credential, credential, observation, response)
+
+    async def _run_prewarm_login(
+        prewarm: Callable[[object], Awaitable[bool]],
+        credential: object,
+        observation: LoginSubmissionObservation,
+        response: Response,
+    ) -> KorailLoginVerifyResult:
         try:
             authenticated = await prewarm(credential)
         except ProviderCooldownDeferred as error:
@@ -1015,7 +1026,12 @@ def create_adapter_app(
                 retry_after_seconds=error.retry_after_seconds,
             )
         except (BrowserRateLimited, BrowserProtectionDetected):
-            return KorailLoginVerifyResult(outcome="provider_blocked")
+            return KorailLoginVerifyResult(
+                outcome="provider_blocked",
+                background_submission_blocked=(
+                    True if observation.background_submission_started else None
+                ),
+            )
         except PydollLoginResponseUnavailable as error:
             response.headers["Retry-After"] = str(error.retry_after_seconds)
             dependencies.logger.warning(

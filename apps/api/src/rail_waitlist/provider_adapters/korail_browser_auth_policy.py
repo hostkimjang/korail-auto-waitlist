@@ -43,6 +43,7 @@ def project_login_verification_result(
         failure_kind=result.failure_kind,
         retry_after_seconds=result.retry_after_seconds,
         cooldown_reason=result.cooldown_reason,
+        background_submission_blocked=result.background_submission_blocked is True,
     )
 
 

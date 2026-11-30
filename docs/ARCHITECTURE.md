@@ -952,38 +952,16 @@ actor만 이 owner를 직접 사용하고 역으로 조립 모듈을 참조하�
 runtime Callable alias 3개를 같은 객체로 복원하는 definition-free compatibility facade입니다. canonical·legacy·
 browser·reservation actor import 순서와 optional Pydoll backend의 지연 import 계약도 유지합니다.
 
-API의 provider session manager는 시작할 때 활성 계정을 예열하고 이후 10초마다 비밀값 없는 session telemetry를
-확인합니다. 같은 credential generation의 `READY` session이 마지막 공식 인증 확인 기준으로 재사용 가능하고
-갱신 임계값보다 많이 남았으면 외부 요청을 생략합니다. `COLD`·`STALE`, generation 불일치, sidecar 재시작으로
-session이 사라진 경우 또는 남은 재사용 시간이 임계값 이하인 경우에만 bounded prewarm을 시작합니다.
-KORAIL prewarm은 같은 auth lock 안에서 기존 session을 공식 same-origin 확인 요청으로 한 번 검증하고, 성공하면
-`last_verified`·`last_used`를 갱신합니다. 검증에 실패하거나 응답이 로그인 상태를 확정하지 못한 session은 먼저
-폐기한 뒤 같은 호출 안에서 새 로그인을 한 번 수행합니다. 즉 keepalive 불확실성 때문에 계정이 다음 주기까지
-미인증으로 남지 않습니다. 실패 backoff는 원인에 따라 나뉩니다. 운영사의 자격증명 판정인 `auth_required`는
-60초부터 최대 900초까지, 보호 응답은 1800초부터 최대 7200초까지 적용합니다. 코레일 탐지가 로그인 제출 간격으로
-차단하므로 보호 직후의 짧은 재시도를 피합니다(11월 1~2일 실측에서 보호 뒤 900초 재시도는 3회 중 2회 재차단,
-1800초 재시도는 2회 모두 통과). 반면 자격증명 확인에 도달하지도 못한
-어댑터·DB 실패는 5초부터 최대 60초까지만 기다려 어댑터가 살아나는 즉시 session이 복구됩니다. 저장된
-`auth_required` 상태는 같은 DB revision에서 운영사 판정 기준 최대 5회까지 복구를 시도하고, `provider_blocked`는
-횟수 제한 대신 보호 backoff 간격으로 계속 복구를 시도합니다. 어댑터 장애처럼 운영사에 닿지 못한 실패는 이
-복구 예산을 소비하지 않으며, 보호 응답과 취소는 session을 재사용하지 않고 fail-closed합니다.
+API의 provider session manager는 시작 시와 10초 주기마다 세션 상태를 확인합니다. 갱신 임계값 이하인 READY 세션,
+COLD·STALE 세션, 계정 세대 불일치, 그리고 KORAIL keepalive 기한이 된 세션은 예열 후보입니다. 관리자는 예열 직전에
+같은 운영사의 자동 예약 감시 수요를 조회합니다. `auth_required`인 자동 예약 감시도 복구 수요에 포함하고, 수요가 없거나
+조회할 수 없는 주기에는 외부 호출을 시작하지 않습니다. REQUIRED 요청은 이 게이트의 대상이 아닙니다.
 
-로컬 재사용 기한이 남았어도 코레일 서버는 유휴 로그인 세션을 먼저 만료시킵니다(11월 2일 약 1시간 반 미사용
-session의 `loginCheck`가 `logged_out`, 레츠코레일 로그인 안내는 10분 무입력 로그아웃). 그래서 session manager는
-KORAIL `READY` session의 마지막 공식 확인 경과(`last_verified_age_seconds`)가
-`KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초, 0이면 끔, 300~3600) 이상이고
-자동 예약 감시가 있으면 갱신 임계값과 별개로 같은 prewarm 경로를 호출합니다. 자동 예약 감시는
-`RESERVE_ONCE_BEFORE_PAYMENT` 정책의 KORAIL watch 중 `scheduled`·`watching`·`official_waitlist`·`seat_found`·
-`cooldown` 상태가 하나라도 있는지로 판단하며(`provider_account_management/session_keepalive.py`, keepalive가
-필요한 tick에만 `LIMIT 1` 조회), 조회 실패는 그 tick의 keepalive만 건너뜁니다. 이 경로의 auth actor는 자격증명을
-제출하지 않고 `loginCheck`만 호출해 양성이면 `last_verified`를 갱신하므로 재사용 기한이 계속 연장되고,
-로그아웃이거나 판독 불가면 위와 같이 session을 폐기한 뒤 아래 제출 간격 하한을 지키는 BACKGROUND 로그인으로
-넘어갑니다. manager는 마지막 공식 확인이 keepalive 간격 안에 있을 때만 이전 실패의 backoff를 지웁니다. 그래서
-keepalive가 실패해 snapshot이 여전히 `READY`로 보이거나 그 뒤 감시 조회가 실패해도 매 tick 재시도하지 않습니다.
-같은 revision에 보호 정지가 걸려 있어도 재사용 가능한 session이 정지를 먼저 풀기
-때문에 keepalive가 보호 backoff에 묶이지 않습니다. 성공한 keepalive는 기존 예열 성공과 같이 계정의
-`last_authenticated_at`을 갱신하고 인증 대기 watch 재개를 확인합니다. SRT는 재사용 prewarm이 `last_verified`를
-갱신하지 않으므로 이 keepalive 대상이 아닙니다.
+KORAIL 예열은 먼저 같은 세션의 공식 `loginCheck`를 실행합니다. 공식 양성은 검증 시각과 로컬 재사용 기한을 갱신합니다.
+만료·미확인 상태는 인증 성공으로 표시하지 않고 `not_checked`로 전이하며, 이전 성공 시각과 계정 보호 revision은 보존합니다.
+실제 BACKGROUND 로그인 제출이 관측된 보호 실패에만 별도 2h → 6h → 12h 계단을 적용합니다. API 관리자는 이 계단과
+다음 예열 시점을, 사이드카는 공통 보호와 제출 간격 하한을 관리합니다. 공식 성공으로 계단을 초기화하며, API 재시작 시
+DB 보호 정지만 복구해 첫 구간부터 다시 기다립니다. 자세한 운영 기준은 [운영 가이드](OPERATIONS.md)를 참고하세요.
 
 adapter 재시작이나 TTL 만료로 메모리 session이 없을 때 `dedicated_auto` 영속 profile은 로그인 화면으로 가기
 전에 공식 `loginCheck`를 한 번 호출합니다. 헤더는 이 응답으로 비동기 hydration되므로 cold start 직후의 즉시

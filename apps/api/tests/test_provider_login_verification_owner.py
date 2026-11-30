@@ -129,6 +129,7 @@ CANONICAL_CONSUMERS = {
     "rail_waitlist/provider_account_management/runtime.py": {
         "ProviderLoginVerificationOutcome",
         "ProviderLoginVerifier",
+        "ProviderSessionRuntimeSnapshot",
         "ProviderSessionRuntimeState",
     },
 }

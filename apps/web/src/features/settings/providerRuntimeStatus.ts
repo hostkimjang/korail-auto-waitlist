@@ -15,6 +15,9 @@ export function providerRuntimeStatusPresentation(
   status: ProviderRuntimeStatus,
   currentCredentialVersion: number | null,
 ): ProviderRuntimeStatusPresentation {
+  if (status.protectionHalted) {
+    return { label: "운영사 보호 대기", tone: "blocked" };
+  }
   if (status.state === "ready" && status.locallyReusable) {
     if (currentCredentialVersion === null) {
       return { label: "계정 연결 후 확인", tone: "warning" };
@@ -22,10 +25,10 @@ export function providerRuntimeStatusPresentation(
     if (status.credentialGeneration !== String(currentCredentialVersion)) {
       return { label: "계정 변경 후 재확인", tone: "warning" };
     }
+    if (status.prewarmOutcome === "not_checked") {
+      return { label: "세션 재확인 필요", tone: "warning" };
+    }
     return { label: "재사용 가능", tone: "ready" };
-  }
-  if (status.protectionHalted) {
-    return { label: "운영사 보호 대기", tone: "blocked" };
   }
   if (status.state === "authenticating") {
     return { label: "로그인 준비 중", tone: "pending" };
@@ -48,6 +51,8 @@ export function isRuntimeReusableForCredential(
 ): boolean {
   return status.state === "ready"
     && status.locallyReusable
+    && status.prewarmOutcome !== "not_checked"
+    && !status.protectionHalted
     && currentCredentialVersion !== null
     && status.credentialGeneration === String(currentCredentialVersion);
 }

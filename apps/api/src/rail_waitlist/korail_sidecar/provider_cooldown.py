@@ -27,6 +27,8 @@ MINIMUM_PROTECTION_SECONDS = 60
 # KORAIL scores login submissions by their spacing, and an adapter restart forgets the
 # in-memory session. Only the adapter submits credentials, so it alone configures a floor
 # (KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS); 0 disables pacing for other owners.
+# This ceiling is for the submission floor, not the API manager's background retry
+# schedule. The API waits for the later of its retry deadline and a sidecar deferral.
 MAXIMUM_LOGIN_SUBMISSION_INTERVAL_SECONDS = 7200
 
 

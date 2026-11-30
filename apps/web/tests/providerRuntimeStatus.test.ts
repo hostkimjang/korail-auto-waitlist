@@ -28,6 +28,11 @@ describe("provider runtime status presentation", () => {
       label: "재사용 가능",
       tone: "ready",
     });
+    expect(providerRuntimeStatusPresentation({ ...readyRuntime, prewarmOutcome: "not_checked" }, 1))
+      .toEqual({ label: "세션 재확인 필요", tone: "warning" });
+    expect(providerRuntimeStatusPresentation({
+      ...readyRuntime, prewarmOutcome: "not_checked", protectionHalted: true,
+    }, 1)).toEqual({ label: "운영사 보호 대기", tone: "blocked" });
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, state: "authenticating" }, 1).label)
       .toBe("로그인 준비 중");
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, state: "stale" }, 1).label)
@@ -68,9 +73,9 @@ describe("provider runtime status presentation", () => {
       nextLoginAttemptSeconds: 1500,
     };
     expect(providerRuntimeStatusPresentation(held, 1)).toEqual({ label: "운영사 보호 대기", tone: "blocked" });
-    // A reusable session of the current account wins: the hold lifts on the next manager tick.
+    // Local reuse cannot override a protection fence the manager has not cleared.
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, protectionHalted: true }, 1))
-      .toEqual({ label: "재사용 가능", tone: "ready" });
+      .toEqual({ label: "운영사 보호 대기", tone: "blocked" });
     expect(formatNextLoginAttempt(null)).toBe("다음 로그인 시도 시각을 정하는 중입니다.");
     expect(formatNextLoginAttempt(30)).toBe("1분 안에 다시 로그인을 시도합니다.");
     expect(formatNextLoginAttempt(1500)).toBe("약 25분 뒤 다시 로그인을 시도합니다.");

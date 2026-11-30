@@ -273,6 +273,7 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     sandbox_value: str,
     expected_sandbox: bool,
 ) -> None:
+    monkeypatch.delenv("KORAIL_BROWSER_DISABLE_SANDBOX", raising=False)
     monkeypatch.setenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", sandbox_value)
     monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
     monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
@@ -292,6 +293,44 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert browser_facade._set_chromium_binary is set_chromium_binary
     assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
     assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium
+
+
+@pytest.mark.parametrize(
+    "sandbox_env",
+    ["KORAIL_BROWSER_DISABLE_SANDBOX", "KORAIL_BROWSER_TEST_DISABLE_SANDBOX"],
+)
+def test_canonical_options_add_no_sandbox_only_for_the_named_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    sandbox_env: str,
+) -> None:
+    monkeypatch.delenv("KORAIL_BROWSER_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
+    monkeypatch.setenv(sandbox_env, "true")
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert "--no-sandbox" in options.arguments
+
+
+def test_canonical_options_omit_no_sandbox_without_an_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The GUI banner from --no-sandbox is a viewport-delta tell: default must be off."""
+
+    monkeypatch.delenv("KORAIL_BROWSER_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert "--no-sandbox" not in options.arguments
 
 
 def _dedicated_profile(tmp_path: Path) -> Path:

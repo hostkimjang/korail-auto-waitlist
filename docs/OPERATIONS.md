@@ -468,6 +468,9 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
 
 선택 값:
 
+- 브라우저 샌드박스: `KORAIL_BROWSER_DISABLE_SANDBOX`(기본 `false`). `--no-sandbox`는 headful Chrome의
+  "지원되지 않는 플래그" 배너를 띄우고 그 배너는 화면 스크립트가 관측할 수 있는 뷰포트 델타라서, 기본 기동 인자에는
+  없습니다. Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 `true`로 켭니다(`true` 외 값은 끔으로 취급).
 - 공공 시간표·역 목록: `TAGO_SERVICE_KEY`. 없으면 새 대기 등록의 역 목록은 앱에 포함된 스냅샷
   (`catalog_origin=bundled_snapshot`)을 쓰고, 열차 시간표는 코레일·SRT 공식 조회만 씁니다. 키가 있으면 TAGO와
   코레일 공개 역 안내로 역 목록을 24시간마다 다시 수집하고, 공식 조회가 안 될 때 TAGO 시간표로 대신합니다.

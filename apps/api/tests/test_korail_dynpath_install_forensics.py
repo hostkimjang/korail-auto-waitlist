@@ -300,6 +300,40 @@ async def test_capture_probe_env_timeout_nulls_env(
     assert payload["capture_errors"] == ["env_probe_unreadable"]
 
 
+async def test_capture_probe_env_keeps_its_own_budget_beyond_the_install_cap(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """t_d4c8a242 review: the env promise cannot resolve before its 4x513ms
+    chain completes (~2.052s), while the login driver caps the install probe at
+    <=2s. Replay that exact call shape with a realistic env latency on the real
+    clock: env must arrive non-null and the install evidence must stay intact.
+    A wiring change that shares the install budget with env nulls out ``env``
+    on every login and fails here, not silently in production."""
+
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+    assert dynpath.DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS > 2.052
+
+    async def slow_env(command: dict[str, object]) -> object:
+        params = command["params"]
+        assert isinstance(params, dict)
+        if dynpath.ENV_PROBE_MARKER in str(params["expression"]):
+            await asyncio.sleep(2.1)
+            return _evaluate(ENV_PROBE_VALUE)
+        return _evaluate(INSTALL_PROBE_VALUE)
+
+    payload = await dynpath.capture_dynpath_install_forensics(
+        slow_env,
+        event_logger=MODULE_LOGGER,
+        timeout_seconds=2.0,
+        env_timeout_seconds=dynpath.DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
+    )
+    assert payload["env"] == ENV_PROBE_PARSED
+    assert payload["install"]["dp_typeof"] == "object"
+    assert "capture_errors" not in payload
+    (line,) = _lines(PROBE_MARKER, caplog)
+    assert '"env": {' in line
+
+
 async def test_capture_install_probe_degrades_without_raising(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -25,6 +25,7 @@ from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
 from .cdp_stealth import capture_stack_stealth_evidence
 from .dynpath_install_forensics import (
+    DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
     DynpathAssetJournal,
     capture_dynpath_install_forensics,
 )
@@ -627,11 +628,17 @@ class PydollLoginDomDriver:
         # booleans and lengths only; the verdict below cannot read it. Since
         # t_d4c8a242 the same line also carries the page-environment numbers
         # (focus/visibility, rAF drain, 513ms timer clamping): capture-only,
-        # null-safe, and it adds roughly 2.1s here, never gate-relevant.
+        # null-safe, and it adds roughly 2.1s here, never gate-relevant. The
+        # two budgets are separate arguments on purpose: the min(2.0, ...) cap
+        # is the old synchronous install probe only -- the environment probe's
+        # promise cannot resolve before its 4x513ms chain completes (~2.052s),
+        # so clamping it to the install budget would null out ``env`` on every
+        # login (t_d4c8a242 review). It keeps its own explicit 8s budget.
         await capture_dynpath_install_forensics(
             self._execute_command,
             event_logger=self._event_logger,
             timeout_seconds=min(2.0, self._timeout_seconds),
+            env_timeout_seconds=DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
         )
         if not await self._port._submit_login_form(credential):
             await self._observe_submission_failure()

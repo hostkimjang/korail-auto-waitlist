@@ -10,6 +10,7 @@ calls these helpers — these tests do.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -63,11 +64,12 @@ def _credential() -> KorailCredentialInput:
 class _DriverTab:
     """Minimal login tab: records commands, serves the loader on navigation."""
 
-    def __init__(self, *, fail_on: bool = False) -> None:
+    def __init__(self, *, fail_on: bool = False, env_delay_seconds: float = 0.0) -> None:
         self.network_events_enabled = True
         self.enable_calls = 0
         self.disable_calls = 0
         self.fail_on = fail_on
+        self.env_delay_seconds = env_delay_seconds
         self.callbacks: dict[int, tuple[object, Any]] = {}
         self.removed: list[int] = []
         self.commands: list[dict[str, object]] = []
@@ -105,6 +107,8 @@ class _DriverTab:
             params = command.get("params")
             expression = str(params.get("expression", "")) if isinstance(params, dict) else ""
             if dynpath.ENV_PROBE_MARKER in expression:
+                if self.env_delay_seconds:
+                    await asyncio.sleep(self.env_delay_seconds)
                 return {"result": {"result": {"value": ENV_VALUE}}}
             return {"result": {"result": {"value": INSTALL_VALUE}}}
         return {"result": {}}
@@ -235,3 +239,33 @@ async def test_login_still_probes_when_tab_cannot_host_the_journal(
     assert _payload(journal_line)["capture_errors"] == ["observer_setup_failed"]
     assert "fixture listener unsupported" not in journal_line
     assert _payload(probe_line)["install"]["window_fetch"]["native"] is True
+
+
+@pytest.mark.asyncio
+async def test_probe_env_survives_the_login_install_budget_at_its_real_duration(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """t_d4c8a242 review: the env promise cannot resolve before its 4x513ms
+    chain (~2.052s) while the driver caps the install probe at min(2.0, ...).
+    Play the env evaluate at its realistic duration on the real clock through
+    the FULL driver path (not an instant fake): the merged line must still
+    carry the env numbers next to the install evidence. If a future wiring
+    change shared the install budget with env, every production login would
+    silently log ``env: null``; this test fails instead."""
+
+    session, tab = _prepare(monkeypatch)
+    tab.env_delay_seconds = 2.1
+    caplog.set_level("INFO")
+
+    assert await session._login_driver._ensure_authenticated(_credential()) is False
+
+    (probe_line,) = _lines(PROBE_MARKER, caplog)
+    payload = _payload(probe_line)
+    assert payload["env"] == {
+        "has_focus": False,
+        "visible": False,
+        "timer_deltas_ms": [1000.4, 1000.1, 1000.2, 1000.3],
+    }
+    assert payload["install"]["dp_typeof"] == "undefined"
+    assert "capture_errors" not in payload

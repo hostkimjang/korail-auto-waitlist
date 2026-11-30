@@ -218,6 +218,9 @@ IMPLEMENTATION_ISLANDS = {
 }
 STATIC_OWNER_HOOKS = {
     "_login_submission_context_owner": {"observe_login_submission"},
+    # Card t_b439f1cc: evidence-only dyna asset journal hook (card logic lives
+    # in dynpath_install_forensics; the shell only binds it to the live tab).
+    "_dynpath_forensics_owner": {"observe_dynpath_assets"},
     "_reservation_list_response_owner": {"read_reservation_list"},
     "_dom_interaction_owner": {
         "click_exact_text",
@@ -406,7 +409,11 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # Login tab activation adds 4 lines (card t_f1dcf1fe): the driver's
     # `bring_tab_to_front` seam bound to pydoll's public Tab.bring_to_front plus
     # its 3-line rationale comment (activation logic itself lives in the driver).
-    assert len(source.splitlines()) <= 1_605
+    # DynaPath asset journal wiring adds 12 lines (card t_b439f1cc): the import
+    # alias, the staticmethod hook, the del, and the driver's
+    # `observe_dynpath_assets` seam lambda with its comment (journal logic
+    # itself lives in dynpath_install_forensics).
+    assert len(source.splitlines()) <= 1_620
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

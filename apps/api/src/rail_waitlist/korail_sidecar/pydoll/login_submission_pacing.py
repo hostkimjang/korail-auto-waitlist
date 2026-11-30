@@ -79,6 +79,19 @@ def login_submission_pacing(
         _CURRENT_SCOPE.reset(token)
 
 
+def current_submission_purpose() -> str:
+    """The closed flow token for evidence lines (card t_b439f1cc).
+
+    Pure read of the scope this task already runs under: ``background`` marks
+    the prewarm/keepalive route, ``required`` the explicit verify (or a
+    reservation-driven login), and ``unknown`` means no pacing scope was bound.
+    No verdict reads this; it only labels observations.
+    """
+
+    scope = _CURRENT_SCOPE.get()
+    return scope.purpose.value if scope is not None else "unknown"
+
+
 async def admit_login_submission() -> None:
     """Raise ProviderCooldownDeferred when a background login falls inside the interval."""
 

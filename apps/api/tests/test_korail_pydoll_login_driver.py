@@ -32,6 +32,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll import dynpath_install_forensics as dynpath_forensics
 from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as page_forensics
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
@@ -910,7 +911,9 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
 
     # t_f1dcf1fe: the login path now always sends the activation visibility
     # re-reads; they belong to the tab-activation contract, not to the diag
-    # switch. With diag off, no OTHER Runtime.evaluate may reach the page.
+    # switch. t_b439f1cc added the dynapath install probe, which is likewise a
+    # contract call, not a diag probe. With diag off, no OTHER
+    # Runtime.evaluate may reach the page.
     def _is_visibility_reread(command: dict[str, object]) -> bool:
         params = command.get("params")
         return (
@@ -919,9 +922,18 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
             and params.get("expression") == page_forensics.VISIBILITY_PROBE_SOURCE
         )
 
+    def _is_install_probe(command: dict[str, object]) -> bool:
+        params = command.get("params")
+        return (
+            command.get("method") == "Runtime.evaluate"
+            and isinstance(params, dict)
+            and params.get("expression") == dynpath_forensics.DYNAPATH_INSTALL_PROBE_SOURCE
+        )
+
     evaluates = [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"]
-    assert all(_is_visibility_reread(c) for c in evaluates)
-    assert len(evaluates) == 4  # 2 activation points x before/after re-read
+    assert all(_is_visibility_reread(c) or _is_install_probe(c) for c in evaluates)
+    assert sum(1 for c in evaluates if _is_visibility_reread(c)) == 4  # 2 points x before/after
+    assert sum(1 for c in evaluates if _is_install_probe(c)) == 1  # after login navigate
 
 
 @pytest.mark.asyncio
@@ -1084,7 +1096,11 @@ async def test_normal_login_never_probes_until_submission_loading_finished(
     submit.assert_awaited_once()
     probe.assert_awaited_once()
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -1151,7 +1167,11 @@ async def test_two_completed_login_posts_still_require_independent_authenticatio
     else:
         probe.assert_awaited_once()
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
     tab.request("late-after-close")
     tab.response(500, request_id="late-after-close")
     assert session._login_driver._submission is None
@@ -1212,7 +1232,11 @@ async def test_late_post_during_authentication_evidence_blocks_success_until_fin
     submit.assert_awaited_once()
     assert probe.await_count == (arrival_during == "official_probe")
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -1260,7 +1284,11 @@ async def test_changed_probe_group_never_attests_authentication_or_rejection(
     probe.assert_awaited_once()
     submit.assert_awaited_once()
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -1329,7 +1357,11 @@ async def test_completed_late_post_during_header_read_invalidates_old_positive_h
     probe.assert_awaited_once()
     submit.assert_awaited_once()
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
 
 
 @pytest.mark.asyncio
@@ -1360,7 +1392,11 @@ async def test_second_login_post_failure_blocks_probe_and_cleans_callbacks(
     probe.assert_not_awaited()
     submit.assert_awaited_once()
     assert tab.callbacks == {}
-    assert tab.removed == [1, 2, 3, 4]
+    # t_b439f1cc: the dyna asset journal registers one extra Network listener for
+    # the login navigations and removes it (id 1) when the navigations end; the
+    # submission observer's four callbacks then reuse ids 1..4, so the removed
+    # ledger gains one leading 1. The observer's own four removals are unchanged.
+    assert tab.removed == [1, 1, 2, 3, 4]
 
 
 @pytest.mark.asyncio

@@ -1709,6 +1709,29 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   … outcome=recovered`로 1회 재입력에 recovering 되는지, 재입력으로도 복구 실패 시
   `outcome=still_mismatch`/`clear_failed`와 `expected_value_length` 대비 `fresh_value_length`·
   `mismatch_position_count` 패턴이 남는지 운영 로그로 확인(리드 진행)
+- [x] DynaPath 랩퍼 설치 상태 채증(t_b439f1cc): 운영 A/B(12-01 03:31, 배포 d3210e6-clean)에서
+  스텔스=false·DIAG=false인데도 로그인 POST request/response 모두 `x-dynapath-deferred: missing` +
+  marker_code_8002/macro_err1이라 '스텔스 삽입 탓' 가설이 기각됐고, 같은 프로필에서 사람 입력은
+  인증 성공(12-01 00:53 DB)이므로 남은 갈림길은 ① 랩퍼 미설치 ② 설치됐으나 장식 조건 미통과 둘뿐이다.
+  동작 변경 없는 채증 전용으로 로그인 경로에 두 로그를 추가: 두 로그인 내비게이션 동안만
+  `Network.requestWillBeSent`를 수동 청취해 경로에 `dyna`가 포함된 요청을 host·경로만(query는
+  `query_present` 불리언, 도착 순서)으로 남기는 자산 저널 1줄 + `window.dp` typeof, XHR `open`/`send`와
+  `window.fetch`의 네이티브 대 랩 여부와 길이(함수 원문 미기록), `window`의 `dyna*`/`dp*` 키 이름만으로
+  남기는 설치 프로브 1줄. 로더 파일명은 세대에 따라 로테이션(t_0252daec ④: `…41P.js` → `…Y1BB.js`,
+  동일 세대 내 고정)되므로 필터는 파일명 없이 경로 `dyna` 포함만으로 걸쇠 — 로테이션에 깨지지 않음을
+  파라미터화 테스트로 고정. 두 로그와 제출 관찰·종관 측 채증 줄에 제출 목적 token
+  (`background`/`required`/`unknown`)을 붙여 prewarm과 저장(verify-login) 표본의 장식 분기 대조가
+  가능하다(t_fe9a7c4b의 `request_dynapath_deferred` 분류와 결합). mock 회귀 신규 35건(설치 프로브
+  페이로드 닫힌 계약, dyna 저널 경로 필터·query 마스킹·로테이션 URL, 순서·무예외·Network enable
+  소유 계약, 드라이버 배선 통합: 로더 기록→저널→프로브 순서와 flow token) + 드라이버 리스너 장부
+  갱신, 로그인 계열 669건·ripples(경계/composition/auth/browser) 946건 exit 0, strict mypy 185개 파일,
+  Ruff 0.12.12 E/F/I, format ratchet 통과. 컨테이너 전체 스위트는 리드 실행. ①/② 실채증 판정은
+  배포 후 prewarm 재실행으로 리드 진행(아래 운영 확인 항목)
+- [ ] 후속 확인(t_b439f1cc): 배포 후 prewarm 재실행에서 `KORAIL dynapath asset journal`의 자산 목록에
+  로더 항목이 있는지(없으면 분기 ①: 로더 미로드), 자산 항목이 있는데 `KORAIL dynapath install probe`의
+  `native`가 모두 true면 분기 ①의 설치 실패, 어느 하나 false면 분기 ②(장식 조건 미통과)로 판정하고,
+  `flow=required`(저장 성공 표본)와의 `request_dynapath_deferred` 대조로 제출 경로 차이를 확정
+  (리드 진행)
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인

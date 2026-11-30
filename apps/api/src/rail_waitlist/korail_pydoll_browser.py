@@ -35,6 +35,7 @@ from .korail_sidecar.http_replay import (
     build_http_replay_plan,
 )
 from .korail_sidecar.pydoll import dom_interaction as _dom_interaction_owner
+from .korail_sidecar.pydoll import dynpath_install_forensics as _dynpath_forensics_owner
 from .korail_sidecar.pydoll import live_dom as _live_dom_owner
 from .korail_sidecar.pydoll import login_input_humanization as _login_input_humanization_owner
 from .korail_sidecar.pydoll import login_submission_context as _login_submission_context_owner
@@ -709,6 +710,7 @@ class _PydollSession:
     _observe_login_submission_context = staticmethod(
         _login_submission_context_owner.observe_login_submission
     )
+    _observe_dynpath_asset_journal = staticmethod(_dynpath_forensics_owner.observe_dynpath_assets)
     _read_reservation_list_response = staticmethod(
         _reservation_list_response_owner.read_reservation_list
     )
@@ -827,6 +829,13 @@ class _PydollSession:
             observe_submission=lambda: self._observe_login_submission_context(
                 self._tab,
                 self._timeout_seconds,
+                event_logger=logger,
+            ),
+            # Card t_b439f1cc: evidence-only dyna asset journal around the login
+            # navigations. The resolved tab follows rotation because the seam reads
+            # self._tab at call time, exactly like the submission observer above.
+            observe_dynpath_assets=lambda: self._observe_dynpath_asset_journal(
+                self._tab,
                 event_logger=logger,
             ),
             manual_session_only=manual_session_only,
@@ -1595,6 +1604,7 @@ def _has_exact_route_markers(body: str, origin: str, destination: str) -> bool:
 
 
 del _dom_interaction_owner
+del _dynpath_forensics_owner
 del _live_dom_owner
 del _login_submission_context_owner
 del _network_evidence_owner

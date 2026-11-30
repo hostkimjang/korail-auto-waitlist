@@ -1460,6 +1460,38 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
+DynaPath 랩퍼 설치 상태 채증(카드 t_b439f1cc, 채증 전용 — 인증 판정·재시도 간격을 바꾸지 않음)은
+로그인 경로에서 두 로그를 남깁니다. 운영 A/B(12-01 03:31, 스텔스·진단 모두 꺼짐)에서도 로그인 POST의
+`x-dynapath-deferred`가 request·response 모두 `missing`이면 남은 갈림길은 ① 랩퍼가 우리 세션에 설치조차
+안 됨 또는 ② 설치됐으나 로그인 요청이 장식 조건을 통과하지 못함뿐이고, 이 두 로그가 그 분기를 가릅니다.
+
+`KORAIL dynapath asset journal flow=... payload=...` — 두 로그인 내비게이션 동안만
+`Network.requestWillBeSent`를 수동적으로 청취하고 URL **경로**에 `dyna`가 포함된 요청(최대 24건, 도착
+순서)만 기록합니다. 항목은 host, 경로(query 제외, 240자 절단), `query_present` 불리언, 자원 유형 token,
+내비게이션 시작 기준 경과 밀리초뿐이며, 자산 URL의 query 원문은 어떤 필드에도 남지 않습니다. 필터는
+모듈 파일명이 아니라 경로에 `dyna` 포함만으로 걸쇠를 잡습니다 — 로더 파일명은 세대에 따라 로테이션
+(`…41P.js` → `…Y1BB.js`, 동일 세대 내에서는 고정, t_0252daec ④ 실측)되어 파일명 키걸림은 로테이션에
+깨집니다. 이 줄의 자산 목록에 로더 항목이 없으면 '로더가 요청되지조차 않았다'(분기 ①)는 근거이고,
+dynaPath.do 응답과 로더의 배열 순서는 로드 순서 근거입니다. Network domain이 꺼져 있던 경우에만 켰다
+끄고, 리스너 등록·내비게이션·플러시 실패는 예외를 던지지 않고 `capture_errors`의 닫힌
+token(`observer_setup_failed`/`navigation_failed`/`observer_teardown_incomplete`)으로 강등됩니다.
+
+`KORAIL dynapath install probe flow=... payload=...` — 로그인 페이지 내비게이션 직후 수동적
+`Runtime.evaluate` 프로브 1회를 보내 닫힌 결과만 남깁니다: `dp_typeof`(`window.dp`의 typeof, `readonly`는
+getter 보호를 구분한 값), `XMLHttpRequest.prototype`의 `open`·`send`와 `window.fetch` 각각의
+`present`/`arg_count`/`to_string_length`/`native` 조(함수 원문 문자열은 남기지 않음), `window`에 노출된
+`dyna*`·`dp*` 모양 키의 식별자 이름만(최대 12개, 값 원문 없음). 셋 다 `native=true`이고
+`dp_typeof=undefined`면 '랩퍼 미설치'(분기 ①) 근거이고, 어느 하나 `native=false`가 보이면 설치 후 장식
+조건 미통과(분기 ②) 쪽으로 방향이 기웁니다. 프로브 실패는 payload에 `install_probe_unreadable`
+token만 남기고 로그인 동작에 무영향입니다.
+
+두 줄의 `flow=` token은 제출 목적을 구분합니다(`background` = prewarm·keepalive 등 백그라운드 재로그인,
+`required` = 저장(verify-login)·예약 직전 로그인, `unknown` = 목적 바인딩 밖). 같은 token은
+`KORAIL login submission failure observation`과 `terminal observation` 줄에도 붙어, t_fe9a7c4b의
+`request_dynapath_deferred` 분류와 결합하면 prewarm 실패 표본과 저장 성공 표본에서 장식이 각각 어떻게
+다른지 분리 대조할 수 있습니다. 운영 쿼리·함수 원문·비밀 원문은 두 줄에 나타나지 않으며, 실채증으로
+①/②를 확정하는 판단은 배포 후 prewarm을 재실행하는 리드가 진행합니다.
+
 로그인 제출 경로는 컨트롤 탐색 직전과 입력값 검증 직전에 로그인 탭을 pydoll 공개
 `Tab.bring_to_front`로 활성화합니다(카드 t_f1dcf1fe). 백그라운드 탭은
 `document.visibilityState=hidden`으로 로그인 폼을 재렌더해 입력값을 사라지게 하며, t_fe9a7c4b

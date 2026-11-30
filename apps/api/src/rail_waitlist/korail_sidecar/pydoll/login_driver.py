@@ -24,6 +24,10 @@ from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
 from .cdp_stealth import capture_stack_stealth_evidence
+from .dynpath_install_forensics import (
+    DynpathAssetJournal,
+    capture_dynpath_install_forensics,
+)
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
 from .login_protection_capture import capture_login_protection_screenshot
 from .page_contracts import PydollPageSnapshot
@@ -224,6 +228,9 @@ class PydollLoginDomDriver:
         capture_protection_screenshot: Callable[[], Awaitable[str | None]] | None = None,
         credential_input: HumanizedLoginInputPort | None = None,
         bring_tab_to_front: LoginTabActivation | None = None,
+        observe_dynpath_assets: (
+            Callable[[], _contextlib.AbstractAsyncContextManager[DynpathAssetJournal]] | None
+        ) = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -247,6 +254,10 @@ class PydollLoginDomDriver:
         self._probe_restored_session = probe_restored_session
         self._credential_input = credential_input
         self._bring_tab_to_front = bring_tab_to_front
+        # Evidence-only dyna asset window (card t_b439f1cc): opened around the login
+        # navigations so the log can prove whether the DynaPath loader/41P.js was
+        # ever fetched. None keeps the login path byte-for-byte identical.
+        self._observe_dynpath_assets = observe_dynpath_assets
         # Activation observations for the current submission attempt (card
         # t_f1dcf1fe): evidence merged into the page-layer forensics payload.
         self._tab_activation_observations: list[dict[str, object]] = []
@@ -399,7 +410,9 @@ class PydollLoginDomDriver:
             navigation_transport_failed=backend_layer == "network_failed",
         )
         self._event_logger.info(
-            "KORAIL login submission failure observation header=%s failure_layer=%s requests=%s",
+            "KORAIL login submission failure observation flow=%s header=%s "
+            "failure_layer=%s requests=%s",
+            _pacing.current_submission_purpose(),
             header,
             layer,
             json.dumps(
@@ -415,6 +428,14 @@ class PydollLoginDomDriver:
         """Record that this driver itself issued a navigation (evidence only, no verdict)."""
 
         self._issued_navigations.append((label, url, self._evidence_monotonic()))
+
+    def _dynpath_asset_window(self) -> _contextlib.AbstractAsyncContextManager[object]:
+        """The dyna asset journal around the login navigations; inert without a seam."""
+
+        seam = self._observe_dynpath_assets
+        if seam is None:
+            return _contextlib.nullcontext(None)
+        return seam()
 
     async def _log_page_load_forensics(self, error: Exception | None) -> None:
         """Log the page state at a page-layer login failure; evidence, never a verdict.
@@ -526,7 +547,8 @@ class PydollLoginDomDriver:
         if diagnostics is None:
             return
         self._event_logger.info(
-            "KORAIL login submission terminal observation outcome=%s requests=%s",
+            "KORAIL login submission terminal observation flow=%s outcome=%s requests=%s",
+            _pacing.current_submission_purpose(),
             "authenticated" if authenticated else "auth_required",
             json.dumps(diagnostics, sort_keys=True),
         )
@@ -570,30 +592,44 @@ class PydollLoginDomDriver:
         # layer; the direct login-URL goto was itself one of the audited macro tells. A
         # failed main load is fail-closed (no login goto, no submission): the warm-up must
         # never grow into an extra login attempt.
-        self._journal_navigation("login_main_navigate", LOGIN_ENTRY_MAIN_URL)
-        await self._port._login_step(
-            "login_main_navigate",
-            self._go_to(
-                LOGIN_ENTRY_MAIN_URL,
-                max(1, self._timeout_ms // 1000),
-            ),
-        )
-        await self._diag_stack_stealth("after_main_navigate")
-        main_dwell = self._random_uniform(MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS)
-        if main_dwell > 0:
-            await self._sleep(main_dwell)
-        self._journal_navigation("login_page_navigate", LOGIN_ENTRY_LOGIN_URL)
-        await self._port._login_step(
-            "login_page_navigate",
-            self._go_to(
-                LOGIN_ENTRY_LOGIN_URL,
-                max(1, self._timeout_ms // 1000),
-            ),
-        )
+        # Card t_b439f1cc: the dyna asset journal wraps exactly the two login
+        # navigations — the DynaPath loader/41P.js is fetched during these loads, and
+        # its absence in the flushed journal line is the ① branch of the fork.
+        async with self._dynpath_asset_window():
+            self._journal_navigation("login_main_navigate", LOGIN_ENTRY_MAIN_URL)
+            await self._port._login_step(
+                "login_main_navigate",
+                self._go_to(
+                    LOGIN_ENTRY_MAIN_URL,
+                    max(1, self._timeout_ms // 1000),
+                ),
+            )
+            await self._diag_stack_stealth("after_main_navigate")
+            main_dwell = self._random_uniform(
+                MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS
+            )
+            if main_dwell > 0:
+                await self._sleep(main_dwell)
+            self._journal_navigation("login_page_navigate", LOGIN_ENTRY_LOGIN_URL)
+            await self._port._login_step(
+                "login_page_navigate",
+                self._go_to(
+                    LOGIN_ENTRY_LOGIN_URL,
+                    max(1, self._timeout_ms // 1000),
+                ),
+            )
         # The probe evaluates the sanitizer source itself first, so even a document
         # whose Document-start injection was missed gets the accessor installed here,
         # before any form interaction or DynaPath submission stack is serialized.
         await self._diag_stack_stealth("after_login_navigate")
+        # Card t_b439f1cc ①: was the dp.helper wrapper installed at all on this
+        # login page (window.dp + native-or-wrapped open/send/fetch)? One line,
+        # booleans and lengths only; the verdict below cannot read it.
+        await capture_dynpath_install_forensics(
+            self._execute_command,
+            event_logger=self._event_logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+        )
         if not await self._port._submit_login_form(credential):
             await self._observe_submission_failure()
             return False

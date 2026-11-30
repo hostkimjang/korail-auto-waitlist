@@ -1,0 +1,513 @@
+"""DynaPath install-state and dyna asset journal contracts (card t_b439f1cc).
+
+The deployed A/B left two live hypotheses for ``x-dynapath-deferred: missing``
++ macro_err1: the dp.helper wrapper never installs in our session, or it
+installs and the login request misses the decoration gate. This file pins the
+evidence added to tell them apart:
+
+* the install-probe payload stays closed and secret-free (booleans, lengths,
+  typeof tokens, sanitized key names — never a function source string);
+* the dyna asset journal records only ``dyna``-PATH requests, with the query
+  masked to a boolean, in arrival order, and can never fail the login it
+  observes;
+* every observation line carries the login flow token so the prewarm and the
+  explicit verify-login (저장) routes can be attributed separately, and the
+  submission diagnostics keep carrying payload_role/request_payload_shape plus
+  the x-dynapath-deferred request/response classification for both routes.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from rail_waitlist.korail_pydoll_browser import _PydollSession
+from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
+from rail_waitlist.korail_sidecar.pydoll import dynpath_install_forensics as dynpath
+from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing
+from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
+    LoginSubmissionPurpose,
+    login_submission_pacing,
+)
+
+MODULE_LOGGER = logging.getLogger("rail_waitlist.korail_sidecar.pydoll.dynpath_install_forensics")
+PROBE_MARKER = "KORAIL dynapath install probe"
+JOURNAL_MARKER = "KORAIL dynapath asset journal"
+
+LOADER_URL = "https://cdn.korail.com/dyna/s3T5zN8yV5JU5G7KxirCxcGgsPTDR41P.js?token=fixture-token"
+
+INSTALL_PROBE_VALUE: dict[str, Any] = {
+    "dpType": "object",
+    "dpSerialType": "function",
+    "dpSubmitType": "function",
+    "dpSymbolType": "undefined",
+    "xhrOpen": {"present": True, "argc": 5, "length": 2317, "native": False},
+    "xhrSend": {"present": True, "argc": 1, "length": 1802, "native": False},
+    "windowFetch": {"present": True, "argc": 1, "length": 44, "native": True},
+    "dynaKeys": ["dp", "_dtb", "_dts", "dynaPathLoader"],
+    "dynaKeysTruncated": False,
+}
+
+
+class _Pacer:
+    def __init__(self) -> None:
+        self.admit_login_submission = AsyncMock()
+        self.record_login_submission = AsyncMock()
+
+
+def _pacer() -> _Pacer:
+    return _Pacer()
+
+
+def _evaluate(value: object) -> dict[str, object]:
+    return {"result": {"result": {"value": value}}}
+
+
+def _lines(marker: str, caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [row.getMessage() for row in caplog.records if marker in row.getMessage()]
+
+
+def _payload(line: str) -> Any:
+    return json.loads(line.partition("payload=")[2])
+
+
+# ---------------------------------------------------------------------------
+# flow token: the prewarm/verify fork must be attributable in every line
+# ---------------------------------------------------------------------------
+
+
+def test_current_submission_purpose_is_closed_without_scope() -> None:
+    assert pacing.current_submission_purpose() == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("purpose", "expected"),
+    [
+        pytest.param(LoginSubmissionPurpose.BACKGROUND, "background", id="prewarm"),
+        pytest.param(LoginSubmissionPurpose.REQUIRED, "required", id="verify"),
+    ],
+)
+async def test_current_submission_purpose_reports_the_bound_scope(
+    purpose: LoginSubmissionPurpose,
+    expected: str,
+) -> None:
+    with login_submission_pacing(_pacer(), purpose):
+        assert pacing.current_submission_purpose() == expected
+
+
+def test_flow_token_rejects_free_text() -> None:
+    assert dynpath.flow_token("background") == "background"
+    assert dynpath.flow_token("requireD") == "unknown"
+    assert dynpath.flow_token(None) == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# install probe: closed payload contract
+# ---------------------------------------------------------------------------
+
+
+def test_parse_install_probe_keeps_booleans_lengths_and_tokens() -> None:
+    parsed = dynpath.parse_install_probe(_evaluate(INSTALL_PROBE_VALUE))
+    assert parsed is not None
+    assert parsed["dp_typeof"] == "object"
+    assert parsed["dp_serial_typeof"] == "function"
+    assert parsed["dp_submit_typeof"] == "function"
+    assert parsed["dp_symbol_key_typeof"] == "undefined"
+    assert parsed["xhr_open"] == {
+        "present": True,
+        "arg_count": 5,
+        "to_string_length": 2317,
+        "native": False,
+    }
+    assert parsed["window_fetch"] == {
+        "present": True,
+        "arg_count": 1,
+        "to_string_length": 44,
+        "native": True,
+    }
+    assert parsed["dynapath_window_keys"] == ["dp", "_dtb", "_dts", "dynaPathLoader"]
+
+
+def test_parse_install_probe_payload_carries_no_free_text() -> None:
+    parsed = dynpath.parse_install_probe(_evaluate(INSTALL_PROBE_VALUE))
+    assert parsed is not None
+    serialized = json.dumps(parsed)
+    # Only closed typeof tokens and key names may be strings; no function
+    # source, URL, or value text ever crosses the boundary.
+    for wrapper_field in ("xhr_open", "xhr_send", "window_fetch"):
+        for value in parsed[wrapper_field].values():  # type: ignore[union-attr,index]
+            assert isinstance(value, bool) or isinstance(value, int)
+    for key, value in parsed.items():
+        if key == "dynapath_window_keys":
+            continue
+        assert isinstance(value, str) is False or value in {
+            "object",
+            "function",
+            "undefined",
+        }, (key, value)
+    assert "function (" not in serialized
+    assert "native code]" not in serialized  # raw toString text, not the flag
+
+
+def test_parse_install_probe_absent_wrapper_and_bad_shapes() -> None:
+    parsed = dynpath.parse_install_probe(
+        _evaluate(
+            {
+                "dpType": "undefined",
+                "xhrOpen": {"present": False},
+                "xhrSend": {"present": "yes"},  # not a bool -> dropped
+                "windowFetch": "wrapped",  # not a mapping -> dropped
+                "dynaKeys": ["dp", "bad key", "x" * 65, 7],
+                "dynaKeysTruncated": True,
+            }
+        )
+    )
+    assert parsed is not None
+    assert parsed["dp_typeof"] == "undefined"
+    assert parsed["xhr_open"] == {"present": False}
+    assert "xhr_send" not in parsed
+    assert "window_fetch" not in parsed
+    assert parsed["dynapath_window_keys"] == ["dp"]
+    assert parsed["dynapath_keys_truncated"] is True
+
+
+@pytest.mark.parametrize(
+    "response",
+    [None, [], {"result": {}}, {"result": {"result": {"value": "text"}}}],
+)
+def test_parse_install_probe_fails_closed(response: object) -> None:
+    assert dynpath.parse_install_probe(response) is None
+
+
+async def test_capture_install_probe_logs_one_closed_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute_command(command: dict[str, object]) -> object:
+        commands.append(command)
+        return _evaluate(INSTALL_PROBE_VALUE)
+
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+    with login_submission_pacing(_pacer(), LoginSubmissionPurpose.BACKGROUND):
+        payload = await dynpath.capture_dynpath_install_forensics(
+            execute_command,
+            event_logger=MODULE_LOGGER,
+        )
+
+    assert [c["method"] for c in commands] == ["Runtime.evaluate"]
+    params = commands[0]["params"]
+    assert isinstance(params, dict)
+    assert params["expression"] == dynpath.DYNAPATH_INSTALL_PROBE_SOURCE
+    assert dynpath.INSTALL_PROBE_MARKER in str(params["expression"])
+    assert params["returnByValue"] is True
+    assert payload == _payload(_lines(PROBE_MARKER, caplog)[0])
+    (line,) = _lines(PROBE_MARKER, caplog)
+    assert line.startswith(f"{PROBE_MARKER} flow=background")
+    assert line.count("payload=") == 1
+
+
+async def test_capture_install_probe_degrades_without_raising(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+
+    async def broken(_command: dict[str, object]) -> object:
+        raise ConnectionError("fixture transport failure")
+
+    payload = await dynpath.capture_dynpath_install_forensics(
+        broken,
+        event_logger=MODULE_LOGGER,
+    )
+    assert payload == {"capture_errors": ["install_probe_unreadable"]}
+    (line,) = _lines(PROBE_MARKER, caplog)
+    assert "flow=unknown" in line
+    assert "ConnectionError" not in line
+    assert "fixture transport failure" not in line
+
+
+# ---------------------------------------------------------------------------
+# dyna asset journal: path-only filter, query masking, ordering, safety
+# ---------------------------------------------------------------------------
+
+
+def test_asset_entry_keeps_path_and_masks_query() -> None:
+    entry = dynpath.dynapath_asset_entry(LOADER_URL, "Script", age_ms=412)
+    assert entry is not None
+    assert entry["host"] == "cdn.korail.com"
+    assert entry["path"] == "/dyna/s3T5zN8yV5JU5G7KxirCxcGgsPTDR41P.js"
+    assert entry["query_present"] is True
+    assert entry["resource_type"] == "script"
+    assert entry["age_ms"] == 412
+    assert "fixture-token" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize(
+    ("url", "matched"),
+    [
+        ("https://cdn.korail.com/DYNA/Loader.js", True),
+        ("https://www.korail.com/main/dynaPath.do", True),
+        # t_0252daec ④: loader generations rotate (…41P.js → …Y1BB.js, fixed
+        # within a generation). The filter keys on the /dyna/ path only, so a
+        # rotated module name cannot break the journal.
+        ("https://cdn.korail.com/dyna/PiLU4BWTxwqd4llgXCxccuOh6CduY1BB.js", True),
+        ("https://www.korail.com/main/home", False),
+        ("https://www.korail.com/main/home?next=/dyna/x", False),  # query never matches
+        ("http://cdn.korail.com/dyna/x.js", False),  # https only
+        ("https://user:pass@cdn.korail.com/dyna/x.js", False),  # userinfo
+        ("not a url", False),
+        ("", False),
+    ],
+)
+def test_asset_entry_filter_is_case_insensitive_on_path_only(
+    url: str,
+    matched: bool,
+) -> None:
+    entry = dynpath.dynapath_asset_entry(url, "Script", age_ms=0)
+    assert (entry is not None) is matched
+
+
+def test_asset_entry_type_token_and_path_caps() -> None:
+    entry = dynpath.dynapath_asset_entry(
+        f"https://cdn.korail.com/dyna/{'p' * 300}.js",
+        "Widget",
+        age_ms=-5,
+    )
+    assert entry is not None
+    assert entry["resource_type"] == "unknown"
+    assert len(str(entry["path"])) <= 200
+    assert entry["age_ms"] == 0
+
+
+def _request_event(url: str, resource_type: str = "Script") -> dict[str, object]:
+    return {"params": {"type": resource_type, "request": {"url": url}}}
+
+
+def test_journal_keeps_order_caps_and_counts_overflow() -> None:
+    ticks = iter([float(index) for index in range(0, 200)])
+    journal = dynpath.DynpathAssetJournal(monotonic=lambda: next(ticks))
+    for index in range(dynpath.MAX_JOURNAL_ENTRIES + 3):
+        journal.on_request_will_be_sent(_request_event(f"https://cdn.korail.com/dyna/a{index}.js"))
+    journal.on_request_will_be_sent(_request_event("https://www.korail.com/main/home"))
+    payload = journal.payload()
+    assert payload["truncated"] is True
+    assert payload["dyna_request_count"] == dynpath.MAX_JOURNAL_ENTRIES + 3
+    assert len(payload["assets"]) == dynpath.MAX_JOURNAL_ENTRIES
+    assert [entry["sequence"] for entry in payload["assets"]] == list(
+        range(1, dynpath.MAX_JOURNAL_ENTRIES + 1)
+    )
+
+
+def test_journal_sink_never_raises_on_drift() -> None:
+    journal = dynpath.DynpathAssetJournal()
+    for event in (None, [], {"params": None}, {"params": {"request": 7}}):
+        journal.on_request_will_be_sent(event)
+    assert journal.payload()["assets"] == []
+
+
+class _JournalTab:
+    def __init__(self, *, enabled: bool, fail_on: bool = False) -> None:
+        self.network_events_enabled = enabled
+        self.enable_calls = 0
+        self.disable_calls = 0
+        self.fail_on = fail_on
+        self.callbacks: dict[int, tuple[object, Any]] = {}
+        self.removed: list[int] = []
+
+    async def enable_network_events(self) -> object:
+        self.enable_calls += 1
+        self.network_events_enabled = True
+        return {"result": {}}
+
+    async def disable_network_events(self) -> object:
+        self.disable_calls += 1
+        self.network_events_enabled = False
+        return {"result": {}}
+
+    async def on(self, event: object, callback: Any) -> int:
+        if self.fail_on:
+            raise ConnectionError("fixture listener failure")
+        callback_id = len(self.callbacks) + 1
+        self.callbacks[callback_id] = (event, callback)
+        return callback_id
+
+    async def remove_callback(self, callback_id: int) -> None:
+        self.removed.append(callback_id)
+        del self.callbacks[callback_id]
+
+    def emit(self, event: object, params: dict[str, object]) -> None:
+        for binding, callback in tuple(self.callbacks.values()):
+            if binding == event:
+                callback({"params": params})
+
+
+@pytest.fixture()
+def journal_event_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    key = "dyna-request"
+    monkeypatch.setattr(dynpath, "_journal_event", lambda: key)
+    return key
+
+
+async def test_journal_cm_owns_network_only_when_needed(
+    journal_event_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+    enabled_tab = _JournalTab(enabled=True)
+    async with dynpath.observe_dynpath_assets(enabled_tab, event_logger=MODULE_LOGGER):
+        enabled_tab.emit(journal_event_key, {"request": {"url": LOADER_URL}, "type": "Script"})
+    assert enabled_tab.enable_calls == 0
+    assert enabled_tab.disable_calls == 0
+    assert enabled_tab.removed == [1]
+    (line,) = _lines(JOURNAL_MARKER, caplog)
+    payload = _payload(line)
+    assert payload["assets"][0]["path"] == "/dyna/s3T5zN8yV5JU5G7KxirCxcGgsPTDR41P.js"
+    assert payload["dyna_request_count"] == 1
+    assert "fixture-token" not in line
+
+    quiet_tab = _JournalTab(enabled=False)
+    async with dynpath.observe_dynpath_assets(quiet_tab, event_logger=MODULE_LOGGER):
+        pass
+    assert (quiet_tab.enable_calls, quiet_tab.disable_calls) == (1, 1)
+
+
+async def test_journal_cm_survives_setup_failure_and_flushes(
+    journal_event_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+    tab = _JournalTab(enabled=True, fail_on=True)
+    async with dynpath.observe_dynpath_assets(tab, event_logger=MODULE_LOGGER) as journal:
+        assert journal.payload()["capture_errors"] == ["observer_setup_failed"]
+    (line,) = _lines(JOURNAL_MARKER, caplog)
+    assert _payload(line)["capture_errors"] == ["observer_setup_failed"]
+    assert "fixture listener failure" not in line
+
+
+async def test_journal_cm_flushes_on_navigation_failure(
+    journal_event_key: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+    tab = _JournalTab(enabled=True)
+    with pytest.raises(RuntimeError):
+        async with dynpath.observe_dynpath_assets(
+            tab,
+            event_logger=MODULE_LOGGER,
+            flow="required",
+        ):
+            tab.emit(journal_event_key, {"request": {"url": LOADER_URL}, "type": "Script"})
+            raise RuntimeError("fixture page_load_failed")
+    (line,) = _lines(JOURNAL_MARKER, caplog)
+    assert line.startswith(f"{JOURNAL_MARKER} flow=required")
+    assert _payload(line)["dyna_request_count"] == 1
+    assert tab.removed == [1]
+
+
+# ---------------------------------------------------------------------------
+# driver + composition wiring
+# ---------------------------------------------------------------------------
+
+
+def _session_with_tab(tab: object) -> _PydollSession:
+    session = _PydollSession(
+        "https://www.korail.com/ticket/login",
+        1000,
+        True,
+        humanized_login_input=False,
+    )
+    session._tab = tab  # type: ignore[assignment]
+    return session
+
+
+async def test_failure_and_terminal_lines_carry_the_flow_token(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
+    tab = SimpleNamespace(
+        _execute_command=AsyncMock(return_value={"result": {}}),
+        go_to=AsyncMock(),
+        bring_to_front=AsyncMock(),
+        execute_script=AsyncMock(return_value={"result": {"result": {"value": None}}}),
+    )
+    session = _session_with_tab(tab)
+    monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
+    caplog.set_level("INFO")
+
+    with login_submission_pacing(_pacer(), LoginSubmissionPurpose.BACKGROUND):
+        await session._login_driver._observe_submission_failure(
+            BrowserSourceUnavailable("visible_control")
+        )
+        session._login_driver._log_submission_terminal(True, [{"sequence": 1}])
+
+    failure = next(
+        row.getMessage()
+        for row in caplog.records
+        if "login submission failure observation" in row.getMessage()
+    )
+    terminal = next(
+        row.getMessage()
+        for row in caplog.records
+        if "login submission terminal observation" in row.getMessage()
+    )
+    assert failure.startswith("KORAIL login submission failure observation flow=background")
+    assert "header=absent" in failure or "header=unavailable" in failure
+    assert terminal.startswith(
+        "KORAIL login submission terminal observation flow=background outcome=authenticated"
+    )
+
+
+def test_diagnostics_rows_keep_payload_role_shape_and_deferred_fields() -> None:
+    """The lead's attribution extension: both routes must keep these fields."""
+
+    from dataclasses import asdict, fields
+
+    from rail_waitlist.korail_sidecar.pydoll.login_submission import LoginRequestDiagnostic
+
+    field_names = {field.name for field in fields(LoginRequestDiagnostic)}
+    assert {
+        "payload_role",
+        "request_payload_shape",
+        "request_dynapath_deferred",
+        "response_dynapath_deferred",
+    } <= field_names
+    sample = LoginRequestDiagnostic(
+        sequence=1,
+        path_family="business_dynamic",
+        request_role="login_submission",
+        payload_role="login_submission",
+        request_payload_shape="exact_login",
+        initiator_handle_login=False,
+        initiator_complete=False,
+    )
+    row = asdict(sample)
+    assert row["request_dynapath_deferred"] is None
+    assert row["response_dynapath_deferred"] is None
+
+
+def test_composition_wires_the_journal_into_the_login_driver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
+    tab = _JournalTab(enabled=True)
+    session = _session_with_tab(tab)
+
+    assert _PydollSession._observe_dynpath_asset_journal is dynpath.observe_dynpath_assets
+    seam = session._login_driver._observe_dynpath_assets
+    assert seam is not None
+    window = seam()
+    assert hasattr(window, "__aenter__")
+    assert hasattr(window, "__aexit__")
+
+
+async def test_driver_asset_window_is_inert_without_seam() -> None:
+    session = _session_with_tab(SimpleNamespace())
+    session._login_driver._observe_dynpath_assets = None
+    async with session._login_driver._dynpath_asset_window() as journal:
+        assert journal is None

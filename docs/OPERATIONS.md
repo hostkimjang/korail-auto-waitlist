@@ -1518,13 +1518,26 @@ prewarm 재실행으로 채증합니다(리드 수행). 운영사의 보호 모�
 `KORAIL login tab activation observation stage=... payload=...` 로그 한 줄이 남습니다. payload는
 닫힌 필드만 담습니다: 관찰 지점(`pre_control_scan`/`pre_value_attestation`),
 `activated | failed | timed_out | no_seam`, 활성화 직전·직후 즉시 재측정한 가시성 상태와
-`hidden_to_visible` 불리언 — 활성화가 실제로 hidden→visible을 만들었는지 이 한 줄로 판정합니다.
-활성화 실패 시에는 새 실패 stage를 만들지 않고 입력을 다시 실행하거나 강제 재시도하지 않으며, 기존
-입력 검증이 이전 stage 코드로 fail-closed 거부합니다(입력 방식·재시도 정책·게이트 불변). 해당
-제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드에도 병합됩니다.
-배포 후에도 `hidden_to_visible`이 계속 `false`이면 활성화로 foreground 전환이 안 되는 것이지,
-전환됐는데도 값이 사라지는 것이 아닙니다 — 후자라면 `tab_activation`의
-`visibility_after=visible`과 `input.fresh_value_length` 조합이 새 근거가 됩니다.
+`hidden_to_visible` 불리언.
+
+pydoll은 CDP error 응답을 예외로 던지지 않고 그대로 반환하므로, 드라이버는 `bring_to_front`의
+반환값을 검사하여 `error` 필드가 있거나 비정상적인 반환이 있으면 `failed`로 기록하고, 정상
+응답만 활성화된 것으로 간주합니다(카드 t_c49fbbe9). 활성화 여부가 불확실하면 자격 증명 제출
+단계로 넘어가지 않습니다. `failed`·`timed_out` 상황이거나, 활성화 직후 재측정 결과가 여전히
+`hidden`인 경우(`hidden_to_visible=false`) 모두 POST와 클릭을 건너뜁니다. 컨트롤 탐색 직전에
+건너뛴 제출은 기존 `login_method_tab` stage로, 입력값 검증 직전에 건너뛴 제출은 기존
+`login_input_mismatch` stage로 기록하며, 새로운 stage 코드는 생성되지 않고 입력 재실행이나
+강제 재시도도 수행하지 않습니다(입력 방식·재시도 정책·게이트 불변). 다만 `visible→visible`은
+탭이 이미 전경에 있었다는 뜻이므로 활성화 실패의 근거가 아니라 정상적인 진행입니다. 재측정이
+`None`으로 읽히지 않은 것 또한 실패 근거가 아니라 측정 불능 상태이므로, 이전과 마찬가지로
+입력값 검증이 fail-closed 방식으로 처리됩니다. "측정 불가(`visibility_after=null`)"와
+`hidden_to_visible=false`는 구분해야 합니다. 전자는 프로브(probe) 자체가 실패한 것이고, 후자는
+활성화 후에도 전경 전환이 되지 않았음이 확인된 것입니다. 활성화 집합은 시도 단위로 정리되어
+이전 시도의 `tab_activation`이 다음 시도의 채증에 섞이지 않으며, 해당 제출이 실패하면 그 시도의
+집합만 `page_load_failed` 채증 payload의 `tab_activation` 필드에 병합됩니다. 배포 후에도
+`hidden_to_visible`이 계속 `false`이라면 활성화로 인한 foreground 전환이 안 되는 것이지,
+전환되었음에도 값이 사라지는 것이 아닙니다. 후자의 경우라면 `tab_activation`의
+`visibility_after=visible`과 `input.fresh_value_length`의 조합이 새로운 근거가 됩니다.
 
 `public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은

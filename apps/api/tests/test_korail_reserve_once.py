@@ -371,6 +371,9 @@ async def test_session_clicks_exact_seat_and_reservation_once_then_stops_at_logi
         "_probe_official_authenticated_session",
         official_session_probe,
     )
+    # Activation seam must report confirmed foreground (t_c49fbbe9 gate) for the
+    # in-place login leg to reach its historical fail-closed outcome.
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     result = await session.reserve_once(reservation_request())
 
@@ -1435,7 +1438,7 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
             return [scoped_login, duplicate_outside_form]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1504,6 +1507,7 @@ async def test_login_submit_waits_for_method_tab_to_render_then_clicks_once(
     monkeypatch.setattr(session, "_visible_elements", visible)
     login_controls = AsyncMock(return_value=(login_id, password, submit))
     monkeypatch.setattr(session, "_wait_for_login_controls", login_controls)
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     submitted = await session._submit_login_form(reservation_request().credential)
 
@@ -1537,6 +1541,7 @@ async def test_login_submit_fails_closed_when_method_tab_never_becomes_unique(
     monkeypatch.setattr(session, "_visible_elements", visible)
     login_controls = AsyncMock()
     monkeypatch.setattr(session, "_wait_for_login_controls", login_controls)
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     submitted = await session._submit_login_form(reservation_request().credential)
 
@@ -1578,7 +1583,7 @@ async def test_session_in_place_login_submits_once_without_navigation(
             return [submit]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1631,7 +1636,7 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
             return [method_tab]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1696,7 +1701,7 @@ async def test_session_accepts_official_session_before_login_header_hydrates(
             return [method_tab]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1778,6 +1783,7 @@ async def test_reservation_login_rejects_changed_input_before_submission(
         session._login_driver, "_find_login_controls", AsyncMock(return_value=controls)
     )
     monkeypatch.setattr(session, "_wait_for_login_controls", AsyncMock(return_value=controls))
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     with pytest.raises(BrowserSourceUnavailable) as error:
         await session._submit_login_form(reservation_request().credential)
@@ -1933,7 +1939,7 @@ async def test_login_search_confirmation_uses_header_after_uncertain_official_pr
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_wait_for_exact_text", AsyncMock())
     monkeypatch.setattr(
         session,
@@ -1966,7 +1972,7 @@ async def test_login_search_confirmation_propagates_explicit_official_probe_prot
     error: Exception,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_wait_for_exact_text", AsyncMock())
     monkeypatch.setattr(
         session,
@@ -2610,7 +2616,7 @@ async def test_session_fails_closed_when_selected_login_form_does_not_match(
             return [scoped_login]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(session, "_has_exact_visible", AsyncMock(return_value=False))
 

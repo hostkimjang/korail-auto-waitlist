@@ -265,6 +265,13 @@ class ObservedLoginTab:
         self.callbacks[callback_id] = (event, callback)
         return callback_id
 
+    async def bring_to_front(self) -> None:
+        # Public pydoll seam (t_f1dcf1fe); the driver classifies the return
+        # value (t_c49fbbe9) and _execute_command yields no visibility reading
+        # for the activation probes, so these submission flows stay confirmed
+        # foreground and keep their historical behavior.
+        return None
+
     async def remove_callback(self, callback_id: int) -> None:
         self.removed.append(callback_id)
         del self.callbacks[callback_id]

@@ -429,6 +429,9 @@ services:
       # KORAIL의 실제 OCI 검증을 통과한 Pydoll non-headless 경로를 내부 Xvfb에서
       # 실행합니다. noVNC는 compose.korail-gui.yml을 명시한 진단에서만 열립니다.
       KORAIL_BROWSER_GUI_ENABLED: "${KORAIL_BROWSER_GUI_ENABLED:-true}"
+      # CDP evaluate 흔적 사전 정화 스텔스(t_58223c04) 운영 킬 스위치. false면 Document-start
+      # 주입을 건너뛴다. 잘못된 값은 어댑터 기동 실패(fail-loud). 롤백 절차: docs/OPERATIONS.md.
+      KORAIL_BROWSER_CDP_STEALTH: "${KORAIL_BROWSER_CDP_STEALTH:-true}"
       KORAIL_NOVNC_ENABLED: "false"
       KORAIL_NOVNC_INPUT_ENABLED: "false"
       DISPLAY: :99

@@ -1327,7 +1327,8 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
 운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
 어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
-재시작(`docker compose restart korail-browser-adapter`) → 어댑터 로그에
+재생성(`docker compose up -d korail-browser-adapter`; compose 값 보간은 `restart`에서 다시 읽히지 않으므로
+`up -d`가 필요하다) → 어댑터 로그에
 `KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH` 확인 순서입니다. 주입 실패 경고
 (`installation failed`/`was not acknowledged`)는 스위치와 무관한 fail-open이며 어느 쪽이든 보호 판정 규칙은
 동일합니다. 잔여 위험(known_risks, 미해결로 기록): 정화 래퍼 자체는 `Function.prototype.toString`으로

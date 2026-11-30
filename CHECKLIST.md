@@ -1588,11 +1588,12 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   남기고(발동), 수정 후 Document-start 정화 스크립트는 페이지 URL 프레임만 남깁니다(미발동). evaluate
   예외 프레임 0건, 탭 회전 때 remove/re-add 회수, 로그인 경로 `Runtime.enable`·`Log.enable` 미발송
   계약을 pytest(mock 전용, 철도 무접촉)로 고정. 컨테이너 전체 스위트와 ruff·mypy 통과
-- [x] CDP 스텔스 리뷰 보완(t_58223c04): `KORAIL_BROWSER_CDP_STEALTH`(기본 켬, 정확한 `false`로 즉시
-  무력화) 운영 스위치 + 롤백 절차(OPERATIONS)와 잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled`
-  표시·eval 프레임 과잉 제거) 기록, 보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가,
-  POLICY에 '자동화 동작의 기준은 사용자와 같다' 원칙의 사전 정화 초안 명시(정본은 문서 카드의 개정 문구)
-- [ ] POLICY 개정 문구(문서 카드 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
+- [x] CDP 스텔스 리뷰 보완(t_58223c04): `KORAIL_BROWSER_CDP_STEALTH`(기본 켬, `.env`에 `false` 기록 후
+  어댑터 재생성으로 무력화; compose가 어댑터 컨테이너로 값을 전달) 운영 스위치 + 롤백 절차(OPERATIONS)와
+  잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled` 표시·eval 프레임 과잉 제거) 기록,
+  보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가. POLICY 개정 문구('사용자와 같은
+  행동은 허용' 원칙)는 문서 카드 t_fb19d3ae 소관으로 이 브랜치는 POLICY_AND_SAFETY.md를 수정하지 않음
+- [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인
   (배포 후 리드 실로그인 실험. mock 계약만으로는 실로그인 성공을 주장하지 않음)

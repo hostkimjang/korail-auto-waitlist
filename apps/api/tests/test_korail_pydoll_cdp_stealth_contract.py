@@ -330,3 +330,15 @@ def test_stealth_switch_rejects_unknown_values_loudly(monkeypatch: pytest.Monkey
     with pytest.raises(RuntimeError, match="KORAIL_BROWSER_CDP_STEALTH must be true or false"):
         run(install_stack_trace_stealth(tab, event_logger=as_logger(RecordingLogger())))
     assert tab.commands == []
+
+
+def test_compose_delivers_stealth_switch_to_the_browser_adapter() -> None:
+    # Compose passes environment to the adapter container through an explicit
+    # whitelist; without this line the documented .env rollback would never reach
+    # the adapter process and the kill switch would be documentation-only.
+    repo_root = Path(__file__).resolve().parents[3]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    adapter_section = compose.split("\n  korail-browser-adapter:\n", 1)[1]
+    assert 'KORAIL_BROWSER_CDP_STEALTH: "${KORAIL_BROWSER_CDP_STEALTH:-true}"' in adapter_section
+    example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    assert "KORAIL_BROWSER_CDP_STEALTH" in example

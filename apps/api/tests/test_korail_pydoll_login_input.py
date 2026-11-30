@@ -31,7 +31,15 @@ def input_control(results: list[bool]) -> SimpleNamespace:
 
 
 def prepare(monkeypatch, *, selected: bool, identity: list[bool], password: list[bool]):
-    session = _PydollSession("https://www.korail.com/ticket/login", 1000, True)
+    # This file pins the vendor-humanize login form contract (the switch-off mode);
+    # the humanized raw-CDP input contract lives in
+    # tests/test_korail_pydoll_login_input_humanization.py.
+    session = _PydollSession(
+        "https://www.korail.com/ticket/login",
+        1000,
+        True,
+        humanized_login_input=False,
+    )
     method = SimpleNamespace(click=AsyncMock())
     controls = input_control(identity), input_control(password), SimpleNamespace(click=AsyncMock())
     monkeypatch.setattr(

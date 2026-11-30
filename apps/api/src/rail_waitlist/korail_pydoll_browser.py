@@ -36,6 +36,7 @@ from .korail_sidecar.http_replay import (
 )
 from .korail_sidecar.pydoll import dom_interaction as _dom_interaction_owner
 from .korail_sidecar.pydoll import live_dom as _live_dom_owner
+from .korail_sidecar.pydoll import login_input_humanization as _login_input_humanization_owner
 from .korail_sidecar.pydoll import login_submission_context as _login_submission_context_owner
 from .korail_sidecar.pydoll import network_evidence as _network_evidence_owner
 from .korail_sidecar.pydoll import reservation_list_response as _reservation_list_response_owner
@@ -296,6 +297,7 @@ def _default_pydoll_session_factory(
     manual_session_only: bool = False,
     allow_dedicated_profile: bool = True,
     probe_restored_session: bool = False,
+    humanized_login_input: bool = True,
     notice_report_sink: _NoticeReportSink | None = None,
 ) -> PydollSessionContext:
     return _PydollSessionContext(
@@ -307,6 +309,7 @@ def _default_pydoll_session_factory(
             manual_session_only=manual_session_only,
             allow_dedicated_profile=allow_dedicated_profile,
             probe_restored_session=probe_restored_session,
+            humanized_login_input=humanized_login_input,
             notice_report_sink=notice_report_sink,
         )
     )
@@ -332,6 +335,7 @@ class PydollKorailBrowserClient:
         provider_cooldown: ProviderCooldown | None = None,
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
+        humanized_login_input: bool = True,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         if session_reuse_ttl_seconds < 0:
@@ -351,6 +355,7 @@ class PydollKorailBrowserClient:
                 manual_session_only=manual_session_only,
                 allow_dedicated_profile=True,
                 probe_restored_session=probe_restored_session,
+                humanized_login_input=humanized_login_input,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -364,6 +369,7 @@ class PydollKorailBrowserClient:
                 auto_handle_dialogs=auto_handle_dialogs,
                 manual_session_only=False,
                 allow_dedicated_profile=False,
+                humanized_login_input=humanized_login_input,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -757,6 +763,7 @@ class _PydollSession:
         manual_session_only: bool = False,
         allow_dedicated_profile: bool = True,
         probe_restored_session: bool = False,
+        humanized_login_input: bool = True,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         from .korail_sidecar.pydoll.search_response_protection import (
@@ -782,6 +789,17 @@ class _PydollSession:
         self._search_response_protection = PydollSearchResponseProtectionObserver()
         self._opened_once = False
         self._http_capture_start: int | None = None
+        # Rebuilding the login typing/click CDP signature is the current suspect
+        # against marker_code_8002; an operator can restore the vendor humanize
+        # paths with KORAIL_BROWSER_INPUT_HUMANIZED=false (composition root reads it).
+        self._credential_input = (
+            _login_input_humanization_owner.HumanizedCredentialLoginInput(
+                execute_command=lambda command: self._tab._execute_command(command),
+                event_logger=logger,
+            )
+            if humanized_login_input
+            else None
+        )
         self._login_driver = PydollLoginDomDriver(
             port=self,
             page_url=self.page_url,
@@ -813,6 +831,7 @@ class _PydollSession:
             ),
             manual_session_only=manual_session_only,
             probe_restored_session=probe_restored_session,
+            credential_input=self._credential_input,
         )
         self._reservation_driver = PydollReservationDomDriver(
             port=self,

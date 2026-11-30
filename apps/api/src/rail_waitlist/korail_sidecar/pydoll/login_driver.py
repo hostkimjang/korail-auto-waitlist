@@ -145,6 +145,20 @@ class _LoginExecuteCommand(Protocol):
     def __call__(self, command: dict[str, object]) -> Awaitable[object]: ...
 
 
+class LoginTabActivation(Protocol):
+    """Pydoll's public ``Tab.bring_to_front`` seam (card t_f1dcf1fe).
+
+    The composition root must bind this to pydoll's own method, never re-issue
+    its internal raw CDP: a backgrounded login tab reports
+    ``document.visibilityState=hidden`` and the SPA re-renders the credential
+    form out from under the driver (deployed evidence 2026-12-01, card
+    t_fe9a7c4b), so the adapter raises the tab to the foreground before it
+    scans or attests the form.
+    """
+
+    def __call__(self) -> Awaitable[object]: ...
+
+
 class VisibleElements(Protocol):
     async def __call__(self, selector: str, *, scope: object = None) -> list[Any]: ...
 
@@ -204,6 +218,7 @@ class PydollLoginDomDriver:
         probe_restored_session: bool = False,
         capture_protection_screenshot: Callable[[], Awaitable[str | None]] | None = None,
         credential_input: HumanizedLoginInputPort | None = None,
+        bring_tab_to_front: LoginTabActivation | None = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -226,6 +241,10 @@ class PydollLoginDomDriver:
         self._manual_session_only = manual_session_only
         self._probe_restored_session = probe_restored_session
         self._credential_input = credential_input
+        self._bring_tab_to_front = bring_tab_to_front
+        # Activation observations for the current submission attempt (card
+        # t_f1dcf1fe): evidence merged into the page-layer forensics payload.
+        self._tab_activation_observations: list[dict[str, object]] = []
         self._submission_context: (
             _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission] | None
         ) = None
@@ -272,6 +291,62 @@ class PydollLoginDomDriver:
             event_logger=self._event_logger,
             timeout_seconds=min(2.0, self._timeout_seconds),
         )
+
+    async def _activate_login_tab(self, observation_stage: str) -> dict[str, object]:
+        """Raise the login tab to the foreground and prove the effect (card t_f1dcf1fe).
+
+        The deployed t_fe9a7c4b forensics caught a value attestation failing while
+        ``document.visibilityState`` was ``hidden``: a backgrounded tab lets the
+        login SPA re-render the credential form, so the typed value is gone before
+        the value gate can observe it. This activates the tab through pydoll's
+        public ``Tab.bring_to_front`` seam and re-measures visibility immediately
+        before and after, so every attempt is self-evidencing (hidden→visible or
+        not).
+
+        The behavior addition is bounded on purpose: exactly one activation per
+        call site, no input is re-typed, no gate is relaxed, and no failure stage
+        is introduced. A failed activation is recorded and the flow continues —
+        the existing attestation stays fail-closed and rejects the unverified form
+        with its previous stage code, so activation can never force a retry or
+        authorize an unattested credential POST.
+        """
+
+        observation: dict[str, object] = {"stage": observation_stage}
+        seam = self._bring_tab_to_front
+        timeout_seconds = min(2.0, self._timeout_seconds)
+        if seam is None:
+            observation["outcome"] = "no_seam"
+        else:
+            before = await _page_forensics.measure_page_visibility(
+                self._execute_command,
+                timeout_seconds=timeout_seconds,
+            )
+            if before is not None:
+                observation["visibility_before"] = before
+            outcome = "activated"
+            try:
+                async with asyncio.timeout(max(0.1, timeout_seconds)):
+                    await seam()
+            except TimeoutError:
+                outcome = "timed_out"
+            except Exception:  # noqa: BLE001 -- activation must never change the verdict.
+                outcome = "failed"
+            observation["outcome"] = outcome
+            after = await _page_forensics.measure_page_visibility(
+                self._execute_command,
+                timeout_seconds=timeout_seconds,
+            )
+            if after is not None:
+                observation["visibility_after"] = after
+            if before is not None and after is not None:
+                observation["hidden_to_visible"] = before == "hidden" and after == "visible"
+        self._tab_activation_observations.append(observation)
+        self._event_logger.info(
+            "KORAIL login tab activation observation stage=%s payload=%s",
+            observation_stage,
+            json.dumps(observation, sort_keys=True),
+        )
+        return observation
 
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
@@ -376,6 +451,13 @@ class PydollLoginDomDriver:
                 for label, url, issued_at in self._issued_navigations[-10:]
             ],
         }
+        # Card t_f1dcf1fe: carry the activation attempts of THIS submission so the
+        # same line proves whether activation ran, whether it flipped hidden→visible,
+        # and whether the failure still happened with the tab in the foreground.
+        activations = self._tab_activation_observations
+        self._tab_activation_observations = []
+        if activations:
+            payload = {**payload, "tab_activation": activations}
         self._event_logger.info(
             "KORAIL login page load forensics stage=%s payload=%s",
             stage,
@@ -610,6 +692,13 @@ class PydollLoginDomDriver:
             return False
 
     async def submit_login_form(self, credential: KorailCredentialInput) -> bool:
+        # One activation record set per submission attempt; the page-layer
+        # forensics payload merges whatever this attempt accumulated (card
+        # t_f1dcf1fe). Activating before the control scan keeps the SPA from
+        # re-rendering the tabpanel mid-scan, mirroring a human who actually
+        # looks at the tab they are typing into.
+        self._tab_activation_observations = []
+        await self._activate_login_tab("pre_control_scan")
         tab = await self._port._login_step(
             "login_method_tab",
             self._port._wait_for_unique_login_method_tab(credential.login_method),
@@ -657,6 +746,12 @@ class PydollLoginDomDriver:
                 "login_password_input",
                 credential_input.type_text(password, credential.password),
             )
+        # The deployed failure shape (card t_fe9a7c4b): inputs typed while the tab
+        # was hidden, re-rendered empty, rejected at exactly this value gate. One
+        # more activation immediately before attestation gives the foreground state
+        # a last chance to hold; a still-hidden page fails closed below with the
+        # existing stage code.
+        await self._activate_login_tab("pre_value_attestation")
         await self._require_input_value(
             login_id, identity_selector, credential.login_id, "login_input_mismatch"
         )

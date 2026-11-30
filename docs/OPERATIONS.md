@@ -1435,6 +1435,21 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
+로그인 제출 경로는 컨트롤 탐색 직전과 입력값 검증 직전에 로그인 탭을 pydoll 공개
+`Tab.bring_to_front`로 활성화합니다(카드 t_f1dcf1fe). 백그라운드 탭은
+`document.visibilityState=hidden`으로 로그인 폼을 재렌더해 입력값을 사라지게 하며, t_fe9a7c4b
+실채증(1건)이 이 지점을 가리킵니다. 활성화 시도마다
+`KORAIL login tab activation observation stage=... payload=...` 로그 한 줄이 남습니다. payload는
+닫힌 필드만 담습니다: 관찰 지점(`pre_control_scan`/`pre_value_attestation`),
+`activated | failed | timed_out | no_seam`, 활성화 직전·직후 즉시 재측정한 가시성 상태와
+`hidden_to_visible` 불리언 — 활성화가 실제로 hidden→visible을 만들었는지 이 한 줄로 판정합니다.
+활성화 실패 시에는 새 실패 stage를 만들지 않고 입력을 다시 실행하거나 강제 재시도하지 않으며, 기존
+입력 검증이 이전 stage 코드로 fail-closed 거부합니다(입력 방식·재시도 정책·게이트 불변). 해당
+제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드에도 병합됩니다.
+배포 후에도 `hidden_to_visible`이 계속 `false`이면 활성화로 foreground 전환이 안 되는 것이지,
+전환됐는데도 값이 사라지는 것이 아닙니다 — 후자라면 `tab_activation`의
+`visibility_after=visible`과 `input.fresh_value_length` 조합이 새 근거가 됩니다.
+
 `public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은
 버립니다. `initiator_public_frames`에는 공개 source ID·query 존재·줄·UTF-16 열만 최대

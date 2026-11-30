@@ -110,6 +110,18 @@ function(selector) {
 }
 """
 
+# Minimal closed re-read of ``document.visibilityState`` used around a tab
+# activation attempt (card t_f1dcf1fe). Kept separate from the page probe so an
+# activation observation can never widen into a full state capture: one field,
+# one try, no DOM text.
+VISIBILITY_PROBE_SOURCE: Final[str] = """
+(() => {
+  const out = {};
+  try { out.visibility = String(document.visibilityState); } catch (e) {}
+  return out;
+})()
+"""
+
 _READY_STATES = frozenset({"loading", "interactive", "complete"})
 _NAVIGATION_TYPES = frozenset(
     {"navigate", "reload", "back_forward", "back_forward_with_reload", "prerender"}
@@ -206,6 +218,27 @@ def parse_page_probe(response: object) -> dict[str, object] | None:
     return parsed
 
 
+def parse_visibility_probe(response: object) -> str | None:
+    """Validate one visibility re-read response; anything else is not a state.
+
+    Fail-closed like every other parser here: an exception-shaped or drifted
+    response yields ``None`` so the activation observation reports "no reading"
+    rather than guessing a visibility transition.
+    """
+
+    if not isinstance(response, Mapping):
+        return None
+    outer = response.get("result")
+    inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
+    value = inner.get("value") if isinstance(inner, Mapping) else None
+    if not isinstance(value, Mapping):
+        return None
+    visibility = value.get("visibility")
+    if isinstance(visibility, str) and visibility in _VISIBILITY_STATES:
+        return visibility
+    return None
+
+
 def parse_navigation_history(response: object) -> dict[str, object] | None:
     """Summarize historical tab navigations (the reload that already happened).
 
@@ -296,6 +329,34 @@ async def _run_bounded(
             return await execute_command(command), True
     except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
         return None, False
+
+
+async def measure_page_visibility(
+    execute_command: Callable[[dict[str, object]], Awaitable[object]],
+    *,
+    timeout_seconds: float = PAGE_FORENSICS_TIMEOUT_SECONDS,
+) -> str | None:
+    """One bounded visibility re-read around an activation attempt; never raises.
+
+    Returns the validated ``document.visibilityState`` token, or ``None`` when
+    the page could not be asked within the budget — the caller records the
+    absence, and no login verdict depends on it.
+    """
+
+    response, transport_ok = await _run_bounded(
+        execute_command,
+        {
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": VISIBILITY_PROBE_SOURCE,
+                "returnByValue": True,
+            },
+        },
+        timeout_seconds,
+    )
+    if not transport_ok:
+        return None
+    return parse_visibility_probe(response)
 
 
 async def capture_login_page_forensics(

@@ -32,6 +32,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as page_forensics
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
 from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
@@ -907,7 +908,20 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
         await session.ensure_authenticated(_credential())
     assert captured.value.trigger == "marker_macro_err1"
 
-    assert [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"] == []
+    # t_f1dcf1fe: the login path now always sends the activation visibility
+    # re-reads; they belong to the tab-activation contract, not to the diag
+    # switch. With diag off, no OTHER Runtime.evaluate may reach the page.
+    def _is_visibility_reread(command: dict[str, object]) -> bool:
+        params = command.get("params")
+        return (
+            command.get("method") == "Runtime.evaluate"
+            and isinstance(params, dict)
+            and params.get("expression") == page_forensics.VISIBILITY_PROBE_SOURCE
+        )
+
+    evaluates = [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"]
+    assert all(_is_visibility_reread(c) for c in evaluates)
+    assert len(evaluates) == 4  # 2 activation points x before/after re-read
 
 
 @pytest.mark.asyncio

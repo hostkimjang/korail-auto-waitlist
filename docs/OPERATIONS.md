@@ -566,6 +566,31 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 `docker compose -f compose.yml --profile experimental-rail config --quiet`를 통과시키고 현재
 프로필의 전체 서비스를 다시 빌드·생성합니다.
 
+`false`가 되살리는 라이브러리 경로는 문자마다 약 2%로 오타를 스스로 심고 백스페이스로 고치는
+`_type_text_humanized`를 사용합니다. 오타 주입 확률은 pydoll 모듈 상수라 인스턴스 설정으로 끌 수
+없고, 라이브러리 내부(상수)를 monkeypatch하는 것보다 이 값의 기본 `true`(우리 층 humanize — 오타
+주입 없음, 키 누름 시간·간격·커서 경로 서명만 인간의 것과 같게)가 자격증명 필드에 오타 주입을 넣지
+않는 가장 단순한 방법입니다. 운영사 판정 실험처럼 부득이 `false`로 되돌릴 때는, 이 오타 복구 경로에서 키
+이벤트가 유실된 것이 2026-12-01 03:44 배포(4a2f5b3)의 `login_input_mismatch`/`fresh_value_length=9`
+(회원번호 10자리 중 1자 유실) 실측과 일치한다는 점을 전제로, 아래의 필드별 1회 재입력 계약이 뒤에
+붙습니다. 사람이 회원번호를 치다 오타를 내고 지우는 것은 눈으로 확인한 뒤 제출하는 외부 사건이지만,
+매크로가 스스로 심은 오타를 자동 복구하는 사이에는 제출 전 눈 확인 단계가 없고 그 복구 자체가 유실
+위험을 가진다는 점이 다릅니다. 같은 서명 실험을 오타 주입 없이 계속하려면 필드별 1회 재입력 계약을
+유지한 채 이 값을 `true`로 되돌립니다.
+
+로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
+비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출
+재시도가 아니며, 실패 단계 코드·게이트·제출 정책은 그대로입니다. 지우기도 입력과 같은 서명으로
+보냅니다 — 기본 경로에서는 Ctrl+A·Backspace 키 이벤트(우리가 소유한 raw CDP humanize 층), 라이브러리
+경로로 되돌린 운영에서는 pydoll 자신의 `clear()`를 쓰고, 지운 뒤에도 실제로 비어 있는지 같은 검증
+JS로 확인합니다. 다시 입력한 뒤에도 불일치하면 기존처럼 `login_input_mismatch`로 fail-closed하고
+자격증명 POST를 보내지 않습니다. 복구 결과는 `KORAIL login input retype field=… outcome=…`
+(고정 어휘 recovered/clear_failed/still_mismatch) 로그와 페이지 채증 payload의
+`input.retype`/`input.probe`에 남고, 포렌식은 원문 대신 길이와 위치 불일치 개수만 기록합니다
+(`expected_value_length`, `fresh_value_length`, 회원번호 필드 한정 `mismatch_position_count`).
+비밀번호는 길이 비교만 채증되고 위치 개수는 남기지 않습니다. 이 계약이 실제 운영사 로그인에서 1자
+유실을 몇 번 복구하는지는 배포 후 운영 확인 항목입니다.
+
 공식 앱 인계는 일반 선택 기능과 달리 경로별 실기기 QA를 통과한 배포에서만 켭니다. 기본값은 모두 꺼져 있습니다.
 
 - 코레일+ 예매: `VITE_KORAIL_BOOKING_DEEPLINK_ENABLED`, `VITE_KORAIL_BOOKING_VALIDATED_VERSION`

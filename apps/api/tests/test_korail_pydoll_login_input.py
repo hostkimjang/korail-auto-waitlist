@@ -87,8 +87,6 @@ async def test_fresh_form_preserves_inputs_and_submits_once(monkeypatch, login_m
     [
         ([False], [True], "login_identity_clear"),
         ([True], [False], "login_password_clear"),
-        ([True, False], [True], "login_input_mismatch"),
-        ([True, True], [True, False], "login_input_mismatch"),
     ],
 )
 async def test_changed_or_mismatched_input_stops_before_credential_post(
@@ -103,6 +101,37 @@ async def test_changed_or_mismatched_input_stops_before_credential_post(
     controls[2].click.assert_not_awaited()
     controls[0].clear.assert_not_awaited()
     controls[1].clear.assert_not_awaited()
+    assert session._login_driver._submission is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("identity", "password", "failing_field"),
+    [
+        # The value attestation fails and the clear never verifies empty.
+        ([True, False, False, False], [True], 0),
+        # The field is cleared and re-typed, and the SECOND value still fails:
+        # exactly one retype, then the pre-existing fail-closed rejection
+        # (card t_f7be51dd). Calls: clear✓, value✗, probe, clear-verify✓, recheck✗.
+        ([True, False, True, False, False], [True], 0),
+        ([True, True], [True, False, False, False], 1),
+    ],
+)
+async def test_mismatched_value_retypes_the_field_once_then_fails_closed(
+    monkeypatch, identity, password, failing_field
+):
+    # Card t_f7be51dd: a wrong value behind the value gate gets one clear +
+    # retype of that field only — never a resubmit, never a second retry.
+    session, _, controls = prepare(monkeypatch, selected=True, identity=identity, password=password)
+    with pytest.raises(BrowserSourceUnavailable) as error:
+        await session._submit_login_form(
+            KorailCredentialInput("fixture-id", "fixture-password", "v4")
+        )
+    assert error.value.stage == "login_input_mismatch"
+    controls[2].click.assert_not_awaited()
+    assert controls[failing_field].clear.await_count == 1
+    healthy_field = 1 - failing_field
+    assert controls[healthy_field].clear.await_count == 0
     assert session._login_driver._submission is None
 
 
@@ -156,7 +185,13 @@ async def test_live_input_script_rejects_changed_or_inactive_controls(changes, e
     captured = []
 
     async def execute(script, **kwargs):
+        # Both the attestation and the input-state probe now carry
+        # [selector, expected] (card t_f7be51dd) — the assert below pins that
+        # shared argument shape for BOTH scripts. Only the attestation result is
+        # captured; the probe is Node-pinned in tests/test_korail_login_page_forensics.py.
         assert kwargs == {"arguments": [{"value": "input"}, {"value": ""}], "return_by_value": True}
+        if "this.value === expected" not in script:
+            return {"result": {"result": {"value": {"handleConnected": True}}}}
         completed = subprocess.run(
             [node, "-e", harness],
             input=json.dumps({"script": script, **changes}),

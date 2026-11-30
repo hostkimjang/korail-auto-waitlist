@@ -228,7 +228,10 @@ async def test_activation_failure_keeps_the_existing_stage_and_retries_nothing(
 ) -> None:
     session, tab, events, submit = prepare_login(
         monkeypatch,
-        identity_attestations=[True, False],  # clear passes, value gate fails
+        # clear✓, value✗, probe✗(→probe_unavailable), re-clear-verify✗ →
+        # the t_f7be51dd one-retype recovery stops at clear_failed and the
+        # gate rejects with its previous stage.
+        identity_attestations=[True, False, False, False],  # activation fails at both points
         tab_factory=lambda evs: ActivationTab(
             evs, activation_error=RuntimeError("fixture-activation")
         ),
@@ -240,8 +243,9 @@ async def test_activation_failure_keeps_the_existing_stage_and_retries_nothing(
     assert captured.value.stage == "login_input_mismatch"
     submit.click.assert_not_awaited()
     assert session._login_driver._submission is None
-    # Exactly the two planned attempts — activation failure must not loop, and
-    # the flow still reached (and was rejected by) the value attestation.
+    # Exactly the two planned activations — activation failure must not loop,
+    # and the single retype never reached its own activation because the clear
+    # did not verify empty (card t_f7be51dd keeps recovery to one attempt).
     assert tab.bring_to_front_calls == 2
     assert events.count("activate") == 2
     assert events.count("type:identity") == 1
@@ -315,7 +319,9 @@ async def test_page_load_forensics_payload_carries_activation_observations(
     caplog.set_level("INFO")
     session, tab, _, submit = prepare_login(
         monkeypatch,
-        identity_attestations=[True, False],
+        # clear✓, value✗, probe✗(→probe_unavailable), re-clear-verify✗ →
+        # recovery outcome clear_failed rides in the input payload below.
+        identity_attestations=[True, False, False, False],
         tab_factory=lambda evs: ActivationTab(evs, ["hidden", "visible", "hidden", "visible"]),
     )
 

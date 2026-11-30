@@ -236,6 +236,11 @@ class FakeLoginInput(FakeElement):
         assert return_by_value is True
         assert "inputs[0] === this" in script and "this.value === expected" in script
         assert len(arguments) == 2
+        if "expectedLength" in script:
+            # The t_f7be51dd input-state probe also runs on inputs; this fake
+            # models "probe unavailable" with a non-mapping value, and the call
+            # is deliberately not counted as an attestation.
+            return {"result": {"result": {"value": False}}}
         selector, expected = (argument["value"] for argument in arguments)
         valid = (
             selector == self.selector
@@ -1779,7 +1784,18 @@ async def test_reservation_login_rejects_changed_input_before_submission(
 
     assert error.value.stage == stage
     assert submit.clicks == 0
-    assert login_id.clear_calls == password.clear_calls == 0
+    if changed_input == "input_not_delivered":
+        # Card t_f7be51dd: a value that never arrives gets one clear + retype of
+        # that field before the same fail-closed rejection — the healthy field
+        # and the credential POST are untouched.
+        assert login_id.clear_calls == 1
+        # FakeElement.clear wipes typed_values, so the single survivor is the
+        # retype itself — proof the field was re-entered after the clear.
+        assert login_id.typed_values == [reservation_request().credential.login_id]
+        assert password.clear_calls == 0
+        assert login_id.attestations.count(False) == 2  # gate rejected the retype too
+    else:
+        assert login_id.clear_calls == password.clear_calls == 0
     assert session._login_driver._submission is None
 
 

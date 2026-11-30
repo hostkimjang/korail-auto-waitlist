@@ -59,6 +59,10 @@ INPUT_PROBE_VALUE: dict[str, object] = {
     "freshEmpty": True,
     "freshDisabled": False,
     "freshReadOnly": False,
+    # Card t_f7be51dd: expected-vs-actual lengths and a positional count —
+    # against a cleared field the mismatch count equals the expected length.
+    "expectedLength": 15,
+    "mismatchPositions": 15,
 }
 
 
@@ -252,7 +256,9 @@ async def test_frame_move_between_input_and_submit_logs_closed_reload_forensics(
     # because the login document was reloaded underneath the driver. The probe
     # re-read reports a detached handle replaced by a fresh, empty input.
     session, commands = _session_with_forensics_tab(monkeypatch)
-    submit = _prepare_login_form(monkeypatch, session, [True, False, INPUT_PROBE_VALUE])
+    # clear✓, value✗, probe=INPUT_PROBE_VALUE, re-clear-verify✗ → the
+    # t_f7be51dd recovery stops at clear_failed; the gate rejects unchanged.
+    submit = _prepare_login_form(monkeypatch, session, [True, False, INPUT_PROBE_VALUE, False])
     caplog.set_level("INFO")
 
     with pytest.raises(BrowserSourceUnavailable) as captured:
@@ -289,6 +295,11 @@ async def test_frame_move_between_input_and_submit_logs_closed_reload_forensics(
     assert probe["fresh_count"] == 1
     assert probe["fresh_value_length"] == 0
     assert probe["fresh_empty"] is True
+    # Card t_f7be51dd: the payload compares lengths without exposing values,
+    # and the one-retype outcome rides in the same evidence block.
+    assert probe["expected_value_length"] == 15
+    assert probe["mismatch_position_count"] == 15
+    assert attestation["retype"] == {"attempted": True, "outcome": "clear_failed"}
 
     # The forensics line follows the existing failure observation line, in order.
     messages = [row.getMessage() for row in caplog.records]
@@ -551,11 +562,49 @@ def test_input_probe_parser_keeps_lengths_and_flags_only() -> None:
         "fresh_empty": True,
         "fresh_disabled": False,
         "fresh_read_only": False,
+        "expected_value_length": 15,
+        "mismatch_position_count": 15,
     }
     # A password-shaped value never reaches the parser boundary at all.
     assert (
         forensics.parse_input_probe(
             {"result": {"result": {"value": {"freshValueLength": "fixture-secret-8"}}}}
+        )
+        == {}
+    )
+
+
+def test_input_probe_parser_validates_the_t_f7be51dd_numeric_fields() -> None:
+    # Card t_f7be51dd: expected-vs-actual lengths and the positional count are
+    # counts, fail-closed like every other field — booleans, negatives, text
+    # and out-of-range numbers are dropped, not coerced.
+    assert forensics.parse_input_probe(
+        {
+            "result": {
+                "result": {
+                    "value": {
+                        "expectedLength": 10,
+                        "mismatchPositions": 1,
+                    }
+                }
+            }
+        }
+    ) == {"expected_value_length": 10, "mismatch_position_count": 1}
+    assert forensics.parse_input_probe(
+        {"result": {"result": {"value": {"expectedLength": True, "mismatchPositions": 0.5}}}}
+    ) == {"mismatch_position_count": 0}
+    assert (
+        forensics.parse_input_probe(
+            {
+                "result": {
+                    "result": {
+                        "value": {
+                            "expectedLength": -1,
+                            "mismatchPositions": 257,
+                        }
+                    }
+                }
+            }
         )
         == {}
     )

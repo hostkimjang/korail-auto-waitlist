@@ -243,6 +243,42 @@ async def test_unmapped_characters_fall_back_to_text_carrying_key_events() -> No
 
 
 @pytest.mark.asyncio
+async def test_clear_field_dispatches_ctrl_a_chord_and_backspace_without_text() -> None:
+    # Card t_f7be51dd: the single-retype recovery clears with the human gesture
+    # as raw key events. The Ctrl chord must never carry ``text`` (a text-carrying
+    # Ctrl+A would insert an "a" instead of selecting), the chord must bracket
+    # 'a' with Control down/up, and Backspace completes the deletion. No mouse
+    # events, no JS value assignment path.
+    owner, recorder, clock = make_owner(3)
+    element = clickable()
+
+    await owner.clear_field(element)
+
+    sequence = [
+        (
+            str(params["type"]),
+            params.get("key"),
+            params.get("code"),
+            params.get("windowsVirtualKeyCode"),
+            params.get("modifiers"),
+            params.get("text"),
+        )
+        for params, _ in recorder.keyed()
+    ]
+    assert sequence == [
+        ("keyDown", "Control", "ControlLeft", 17, 2, None),
+        ("keyDown", "a", "KeyA", 65, 2, None),
+        ("keyUp", "a", "KeyA", 65, 2, None),
+        ("keyUp", "Control", "ControlLeft", 17, None, None),
+        ("keyDown", "Backspace", "Backspace", 8, None, None),
+        ("keyUp", "Backspace", "Backspace", 8, None, None),
+    ]
+    element.focus.assert_awaited_once()
+    assert recorder.mouse() == []
+    assert clock.now > 0  # physical pacing between the events, not a burst
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seed", list(range(12)))
 async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -> None:
     owner, recorder, _ = make_owner(seed + 1)

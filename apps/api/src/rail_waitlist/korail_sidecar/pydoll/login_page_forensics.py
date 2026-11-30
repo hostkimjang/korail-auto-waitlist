@@ -67,8 +67,13 @@ PAGE_STATE_PROBE_SOURCE: Final[str] = """
 # handle detached from a document whose navigation type says reload, while an
 # SPA re-render keeps the context but swaps the element for an empty one.
 # The password value itself never crosses the boundary — only its length.
+# Card t_f7be51dd widens the probe with the *expected* value (same channel and
+# argument form the value attestation already uses for both credential fields)
+# so a mismatch reports expected-vs-actual lengths and a positional mismatch
+# COUNT. The comparison runs in-page and only numbers return; the raw expected
+# text goes out over a channel that already carried it, never into a log line.
 INPUT_STATE_PROBE_SOURCE: Final[str] = """
-function(selector) {
+function(selector, expected) {
   const out = {};
   const visible = (e) => {
     try {
@@ -105,6 +110,19 @@ function(selector) {
     out.freshEmpty = value.length === 0;
     out.freshDisabled = !!target.disabled;
     out.freshReadOnly = !!target.readOnly;
+    if (typeof expected === 'string') {
+      out.expectedLength = Math.min(expected.length, 256);
+      if (value.length <= 256 && expected.length <= 256) {
+        let mismatches = 0;
+        const span = Math.max(value.length, expected.length);
+        for (let i = 0; i < span; i += 1) {
+          if (value[i] !== expected[i]) {
+            mismatches += 1;
+          }
+        }
+        out.mismatchPositions = mismatches;
+      }
+    }
   }
   return out;
 }
@@ -301,6 +319,9 @@ def parse_input_probe(result: object) -> dict[str, object] | None:
         ("freshCount", "fresh_count"),
         ("globalFreshCount", "global_fresh_count"),
         ("freshValueLength", "fresh_value_length"),
+        # Card t_f7be51dd: lengths and a positional count, never characters.
+        ("expectedLength", "expected_value_length"),
+        ("mismatchPositions", "mismatch_position_count"),
     ):
         count = _count(value.get(key), 256)
         if count is not None:

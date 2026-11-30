@@ -84,9 +84,14 @@ class HumanizedLoginInputPort(Protocol):
     ``None`` keeps the vendor ``humanize`` paths; an owner replaces typing of the
     identity and password fields and the login-button click with per-character key
     events and a curved cursor path (``KORAIL_BROWSER_INPUT_HUMANIZED``).
+    ``clear_field`` empties one field with the same physical-event signature so
+    the single-retype recovery (card t_f7be51dd) never mixes a JS value
+    assignment into the human signature it is trying to preserve.
     """
 
     async def type_text(self, element: Any, text: str) -> None: ...
+
+    async def clear_field(self, element: Any) -> None: ...
 
     async def move_and_click(self, element: Any) -> None: ...
 
@@ -725,38 +730,34 @@ class PydollLoginDomDriver:
         identity_selector = credential.login_method.identity_selector
         password_selector = "input#password[name='password'][type='password']"
         await self._require_input_value(login_id, identity_selector, "", "login_identity_clear")
-        if credential_input is None:
-            await self._port._login_step(
-                "login_identity_input",
-                login_id.type_text(credential.login_id, humanize=True),
-            )
-        else:
-            await self._port._login_step(
-                "login_identity_input",
-                credential_input.type_text(login_id, credential.login_id),
-            )
+        await self._type_credential_field(
+            field="identity", control=login_id, text=credential.login_id
+        )
         await self._require_input_value(password, password_selector, "", "login_password_clear")
-        if credential_input is None:
-            await self._port._login_step(
-                "login_password_input",
-                password.type_text(credential.password, humanize=True),
-            )
-        else:
-            await self._port._login_step(
-                "login_password_input",
-                credential_input.type_text(password, credential.password),
-            )
+        await self._type_credential_field(
+            field="password", control=password, text=credential.password
+        )
         # The deployed failure shape (card t_fe9a7c4b): inputs typed while the tab
         # was hidden, re-rendered empty, rejected at exactly this value gate. One
         # more activation immediately before attestation gives the foreground state
         # a last chance to hold; a still-hidden page fails closed below with the
-        # existing stage code.
+        # existing stage code. Card t_f7be51dd adds the one retype behind that
+        # gate: a wrong field value (the 9-of-10-char vendor-typo shape) clears
+        # and re-types THAT field once before the same fail-closed rejection.
         await self._activate_login_tab("pre_value_attestation")
-        await self._require_input_value(
-            login_id, identity_selector, credential.login_id, "login_input_mismatch"
+        await self._attest_input_value_with_single_retype(
+            login_id,
+            identity_selector,
+            credential.login_id,
+            field="identity",
+            report_positions=True,
         )
-        await self._require_input_value(
-            password, password_selector, credential.password, "login_input_mismatch"
+        await self._attest_input_value_with_single_retype(
+            password,
+            password_selector,
+            credential.password,
+            field="password",
+            report_positions=False,
         )
         # Verified inputs to the click is the second audited tell: the old flow clicked
         # within a fixed few seconds of the form becoming ready. This real dwell draws
@@ -789,9 +790,40 @@ class PydollLoginDomDriver:
         return True
 
     async def _require_input_value(
-        self, control: Any, selector: str, expected: str, stage: str
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        stage: str,
+        *,
+        report_positions: bool = False,
     ) -> None:
         """Attest the live input without returning its value or resetting its state."""
+
+        if not await self._attest_input_value(
+            control, selector, expected, stage, report_positions=report_positions
+        ):
+            raise BrowserSourceUnavailable(stage)
+
+    async def _attest_input_value(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        stage: str,
+        *,
+        report_positions: bool = False,
+        capture: bool = True,
+    ) -> bool:
+        """Run one value attestation; the verdict is the bool, never the value.
+
+        Behavior preserved byte-for-byte from the original ``_require_input_value``
+        (cards t_fe9a7c4b/t_f1dcf1fe): an evaluation error is itself reload
+        evidence and always self-evidences before re-raising through the
+        ``login_step`` stage mapping. ``capture=False`` lets the recovery below
+        re-attest intermediate states without overwriting the failure evidence
+        captured for the rejecting gate.
+        """
 
         try:
             result = await self._port._login_step(
@@ -828,10 +860,22 @@ class PydollLoginDomDriver:
         inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
         if not isinstance(inner, Mapping) or inner.get("value") is not True:
             # A stale or unexpectedly populated form cannot authorize a credential POST.
-            await self._capture_input_forensics(control, selector, stage)
-            raise BrowserSourceUnavailable(stage)
+            if capture:
+                await self._capture_input_forensics(
+                    control, selector, stage, expected=expected, report_positions=report_positions
+                )
+            return False
+        return True
 
-    async def _capture_input_forensics(self, control: Any, selector: str, stage: str) -> None:
+    async def _capture_input_forensics(
+        self,
+        control: Any,
+        selector: str,
+        stage: str,
+        *,
+        expected: str = "",
+        report_positions: bool = False,
+    ) -> None:
         """Best-effort re-read of the failed input; never changes the login verdict.
 
         The probe re-queries the selector from the *current* document and reports
@@ -839,6 +883,11 @@ class PydollLoginDomDriver:
         still connected, how many live inputs a fresh query finds, and the length
         of the fresh value. A cleared field after a re-render and a populated-but-
         different field are told apart without the password ever crossing CDP.
+        Card t_f7be51dd adds the expected-vs-actual lengths and — identity field
+        only (``report_positions``) — a positional mismatch count, so the deployed
+        "10 digits, 9 arrived" shape reads off one log line without any raw text.
+        The expected value rides the same argument channel the value attestation
+        already sends for this field; the payload keeps numbers only.
         """
 
         payload: dict[str, object] = {
@@ -851,17 +900,123 @@ class PydollLoginDomDriver:
             async with asyncio.timeout(min(2.0, self._timeout_seconds)):
                 probe = await control.execute_script(
                     _page_forensics.INPUT_STATE_PROBE_SOURCE,
-                    arguments=[{"value": selector}],
+                    arguments=[{"value": selector}, {"value": expected}],
                     return_by_value=True,
                 )
         except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
             payload["probe_error"] = True
         parsed = _page_forensics.parse_input_probe(probe)
         if parsed is not None:
+            if not report_positions:
+                # The password field proves lengths, never positions: a count of
+                # wrong characters is only safe to publish for the identity field.
+                parsed.pop("mismatch_position_count", None)
             payload["probe"] = parsed
         elif "probe_error" not in payload:
             payload["probe_unavailable"] = True
         self._pending_input_forensics = payload
+
+    async def _type_credential_field(self, *, field: str, control: Any, text: str) -> None:
+        """Type one credential field once through whichever input layer is installed."""
+
+        credential_input = self._credential_input
+        if credential_input is None:
+            await self._port._login_step(
+                f"login_{field}_input", control.type_text(text, humanize=True)
+            )
+        else:
+            await self._port._login_step(
+                f"login_{field}_input", credential_input.type_text(control, text)
+            )
+
+    async def _clear_credential_field(self, *, field: str, control: Any) -> None:
+        """Empty one credential field through whichever input layer is installed."""
+
+        credential_input = self._credential_input
+        if credential_input is None:
+            # Vendor mode restores vendor behavior wholesale: pydoll's own clear.
+            await self._port._login_step(f"login_{field}_clear", control.clear())
+        else:
+            await self._port._login_step(
+                f"login_{field}_clear", credential_input.clear_field(control)
+            )
+
+    async def _attest_input_value_with_single_retype(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        *,
+        field: str,
+        report_positions: bool,
+    ) -> None:
+        """Gate one typed credential field, recovering a mismatch exactly once.
+
+        Card t_f7be51dd (deployed 4a2f5b3 evidence): with the tab verifiably
+        visible, the membership number still attested ``fresh_value_length=9``
+        of 10 — a keystroke lost inside the vendor humanize path's own
+        typo-repair sequence, not a re-render. The recovery deliberately stays
+        narrow:
+
+        * it clears and re-types THIS field once, never resubmitting; the
+          credential POST gate, every existing stage code, the pre-submit dwell
+          and the observer ordering are untouched;
+        * failure evidence is captured BEFORE the field is destroyed, and the
+          retype outcome rides in that same payload;
+        * a mismatch after the retype keeps the pre-existing fail-closed
+          ``login_input_mismatch`` rejection — recovery cannot authorize a
+          credential POST the old gate would have refused twice.
+        """
+
+        stage = "login_input_mismatch"
+        if await self._attest_input_value(
+            control, selector, expected, stage, report_positions=report_positions
+        ):
+            return
+        outcome = await self._retype_credential_field(
+            control, selector, expected, field=field, report_positions=report_positions
+        )
+        if outcome == "recovered":
+            # A recovered field must not leak stale evidence into a later line.
+            self._pending_input_forensics = None
+        else:
+            pending = self._pending_input_forensics
+            if isinstance(pending, dict):
+                pending["retype"] = {"attempted": True, "outcome": outcome}
+        self._event_logger.info("KORAIL login input retype field=%s outcome=%s", field, outcome)
+        if outcome != "recovered":
+            raise BrowserSourceUnavailable(stage)
+
+    async def _retype_credential_field(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        *,
+        field: str,
+        report_positions: bool,
+    ) -> str:
+        """Clear one field and type it again; closed outcome token, never a value."""
+
+        await self._clear_credential_field(field=field, control=control)
+        if not await self._attest_input_value(
+            control, selector, "", f"login_{field}_clear", capture=False
+        ):
+            return "clear_failed"
+        await self._type_credential_field(field=field, control=control, text=expected)
+        # The re-typed value deserves the same foreground guarantee the original
+        # gate got: a hidden tab can lose this attempt the same way it lost the
+        # first one, and the activation observation proves which case happened.
+        await self._activate_login_tab("pre_retype_attestation")
+        reverified = await self._attest_input_value(
+            control,
+            selector,
+            expected,
+            "login_input_mismatch",
+            report_positions=report_positions,
+            capture=False,
+        )
+        return "recovered" if reverified else "still_mismatch"
 
     async def close_submission_observer(self) -> None:
         context = self._submission_context

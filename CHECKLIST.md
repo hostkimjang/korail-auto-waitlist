@@ -1681,6 +1681,34 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   경계/런타임 계열 19개 스위트 1,666건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
   통과. 배포 후 실로그인에서 활성화 후 입력값 보존(`fresh_value_length>0`)과 `login_input_mismatch`
   미반복 여부는 아래 운영 확인 항목으로 남긴다(배포 후 리드 재실행·해석)
+- [x] 로그인 자격증명 1자 유실 복구(t_f7be51dd): 탭 활성화(t_f1dcf1fe) 배포(4a2f5b3) 후 2026-12-01
+  03:44 실측에서 활성화 자체는 성공(`hidden_to_visible=true`)했으나 `login_input_mismatch`가
+  `fresh_value_length=9`(회원번호 `maxlength='10'` 중 1자 유실)로 재현됐다 — 리로드가 아니라 라이브러리
+  humanize 경로(pydoll `_type_text_humanized`의 오타 주입+백스페이스 복구)에서의 키 이벤트 유실이다.
+  입력 계층 복구 계약 추가: 필드별 값 검증 게이트가 불일치를 찾으면 그 필드만 클리어 후 1회 재입력하고
+  게이트를 다시 통과시킨다(제출 재시도 아니고 필드 재입력 1회 한도, 재입력 후에도 불일치하면 기존
+  stage 코드 `login_input_mismatch`·`login_identity_clear`·`login_password_clear` 그대로
+  fail-closed, 자격증명 POST 1회 정책과 제출·활성화 지점 불변). 클리어도 입력과 같은 서명으로 보낸다 —
+  기본(owner) 경로는 Ctrl+A·Backspace raw 키 이벤트, 라이브러리 경로는 pydoll `clear()`, 어느 쪽도
+  클리어 후 같은 검증 JS로 실제로 비었음을 확인한다. 포렌식 확장: 입력 상태 probe가 기대 길이를
+  페이지 안에서만 써서 `expected_value_length`·`mismatch_position_count`(회원번호 필드 한정 위치별
+  불일치 개수, 비밀번호는 길이만·원문과 위치 개수 미채증)를 payload에 추가하고, 복구 결과를
+  `KORAIL login input retype field=… outcome=…`(고정 어휘 recovered/clear_failed/still_mismatch)
+  로그 1줄과 `page_load_failed` 채증 payload의 `input.retype`로 남긴다. 오타 주입 정책 근거 문서화:
+  주입 확률은 pydoll 모듈 상수(~2%)로 인스턴스 설정이 없고 우리 층 humanize(기본
+  `KORAIL_BROWSER_INPUT_HUMANIZED=true`)는 오타를 심지 않으며, 사람이 오타를 내면 눈으로 확인한 뒤
+  고치지만 매크로 자기 오타 복구는 제출 전 확인 단계가 없고 복구 자체가 유실 위험을 가진다는 차이가
+  OPERATIONS/.env.example에 기록돼 있다. mock 회귀: 신규 recovery 7건(1자 유실→재입력→통과,
+  재입력 후 불일치→fail-closed, 비밀번호 원문·길이 외 미노출, 위치 개수는 id 필드 한정 등) +
+  clear 서명/클리어-확인 계약 4건 + 게이트 재실행 무영향 계약 1건 + 기존 로그인 계열 mock 갱신,
+  로그인/포렌식/스텔스/composition/경계/런타임/reserve_once 18개 스위트 1,641건 exit 0, strict mypy
+  185개 파일, Ruff 0.12.12 E/F/I, format ratchet, 컨테이너 전체 스위트(`make verify-api-container`)
+  6,179건 exit 0, `docker compose config --quiet`(dummy 값) 통과. 실재 로그인에서 재입력 복구 성공
+  여부는 아래 운영 확인 항목
+- [ ] 후속 확인(t_f7be51dd): 배포 후 실로그인에서 1자 유실 발생 시 `KORAIL login input retype
+  … outcome=recovered`로 1회 재입력에 recovering 되는지, 재입력으로도 복구 실패 시
+  `outcome=still_mismatch`/`clear_failed`와 `expected_value_length` 대비 `fresh_value_length`·
+  `mismatch_position_count` 패턴이 남는지 운영 로그로 확인(리드 진행)
 - [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
   병합·배포 금지(확정·동기화 후 이 항목 체크)
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인

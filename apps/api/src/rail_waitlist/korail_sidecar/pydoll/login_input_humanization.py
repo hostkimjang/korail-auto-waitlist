@@ -11,8 +11,14 @@ event ordering and intervals without ever touching the railway.
 
 Credentials stay deterministic on purpose: a typo would become a real provider
 submission with a wrong password, so no typo simulation is applied here. The
-70~220ms per-character jitter and 100~300ms curved click path replace the vendor
-``humanize`` paths only for the login identity, password, and login button.
+policy decision behind that (card t_f7be51dd) is recorded in
+``docs/OPERATIONS.md`` under ``KORAIL_BROWSER_INPUT_HUMANIZED``: a human typo is
+an exogenous mistake the human verifies and repairs before submitting, while an
+injected typo is an endogenous fault with no verification step in front of the
+credential POST — and the deployed 2026-12-01 ``fresh_value_length=9`` failure
+was exactly that injected repair losing a key. The 70~220ms per-character
+jitter and 100~300ms curved click path replace the vendor ``humanize`` paths
+only for the login identity, password, and login button.
 """
 
 from __future__ import annotations
@@ -34,9 +40,21 @@ __all__ = (
 DISPATCH_KEY_EVENT_METHOD = "Input.dispatchKeyEvent"
 MOUSE_EVENT_METHOD = "Input.dispatchMouseEvent"
 SHIFT_MODIFIER = 8
+CTRL_MODIFIER = 2
 _SHIFT_KEY_NAME = "Shift"
 _SHIFT_KEY_CODE = "ShiftLeft"
 _SHIFT_KEY_CODE_VALUE = 16
+# Ctrl+A select-all + Backspace is the human clearing gesture the single-retype
+# recovery dispatches (card t_f7be51dd); Backspace is 8, Left Control is 17.
+_CONTROL_KEY_NAME = "Control"
+_CONTROL_KEY_CODE = "ControlLeft"
+_CONTROL_KEY_CODE_VALUE = 17
+_SELECT_ALL_KEY = "a"
+_SELECT_ALL_CODE = "KeyA"
+_SELECT_ALL_KEY_CODE_VALUE = 65
+_BACKSPACE_KEY_NAME = "Backspace"
+_BACKSPACE_KEY_CODE = "Backspace"
+_BACKSPACE_KEY_CODE_VALUE = 8
 
 # Characters the US-layout keyboard only produces while Shift is held. Login
 # identities are digits or e-mail addresses and passwords are alphanumeric with a
@@ -166,6 +184,69 @@ class HumanizedCredentialLoginInput:
             len(text),
             round(elapsed * 1000),
         )
+
+    async def clear_field(self, element: Any) -> None:
+        """Empty the field with the human clearing gesture, as raw key events.
+
+        Ctrl+A selects the whole value regardless of caret position (the caret
+        is unknown after a dropped-backspace typo repair) and Backspace deletes
+        the selection — dispatched through the same ``Input.dispatchKeyEvent``
+        channel as typing, so the login SPA's input model receives real
+        ``input`` events. A JS ``value = ''`` assignment would desync that
+        model from the DOM and poison exactly the re-typed value the recovery
+        is trying to verify (card t_f7be51dd). The control chord carries no
+        ``text`` field: the renderer must run the select-all command, never
+        insert an "a". Idempotent on an already empty field.
+        """
+
+        timing = self._timing
+        await element.focus()
+        await self._dispatch_key(
+            "keyDown",
+            _CONTROL_KEY_NAME,
+            _CONTROL_KEY_CODE,
+            _CONTROL_KEY_CODE_VALUE,
+            modifiers=CTRL_MODIFIER,
+        )
+        await self._sleep(
+            self._rand.uniform(timing.key_hold_min_seconds, timing.key_hold_max_seconds)
+        )
+        await self._dispatch_key(
+            "keyDown",
+            _SELECT_ALL_KEY,
+            _SELECT_ALL_CODE,
+            _SELECT_ALL_KEY_CODE_VALUE,
+            modifiers=CTRL_MODIFIER,
+        )
+        await self._sleep(
+            self._rand.uniform(timing.key_hold_min_seconds, timing.key_hold_max_seconds)
+        )
+        await self._dispatch_key(
+            "keyUp",
+            _SELECT_ALL_KEY,
+            _SELECT_ALL_CODE,
+            _SELECT_ALL_KEY_CODE_VALUE,
+            modifiers=CTRL_MODIFIER,
+        )
+        await self._dispatch_key(
+            "keyUp", _CONTROL_KEY_NAME, _CONTROL_KEY_CODE, _CONTROL_KEY_CODE_VALUE
+        )
+        await self._sleep(
+            self._rand.uniform(timing.char_gap_min_seconds, timing.char_gap_max_seconds)
+        )
+        await self._dispatch_key(
+            "keyDown",
+            _BACKSPACE_KEY_NAME,
+            _BACKSPACE_KEY_CODE,
+            _BACKSPACE_KEY_CODE_VALUE,
+        )
+        await self._sleep(
+            self._rand.uniform(timing.key_hold_min_seconds, timing.key_hold_max_seconds)
+        )
+        await self._dispatch_key(
+            "keyUp", _BACKSPACE_KEY_NAME, _BACKSPACE_KEY_CODE, _BACKSPACE_KEY_CODE_VALUE
+        )
+        self._event_logger.info("KORAIL login input humanized clear gesture=ctrl_a_backspace")
 
     async def move_and_click(self, element: Any) -> None:
         """Curve a 3~5-point cursor path to the element, hover, then click it.

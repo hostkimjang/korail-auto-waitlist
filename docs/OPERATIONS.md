@@ -1371,7 +1371,7 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 `initiator_kind`·`initiator_frame_count`·`initiator_source_scopes`는 빈 스택과 등록되지
 않은 스크립트를 구분하는 닫힌 관측입니다. 출처는 검증한 공개 번들·코레일 origin·
 공식 CDN·제3자·빈 값/불명 범위만 기록합니다. 비동기 stack은 판정용 최대 64프레임과
-출력용 공개 좌표 최대 8개를 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
+출력용 공개 좌표 최대 8개를 구분합니다. `public_bundle_pin_drift`는 공식 CDN의 `/bundle/bundle.<hash>.js` 같은 해시 번들 프레임이 관측되었으나 그 해시가 분류기가 검증한 번들과 다를 때만 `true`입니다. 이 값이 `true`면 좌표 기준 판정은 무력화되며, 해시 문자열이나 URL은 남기지 않고 불리언만 남깁니다. `request_security_header_names`는 요청 header 이름에서 닫힌 목록(`m-token`, `x-dynapath-m-token`)의 존재만 기록하고 값은 남기지 않습니다. 이름이 없는 빈 목록과 header를 수집하지 못해 확인 불가한 `null`을 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
 텍스트·기타·불명만 분류합니다. 완료된 단일 HTTP 200 JSON은 최대 64 KiB를 메모리에서
 한 번 읽어 허용된 인증 결과와 `macro_err1`만 판정한 뒤 폐기합니다. 로그에는 최대 두 단계·
 32개의 필드 이름과 `accepted | rejected | challenge | protection | not_login_result | unavailable`
@@ -1386,9 +1386,8 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.
-요청 본문도 값과 필드 이름을 남기지 않고 부재·해석 불가·무관·부분 로그인·추가 필드 포함·
-정확 로그인이라는 형태만 기록합니다. SPA의 multipart 요청은 64 KiB·32개 필드 이내에서 경계와
-필드 이름만 확인합니다. 기존 필드에 `Device`·`Version`을 더한 정확한 집합은 `exact_login`입니다.
+요청 본문도 값과 필드 이름을 남기지 않고 부재(`absent`)·오류 모양(`invalid`)·미지 형식(`unknown_shape`)·무관(`unrelated`)·부분 로그인(`partial_login`)·추가 필드 포함(`login_with_additions`)·정확 로그인(`exact_login`)이라는 형태만 기록합니다. `unknown_shape`은 본문이 망가진 것이 아니라 형식 자체가 분류기 목록에 없다는 뜻으로, multipart 파일 항목이 닫힌 폼 필드 패턴을 벗어나거나 본문이 불투명한 값인 경우를 포함합니다. 64 KiB·32개 필드 초과, JSON이라고 선언되고 해석에 실패하는 본문, 닫지 못한 multipart 경계는 계속 `invalid`입니다. SPA의 multipart 요청은 64 KiB·32개 필드 이내에서 경계와
+필드 이름만 확인합니다. 기존 필드에 `Device`·`Version`을 더한 정확한 집합은 `exact_login`입니다. 정확한 로그인 필드 집합을 실은 요청은 제출 형태(폼·JSON·multipart)나 검증된 공개 번들의 호출 위치와 무관하게 그 필드 집합만으로 완료된 HTTP 200 JSON 응답을 닫힌 인증 결과로 읽는 대상에 포함됩니다.
 이는 관측용 분류이며, 제출하는 본문과 응답 판정은 변경하지 않습니다.
 
 #### 로그인 보호 거절 증적
@@ -1411,9 +1410,7 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
 docker compose exec korail-browser-adapter python -m rail_waitlist.korail_page_screenshot_probe --url https://www.korail.com/ticket/login --output /logs/korail-browser-adapter/probe.png
 ```
 
-`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다.
-검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있어야 동적 경로를
-`login_submission`으로 분류합니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
+`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다. 원칙은 검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있을 때 동적 경로를 `login_submission`으로 분류하는 것입니다. 예외적으로 경로가 검증되지 않고(`dyna_wrapper` 또는 `official_other`) 좌표 근거도 없을 때만, 완결된 initiator에서 관측한 `handleLogin` 프레임과 정확한 로그인 필드 집합 본문이라는 약한 증적 두 가지가 모두 일치하면 `login_submission`으로 분류합니다. DynaPath 계층이 로그인 wire 경로를 번들의 논리 경로와 다른 불투명한 경로로 우회시키고 번들 해시 교체는 좌표 기준선을 무력화하기 때문이며, 두 증적 중 하나가 없거나 initiator가 불완전하면 적용하지 않습니다. `/dynaPath.do`와 `/dyna/…` 토큰 스크립트 경로군은 `dyna_wrapper`로 기록하고 토큰을 포함한 경로 문자열은 남기지 않습니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
 나타냅니다. `evidence_complete=false`나 불완전한 initiator에는 역할 추정을 적용하지 않습니다.
 과거 요청 묶음 500을 현재 로그인 endpoint의 결과로 소급하지 말고 회원 통합 확인 같은 후속 요청과
 구분합니다. 별도 인증 GET이나 로그인 재제출을 만들지 않습니다.

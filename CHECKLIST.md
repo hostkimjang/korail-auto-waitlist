@@ -166,6 +166,12 @@
   ruff·mypy 통과, 배포 후 실제 로그인 표본 확인은 미완료
 - [x] KORAIL 보호 거절에서 입력칸을 가린 PNG 저장·경로 기록, Chromium 실제 인자 마스킹, 실패 계층 분류를
   모의 테스트로 확인. letsKorail SPA multipart 본문은 필드 집합만 분류하며 제출·보호 판정은 그대로 유지
+- [x] 채증 분류기에 DynaPath 경로군(`dyna_wrapper`)과 미지 본문 형식(`unknown_shape`)을 추가해 정상 로그인
+  POST의 `invalid` 오탐을 분리하고, 번들 pin 불일치를 불리언 경보로, `m-token` 계열 header 이름 존재 여부만
+  값 없이 채증하도록 했다. pin 좌표 무력화 시 역할은 완결된 initiator의 `handleLogin`과 정확 로그인 필드
+  집합이 함께 있을 때만 복원하며, 관련 pytest 292건·ruff·ratchet 통과
+- [ ] 분류기 pin 번들(`fcfd32491c1f6e0b2541`)과 라이브 번들(`4faff098392f70fa629a`)의 callsite 좌표 재도출,
+  실제 보호 거절 채증에서의 `unknown_shape`·header 실재 여부 확인은 운영 표본 대기
 - [ ] 운영 컨테이너에서 공개 화면의 수동 진단과 실제 보호 거절 시 로그 바인드의 마스킹된 PNG 생성 확인.
   이 확인을 위해 철도 계정 로그인을 새로 시도하지 않음
 - [x] Windows 호스트 Chrome 154의 새 임시 profile에서 앞선 actionability 시간 초과를 CDP

@@ -15,7 +15,7 @@ from typing import Any, Protocol, cast
 
 from ...file_logging import sanitize_log_text
 from ..browser_contracts import BrowserSourceUnavailable
-from ..chromium_launch import isolated_test_chromium_arguments
+from ..chromium_launch import chromium_sandbox_arguments
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +185,9 @@ def chromium_launch_argv_text(command: list[str]) -> str:
         "--headless=new",
         "--no-sandbox",
         "--disable-save-password-bubble",
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
         "--disable-sync",
         "--restore-last-session",
         "--profile-directory=Default",
@@ -298,7 +301,7 @@ def configure_chromium_options(
         chromium_options.add_argument("--profile-directory=Default")
         chromium_options.add_argument("--disable-sync")
         chromium_options.add_argument("--restore-last-session")
-    for argument in isolated_test_chromium_arguments():
+    for argument in chromium_sandbox_arguments():
         chromium_options.add_argument(argument)
     set_chromium_binary(chromium_options)
 

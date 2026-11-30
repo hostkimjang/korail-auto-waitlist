@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, call
 
 import pytest
@@ -2017,6 +2018,7 @@ async def test_manual_session_mode_accepts_official_session_from_another_tab(
     else:
         assert await session.ensure_authenticated(_credential()) is True
         confirm_authenticated_search.assert_awaited_once()
+        assert confirm_authenticated_search.await_args is not None
         attempt = confirm_authenticated_search.await_args.args[0]
         assert attempt.post_submit_check_attempted is True
         assert attempt.post_submit_authenticated is True
@@ -2263,6 +2265,7 @@ async def test_restored_profile_session_is_reused_before_submitting_credentials(
     probe.assert_awaited_once_with()
     go_to.assert_not_awaited()
     submit_login_form.assert_not_awaited()
+    assert confirm.await_args is not None
     attempt = confirm.await_args.args[0]
     assert attempt.post_submit_check_attempted is True
     assert attempt.post_submit_authenticated is True
@@ -2762,7 +2765,7 @@ def test_login_failure_layer_priority_contract(kwargs: dict[str, object], expect
         classify_login_failure_layer,
     )
 
-    assert classify_login_failure_layer(**kwargs) == expected
+    assert classify_login_failure_layer(**cast("dict[str, Any]", kwargs)) == expected
 
 
 # --- humanized login entry and pre-submit dwell (t_cc134dc3, t_1b26de04 audit) ---------

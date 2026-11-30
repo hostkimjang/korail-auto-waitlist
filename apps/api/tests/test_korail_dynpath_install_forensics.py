@@ -28,7 +28,7 @@ import asyncio
 import json
 import logging
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -91,6 +91,11 @@ def _pacer() -> _Pacer:
 
 def _evaluate(value: object) -> dict[str, object]:
     return {"result": {"result": {"value": value}}}
+
+
+def _install_section(payload: dict[str, object]) -> dict[str, object]:
+    """Narrow the payload contract's `install` section for asserts (runtime no-op)."""
+    return cast("dict[str, object]", payload["install"])
 
 
 def _lines(marker: str, caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -165,7 +170,8 @@ def test_parse_install_probe_payload_carries_no_free_text() -> None:
     # Only closed typeof tokens and key names may be strings; no function
     # source, URL, or value text ever crosses the boundary.
     for wrapper_field in ("xhr_open", "xhr_send", "window_fetch"):
-        for value in parsed[wrapper_field].values():  # type: ignore[union-attr,index]
+        wrapper = cast("dict[str, object]", parsed[wrapper_field])
+        for value in wrapper.values():
             assert isinstance(value, bool) or isinstance(value, int)
     for key, value in parsed.items():
         if key == "dynapath_window_keys":
@@ -244,7 +250,7 @@ async def test_capture_probe_evaluates_install_then_env_in_one_line(
     assert env_params["returnByValue"] is True
     assert env_params["awaitPromise"] is True
 
-    assert payload["install"]["dp_typeof"] == "object"
+    assert _install_section(payload)["dp_typeof"] == "object"
     assert payload["env"] == ENV_PROBE_PARSED
     assert "capture_errors" not in payload
     (line,) = _lines(PROBE_MARKER, caplog)
@@ -272,7 +278,7 @@ async def test_capture_probe_env_failure_nulls_env_without_touching_install(
         event_logger=MODULE_LOGGER,
     )
     assert payload["env"] is None
-    assert payload["install"]["dp_typeof"] == "object"
+    assert _install_section(payload)["dp_typeof"] == "object"
     assert payload["capture_errors"] == ["env_probe_unreadable"]
     (line,) = _lines(PROBE_MARKER, caplog)
     assert "fixture env transport failure" not in line
@@ -296,7 +302,7 @@ async def test_capture_probe_env_timeout_nulls_env(
         env_timeout_seconds=0.05,
     )
     assert payload["env"] is None
-    assert payload["install"]["dp_typeof"] == "object"
+    assert _install_section(payload)["dp_typeof"] == "object"
     assert payload["capture_errors"] == ["env_probe_unreadable"]
 
 
@@ -328,7 +334,7 @@ async def test_capture_probe_env_keeps_its_own_budget_beyond_the_install_cap(
         env_timeout_seconds=dynpath.DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
     )
     assert payload["env"] == ENV_PROBE_PARSED
-    assert payload["install"]["dp_typeof"] == "object"
+    assert _install_section(payload)["dp_typeof"] == "object"
     assert "capture_errors" not in payload
     (line,) = _lines(PROBE_MARKER, caplog)
     assert '"env": {' in line
@@ -446,10 +452,14 @@ async def test_env_probe_source_runs_in_a_real_renderer() -> None:
     assert parsed is not None
     assert isinstance(parsed["has_focus"], bool)
     assert parsed["visible"] is True
-    assert parsed["raf_count"] >= 2
-    assert 0 < parsed["raf_mean_ms"] <= parsed["raf_max_ms"] <= 2000
-    assert len(parsed["timer_deltas_ms"]) == 4
-    assert all(delta >= 513 for delta in parsed["timer_deltas_ms"])
+    raf_count = cast(int, parsed["raf_count"])
+    raf_mean_ms = cast(float, parsed["raf_mean_ms"])
+    raf_max_ms = cast(float, parsed["raf_max_ms"])
+    timer_deltas = cast("list[float]", parsed["timer_deltas_ms"])
+    assert raf_count >= 2
+    assert 0 < raf_mean_ms <= raf_max_ms <= 2000
+    assert len(timer_deltas) == 4
+    assert all(delta >= 513 for delta in timer_deltas)
 
 
 # ---------------------------------------------------------------------------
@@ -518,15 +528,22 @@ def test_journal_keeps_order_caps_and_counts_overflow() -> None:
     payload = journal.payload()
     assert payload["truncated"] is True
     assert payload["dyna_request_count"] == dynpath.MAX_JOURNAL_ENTRIES + 3
-    assert len(payload["assets"]) == dynpath.MAX_JOURNAL_ENTRIES
-    assert [entry["sequence"] for entry in payload["assets"]] == list(
+    assets = cast("list[dict[str, object]]", payload["assets"])
+    assert len(assets) == dynpath.MAX_JOURNAL_ENTRIES
+    assert [entry["sequence"] for entry in assets] == list(
         range(1, dynpath.MAX_JOURNAL_ENTRIES + 1)
     )
 
 
 def test_journal_sink_never_raises_on_drift() -> None:
     journal = dynpath.DynpathAssetJournal()
-    for event in (None, [], {"params": None}, {"params": {"request": 7}}):
+    drift_events: tuple[object, ...] = (
+        None,
+        [],
+        {"params": None},
+        {"params": {"request": 7}},
+    )
+    for event in drift_events:
         journal.on_request_will_be_sent(event)
     assert journal.payload()["assets"] == []
 
@@ -642,7 +659,7 @@ def _session_with_tab(tab: object) -> _PydollSession:
         True,
         humanized_login_input=False,
     )
-    session._tab = tab  # type: ignore[assignment]
+    session._tab = tab
     return session
 
 

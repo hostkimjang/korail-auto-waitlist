@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "../src/api/client";
 import type { ProviderAccount } from "../src/api/providerAccounts";
+import type { ProviderRuntimeStatus } from "../src/api/providerRuntime";
 import { NewWaitPage, type NewWaitPageProps } from "../src/features/new-wait/NewWaitPage";
 import { OfficialHandoff } from "../src/features/official-handoff/OfficialHandoff";
 
@@ -170,6 +171,44 @@ async function selectStation(user: TestUser, label: string, name: string): Promi
   const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   await user.click(within(listbox).getByRole("option", { name: new RegExp(`^${escapedName}`) }));
 }
+
+const configuredKorailAccount = {
+  provider: "KORAIL" as const,
+  configured: true,
+  enabled: true,
+  loginMethod: "membership_number" as const,
+  maskedLoginId: "ra***er",
+  credentialVersion: 1,
+  lastAuthStatus: "authenticated" as const,
+  lastAuthenticatedAt: null,
+  updatedAt: null,
+} satisfies ProviderAccount;
+
+const reservationSwitchOn = { KORAIL: true, SRT: true } as const;
+
+const releasedRuntime = {
+  provider: "KORAIL" as const,
+  state: "ready" as const,
+  credentialGeneration: "1",
+  createdAgeSeconds: 60,
+  lastVerifiedAgeSeconds: 60,
+  lastUsedAgeSeconds: 60,
+  localReuseRemainingSeconds: 600,
+  locallyReusable: true,
+  prewarmOutcome: "authenticated" as const,
+  protectionHalted: false,
+  nextLoginAttemptSeconds: null,
+} satisfies ProviderRuntimeStatus;
+
+const protectionHeldRuntime = {
+  ...releasedRuntime,
+  state: "cold" as const,
+  credentialGeneration: null,
+  locallyReusable: false,
+  prewarmOutcome: "provider_blocked" as const,
+  protectionHalted: true,
+  nextLoginAttemptSeconds: 900,
+} satisfies ProviderRuntimeStatus;
 
 // 가는 날·출발 시간 범위 기본값은 화면을 여는 KST 시각에 따라 달라진다. 아래 시나리오는 오늘 남은
 // 출발 범위가 1시간보다 짧은 늦은 밤에 여는 상황으로 고정해 기본값 `내일 12:00–18:00`을 전제로 한다.
@@ -1355,5 +1394,117 @@ describe("NewWaitPage behavior", () => {
     await user.click(retry);
     expect(await screen.findByRole("button", { name: "일반실 대기 취소" })).toBeTruthy();
     expect(onComplete).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies a hold that starts while staying on new wait to options and payload, and re-opens automatic reservation after release", async () => {
+    const user = userEvent.setup();
+    const travelDate = seoulDate();
+    const onComplete = vi.fn().mockResolvedValue([]);
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      const parsed = requestUrl(url);
+      if (parsed.pathname.endsWith("/stations")) return response(stationCatalog(parsed.searchParams.get("provider")));
+      if (parsed.pathname.endsWith("/timetables")) {
+        return response([
+          observedSoldOutTimetable(travelDate, "10000000-0000-4000-8000-000000000901"),
+          observedSoldOutTimetable(travelDate, "10000000-0000-4000-8000-000000000903", { train_number: "KTX 903" }),
+        ]);
+      }
+      return response([]);
+    }));
+    const view = (statuses: readonly ProviderRuntimeStatus[]) => (
+      <OwnedNewWait
+        demo={false}
+        onComplete={onComplete}
+        onCancel={vi.fn()}
+        providerAccounts={[configuredKorailAccount]}
+        automaticReservation={reservationSwitchOn}
+        providerRuntimeStatuses={statuses}
+      />
+    );
+    const { rerender } = render(view([releasedRuntime]));
+
+    await selectStation(user, "출발역", "서울");
+    await selectStation(user, "도착역", "부산");
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+
+    const automaticOption = buttonElement(screen.getByRole("button", { name: /자동 예매/ }));
+    expect(automaticOption.disabled).toBe(false);
+    expect(automaticOption.getAttribute("aria-pressed")).toBe("true");
+
+    rerender(view([protectionHeldRuntime]));
+    expect(await screen.findByText(
+      /KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/,
+    )).toBeTruthy();
+    expect(buttonElement(screen.getByRole("button", { name: /자동 예매/ })).disabled).toBe(true);
+    expect(buttonElement(screen.getByRole("button", { name: /알림만 받기/ }))
+      .getAttribute("aria-pressed")).toBe("true");
+
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await screen.findByRole("article", { name: "KTX 901" });
+    await user.click(seatWaitButton("KTX 901", "일반실 취소표 대기"));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    expect(onComplete.mock.calls[0]?.[0].form.reservationPolicy).toBe("notify_only");
+
+    rerender(view([releasedRuntime]));
+    await user.click(screen.getByRole("button", { name: /이전/ }));
+    const reenabled = buttonElement(await screen.findByRole("button", { name: /자동 예매/ }));
+    expect(reenabled.disabled).toBe(false);
+    await user.click(reenabled);
+    expect(reenabled.getAttribute("aria-pressed")).toBe("true");
+
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await screen.findByRole("article", { name: "KTX 903" });
+    await user.click(seatWaitButton("KTX 903", "일반실 취소표 대기"));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(2));
+    expect(onComplete.mock.calls[1]?.[0].form.reservationPolicy).toBe("reserve_once_before_payment");
+  });
+
+  it("sends the evidence-refresh resubmission as notify_only when the hold is observed mid-request", async () => {
+    const user = userEvent.setup();
+    const travelDate = seoulDate();
+    const oldEvidenceId = "10000000-0000-4000-8000-000000000901";
+    const newEvidenceId = "20000000-0000-4000-8000-000000000901";
+    const onComplete = vi.fn()
+      .mockRejectedValueOnce(expiredEvidenceConflict())
+      .mockResolvedValueOnce([{ id: "watch-korail-901-standard" }]);
+    let resolveRefresh: (value: Response) => void = () => undefined;
+    const refreshPromise = new Promise<Response>((resolve) => { resolveRefresh = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      const parsed = requestUrl(url);
+      if (parsed.pathname.endsWith("/stations")) return response(stationCatalog(parsed.searchParams.get("provider")));
+      if (parsed.pathname.endsWith("/seat-status/refresh")) return refreshPromise;
+      return response([observedSoldOutTimetable(travelDate, oldEvidenceId)]);
+    }));
+    const view = (statuses: readonly ProviderRuntimeStatus[]) => (
+      <OwnedNewWait
+        demo={false}
+        onComplete={onComplete}
+        onCancel={vi.fn()}
+        providerAccounts={[configuredKorailAccount]}
+        automaticReservation={reservationSwitchOn}
+        providerRuntimeStatuses={statuses}
+      />
+    );
+    const { rerender } = render(view([releasedRuntime]));
+
+    await selectStation(user, "출발역", "서울");
+    await selectStation(user, "도착역", "부산");
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await screen.findByRole("article", { name: "KTX 901" });
+    await user.click(seatWaitButton("KTX 901", "일반실 취소표 대기"));
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    expect(onComplete.mock.calls[0]?.[0].form.reservationPolicy).toBe("reserve_once_before_payment");
+
+    rerender(view([protectionHeldRuntime]));
+    await act(async () => {
+      resolveRefresh(response([observedSoldOutTimetable(travelDate, newEvidenceId)]));
+      await refreshPromise;
+    });
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(2));
+    expect(onComplete.mock.calls[1]?.[0].train.seat_classes[0]?.registration_evidence_id)
+      .toBe(newEvidenceId);
+    expect(onComplete.mock.calls[1]?.[0].form.reservationPolicy).toBe("notify_only");
   });
 });

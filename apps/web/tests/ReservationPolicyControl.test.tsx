@@ -6,6 +6,7 @@ import { ReservationPolicyControl } from "../src/features/new-wait/ReservationPo
 import {
   canReserveAutomatically,
   defaultReservationPolicy,
+  registrationPolicyForProtection,
 } from "../src/features/new-wait/reservationPolicy";
 
 const configuredKorail = {
@@ -60,6 +61,34 @@ describe("reservation policy control", () => {
     ])).toBe(true);
     // Unknown runtime status (no observation) never blocks.
     expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [])).toBe(true);
+  });
+
+  it("downgrades an in-flight registration to notify-only only while a hold is observed", () => {
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [protectionHeldRuntime],
+    )).toBe("notify_only");
+    // A reusable session of the current credential generation keeps the chosen policy.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment",
+      ["KORAIL"],
+      [configuredKorail],
+      [{ ...protectionHeldRuntime, state: "ready", credentialGeneration: "1", locallyReusable: true }],
+    )).toBe("reserve_once_before_payment");
+    // A hold on a provider outside the registration's selection leaves the policy alone.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment",
+      ["KORAIL"],
+      [configuredKorail],
+      [{ ...protectionHeldRuntime, provider: "SRT" as const }],
+    )).toBe("reserve_once_before_payment");
+    // Unknown runtime status (no observation) never blocks.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [],
+    )).toBe("reserve_once_before_payment");
+    // The guard only downgrades; notify-only never upgrades back.
+    expect(registrationPolicyForProtection("notify_only", ["KORAIL"], [configuredKorail], [])).toBe(
+      "notify_only",
+    );
   });
 
   it("names the protection hold instead of asking to sign in when a hold is active", () => {

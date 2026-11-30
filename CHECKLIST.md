@@ -1587,3 +1587,20 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지
 관측했으며 원인은 미확정입니다. 동일 Pydoll fixture 전체와 Python Playwright의 직접 CDP 검증은 유지합니다.
+
+## 서버 측 보호 대기 예약 게이트 (2026-11-30)
+
+- [x] 결함 확인(t_630068c3 리뷰): 보호 정지 중에도 서버는 관측만 멈추고 예약 생성·제출은 통과함.
+  정지 상태는 `provider_account_management` 내부에서만 참조돼 예약 경로와 연결이 없었음
+- [x] 새 예약 생성 fail-closed: 현재 계정 revision에 보호 정지가 유효하면 공식 운영사 새 대기를
+  409(`provider_protection_conflict` / `protection_halted`)로 bookkeeping 전에 거부하고 정지 기록을
+  남기지 않아 해제 후 재시도 가능. mock 여정은 게이트를 조회하지 않음
+- [x] 예약 제출 fail-closed: 계정 행 lock 안에서 정지가 확인되면 운영사 어댑터를 dispatch하지 않고
+  대기를 `auth_required`(reason=`provider_protection_halted_before_reservation`)로 대기시키며
+  attempt를 만들지 않음. 검증된 재로그인 뒤 인증 복구로 자동 재개되는 것을 계약 테스트로 확인
+- [x] 생성 경로 HTTP 번역(403/409/422)을 공용 모듈로 옮겨 라우터와 composition facade가 같은
+  계약을 공유하도록 하고, 두 모듈의 import 경계·facade 서명 계약을 갱신
+- [x] 문서 동기화: `docs/POLICY_AND_SAFETY.md`(자동화와 보호 조치), `docs/OPERATIONS.md`(보호 정지
+  운영 절차)에 서버 측 게이트 동작과 자동 재개 근거를 기록
+- [ ] 배포 후 실 운영사에서 보호 정지 계정에 409 응답과 보호 해제 뒤 자동 재개가 실제로 동작하는지
+  운영 확인(로그인·예매를 건드리지 않는 범위에서)

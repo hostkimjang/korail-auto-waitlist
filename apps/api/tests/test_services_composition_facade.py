@@ -70,7 +70,6 @@ SCRIPT_CONSUMERS = {
 }
 HTTP_STATUS_BY_WRAPPER = {
     "_ensure_focused_observation_capacity": Counter({409: 1}),
-    "create_watch": Counter({403: 1, 409: 1, 422: 1}),
     "find_watch": Counter({404: 1}),
     "apply_watch_transition": Counter({409: 1}),
     "transition_watch": Counter({404: 1}),
@@ -79,9 +78,9 @@ HTTP_STATUS_BY_WRAPPER = {
     "update_watch": Counter({404: 1, 409: 1, 422: 1}),
     "validate_channel_ids": Counter({422: 1}),
 }
-IMPORT_SIGNATURE = (82, "29fa108182ad029396ab10758fe4e4f7d9547d2548f9bfbb68b2ebe73c5a66e7")
+IMPORT_SIGNATURE = (81, "da794205b731d2b9525d1054fc5634ba55662d71d86475b02fc565b9b7186bad")
 RUNTIME_SURFACE_SIGNATURES = {
-    "public": (92, "724fc33072b9aa08db8d1fb7c387b12b7f288cdc9224ebede31681338ed48688"),
+    "public": (91, "e65192911831e533067db5390df8b3fb4da238d4bac4de447c1c5401d399c072"),
     "private": (3, "cb020d1b0edd793bebab0d36e625a827de27f02d392410bbe2c48d499ea43a76"),
 }
 CANONICAL_CALLS_BY_WRAPPER = {
@@ -92,7 +91,7 @@ CANONICAL_CALLS_BY_WRAPPER = {
     "create_watch": (
         "rail_waitlist.watch_management.create_application.WatchCreateDependencies",
         "rail_waitlist.watch_management.create_application.create_watch",
-        "rail_waitlist.watch_management.schemas.RegistrationEvidenceConflictDetail",
+        "rail_waitlist.watch_management.create_http_errors.watch_create_http_exception",
         "rail_waitlist.provider_registry.application.get_timetable_provider",
     ),
     "find_watch": ("rail_waitlist.watch_management.lookup_application.find_watch",),

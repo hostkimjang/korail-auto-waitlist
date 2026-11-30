@@ -46,6 +46,9 @@ from .provider_account_management.auth_recovery_application import (
 from .provider_account_management.auth_recovery_application import (
     resume_watches_after_verified_provider_login as resume_provider_login_watches_application,
 )
+from .provider_account_management.protection_gate import (
+    provider_protection_halted,
+)
 from .provider_circuit.application import (
     get_or_create_provider_circuit as get_or_create_provider_circuit_application,
 )
@@ -114,15 +117,16 @@ from .ui_preferences.application import (
 )
 from .watch_management.create_application import (
     WatchCreateDependencies,
-    WatchCreateForbidden,
-    WatchCreateValidationError,
-    WatchRegistrationEvidenceExpired,
 )
 from .watch_management.create_application import create_watch as create_watch_application
+from .watch_management.create_http_errors import (
+    WATCH_CREATE_HTTP_ERRORS,
+    watch_create_http_exception,
+)
 from .watch_management.lookup_application import WatchLookupNotFound
 from .watch_management.lookup_application import find_watch as find_watch_application
 from .watch_management.models import ReservationAttempt, SeatObservation, Watch, WatchCandidate
-from .watch_management.schemas import RegistrationEvidenceConflictDetail, WatchCreate, WatchUpdate
+from .watch_management.schemas import WatchCreate, WatchUpdate
 from .watch_management.transition_application import (
     WatchTransitionDependencies,
     WatchTransitionRejected,
@@ -191,6 +195,7 @@ async def create_watch(
         get_idempotent_resource=get_idempotent_resource,
         ensure_focused_observation_capacity=_ensure_focused_observation_capacity,
         experimental_rail_enabled=_experimental_rail_enabled,
+        provider_protection_halted=provider_protection_halted,
         validate_channel_ids=validate_channel_ids,
         build_watch_dedupe_key=build_watch_dedupe_key,
         official_booking_url_for_provider=lambda provider: get_timetable_provider(
@@ -207,16 +212,8 @@ async def create_watch(
             idempotency_key,
             dependencies=dependencies,
         )
-    except WatchCreateForbidden as error:
-        raise HTTPException(403, str(error)) from None
-    except WatchCreateValidationError as error:
-        raise HTTPException(422, str(error)) from None
-    except WatchRegistrationEvidenceExpired as error:
-        conflict = RegistrationEvidenceConflictDetail(
-            reason="expired",
-            message=str(error),
-        )
-        raise HTTPException(status_code=409, detail=conflict.model_dump()) from None
+    except WATCH_CREATE_HTTP_ERRORS as error:
+        raise watch_create_http_exception(error) from None
 
 
 async def find_watch(session: AsyncSession, watch_id: str) -> Watch:

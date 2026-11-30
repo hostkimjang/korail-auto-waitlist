@@ -173,6 +173,14 @@ def make_transition(
             False,
         ),
         (
+            "provider_protection_halted_before_reservation",
+            None,
+            "seat_found",
+            "seat_found",
+            "provider_login_reverified_before_reservation",
+            False,
+        ),
+        (
             "provider_account_provider_blocked_before_observation",
             None,
             "observed",

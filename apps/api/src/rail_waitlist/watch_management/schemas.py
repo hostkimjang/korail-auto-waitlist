@@ -39,6 +39,13 @@ class RegistrationEvidenceConflictDetail(ApiModel):
     message: str = Field(min_length=1, max_length=240)
 
 
+class ProviderProtectionConflictDetail(ApiModel):
+    code: Literal["provider_protection_conflict"] = "provider_protection_conflict"
+    reason: Literal["protection_halted"] = "protection_halted"
+    provider: Provider
+    message: str = Field(min_length=1, max_length=240)
+
+
 class WatchCandidateCreate(ApiModel):
     train_number: str = Field(min_length=1, max_length=40)
     departure_at: datetime

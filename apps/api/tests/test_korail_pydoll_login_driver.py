@@ -1817,6 +1817,44 @@ async def test_manual_session_mode_preserves_provider_limits_from_official_probe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [BrowserProtectionDetected(), BrowserRateLimited()],
+    ids=("protected", "rate-limited"),
+)
+async def test_in_place_failure_observation_without_a_submission_owner_keeps_the_original_error(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    # Owner-absence contract (integration regression, wt/deploy-login-fix @ e80061d): the
+    # in-place official probe can fail with a protection or rate-limit verdict while no
+    # credential POST ever opened a submission owner. The failure observation must skip
+    # itself in that state and re-raise the provider error unchanged instead of surfacing
+    # an AttributeError from owner.diagnostics().
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        False,
+        manual_session_only=True,
+    )
+    session._tab = SimpleNamespace(go_to=AsyncMock())
+    monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(side_effect=error),
+    )
+    monkeypatch.setattr(session, "_submit_login_form", AsyncMock(return_value=True))
+    assert session._login_driver._submission is None
+
+    with pytest.raises(type(error)) as raised:
+        await session._authenticate_in_place(_credential())
+
+    assert raised.value is error
+    assert session._login_driver._submission is None
+
+
+@pytest.mark.asyncio
 async def test_manual_session_mode_accepts_existing_authenticated_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

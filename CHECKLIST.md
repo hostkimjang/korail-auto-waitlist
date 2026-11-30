@@ -1623,6 +1623,20 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   재현. OS의 빈 loopback 포트를 명시하고 Windows 관련 766건·strict mypy 172개 파일 및 Linux의
   점유 포트 회피 계약 검증 통과. 실제 Chromium 2개의 PID·포트·target 분리와 한쪽 종료 후 다른 쪽의
   CDP 응답 유지, 최종 프로세스·listener 정리 확인. CI 시간 초과와의 직접 인과관계는 미확정
+- [x] CDP 스텔스(t_58223c04): 격리 Chromium과 loopback mock의 `Error.prepareStackTrace` 트랩으로
+  발신 로그 대비 검증. 수정 전 연결은 evaluate 예외 직렬화 때 빈 스크립트 URL 프레임을 트랩에
+  남기고(발동), 수정 후 Document-start 정화 스크립트는 페이지 URL 프레임만 남깁니다(미발동). evaluate
+  예외 프레임 0건, 탭 회전 때 remove/re-add 회수, 로그인 경로 `Runtime.enable`·`Log.enable` 미발송
+  계약을 pytest(mock 전용, 철도 무접촉)로 고정. 컨테이너 전체 스위트와 ruff·mypy 통과
+- [x] CDP 스텔스 리뷰 보완(t_58223c04): `KORAIL_BROWSER_CDP_STEALTH`(기본 켬, `.env`에 `false` 기록 후
+  어댑터 재생성으로 무력화; compose가 어댑터 컨테이너로 값을 전달) 운영 스위치 + 롤백 절차(OPERATIONS)와
+  잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled` 표시·eval 프레임 과잉 제거) 기록,
+  보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가. POLICY 개정 문구('사용자와 같은
+  행동은 허용' 원칙)는 문서 카드 t_fb19d3ae 소관으로 이 브랜치는 POLICY_AND_SAFETY.md를 수정하지 않음
+- [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
+  병합·배포 금지(확정·동기화 후 이 항목 체크)
+- [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인
+  (배포 후 리드 실로그인 실험. mock 계약만으로는 실로그인 성공을 주장하지 않음)
 
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지

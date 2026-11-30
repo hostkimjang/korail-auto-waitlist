@@ -433,6 +433,9 @@ services:
       # "지원되지 않는 플래그" 배너(뷰포트 델타 신호)를 띄우므로 true opt-in만 추가합니다.
       # Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 true로 설정합니다.
       KORAIL_BROWSER_DISABLE_SANDBOX: "${KORAIL_BROWSER_DISABLE_SANDBOX:-false}"
+      # CDP evaluate 흔적 사전 정화 스텔스(t_58223c04) 운영 킬 스위치. false면 Document-start
+      # 주입을 건너뛴다. 잘못된 값은 어댑터 기동 실패(fail-loud). 롤백 절차: docs/OPERATIONS.md.
+      KORAIL_BROWSER_CDP_STEALTH: "${KORAIL_BROWSER_CDP_STEALTH:-true}"
       KORAIL_NOVNC_ENABLED: "false"
       KORAIL_NOVNC_INPUT_ENABLED: "false"
       DISPLAY: :99

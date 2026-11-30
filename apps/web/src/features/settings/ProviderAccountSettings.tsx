@@ -12,10 +12,14 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
-  isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
   type ProviderRuntimeStatusLoadState,
 } from "./providerRuntimeStatus";
+import {
+  currentCredentialVersionOf,
+  isRuntimeReusableForCredential,
+  protectionRequiresLogin,
+} from "../../shared/lib/providerProtection";
 import "./providerRuntimeStatus.css";
 
 export interface ProviderAccountSettingsProps {
@@ -215,9 +219,7 @@ export function ProviderAccountSettings({
       {(["KORAIL", "SRT"] as const).map((provider) => {
         const account = accounts.find((item) => item.provider === provider) ?? emptyAccount(provider);
         const runtimeStatus = runtimeStatuses.find((item) => item.provider === provider) ?? null;
-        const currentCredentialVersion = account.configured && account.enabled
-          ? account.credentialVersion
-          : null;
+        const currentCredentialVersion = currentCredentialVersionOf(account);
         const verifiedRuntimeStatus = effectiveRuntimeLoadState === "ready"
           ? runtimeStatus
           : null;
@@ -232,14 +234,16 @@ export function ProviderAccountSettings({
                 : { label: "상태 확인 전", tone: "pending" as const };
         const runtimeReusable = verifiedRuntimeStatus !== null
           && isRuntimeReusableForCredential(verifiedRuntimeStatus, currentCredentialVersion);
+        const protectionHold = protectionRequiresLogin(verifiedRuntimeStatus, currentCredentialVersion);
         const isPending = pendingProvider === provider;
         const isEditing = editing === provider || !account.configured;
         const draft = drafts[provider];
         const loginField = loginFieldContract(draft.loginMethod);
-        // 저장된 확인 이력은 현재 세션의 연결 여부를 보증하지 않는다.
-        const statusTone = !account.configured || account.lastAuthStatus === "authenticated"
-          ? "is-empty"
-          : "is-warning";
+        // 저장된 확인 이력은 현재 세션의 연결 여부를 보증하지 않는다. 운영사 보호가
+        // 재사용 가능한 세션 없이 진행 중이면 "로그인 성공" 이력은 우선순위를 잃고
+        // 보류 상태로 표시한다(상주 세션 패널과 동일한 판정).
+        const loginVerified = account.lastAuthStatus === "authenticated" && !protectionHold;
+        const statusTone = !account.configured || loginVerified ? "is-empty" : "is-warning";
         return (
           <section className="provider-account-card" key={provider} aria-labelledby={`provider-account-${provider}`}>
             <header>
@@ -247,8 +251,10 @@ export function ProviderAccountSettings({
               <div>
                 <h3 id={`provider-account-${provider}`}>{providerLabels[provider]} 계정</h3>
                 <span className={`provider-account-status ${statusTone}`}>
-                  {account.lastAuthStatus === "authenticated" ? <CheckCircle weight="fill" aria-hidden="true" /> : <WarningCircle weight="fill" aria-hidden="true" />}
-                  {account.configured ? `마지막 확인: ${statusLabels[account.lastAuthStatus]}` : "연결 안 됨"}
+                  {loginVerified ? <CheckCircle weight="fill" aria-hidden="true" /> : <WarningCircle weight="fill" aria-hidden="true" />}
+                  {account.configured
+                    ? (protectionHold ? "운영사 보호 대기 · 로그인 확인 보류" : `마지막 확인: ${statusLabels[account.lastAuthStatus]}`)
+                    : "연결 안 됨"}
                 </span>
               </div>
             </header>

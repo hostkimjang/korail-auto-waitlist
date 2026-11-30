@@ -1,8 +1,24 @@
 import type { ProviderAccount, RailProvider } from "../../api/providerAccounts";
 import type { AutomaticReservationAvailability } from "../../api/providerCapabilities";
+import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
 import type { ReservationPolicy } from "../../domain/reservationPolicy";
+import {
+  currentCredentialVersionOf,
+  protectionRequiresLogin,
+} from "../../shared/lib/providerProtection";
 
 export type { ReservationPolicy } from "../../domain/reservationPolicy";
+
+function protectionHeldFor(
+  provider: RailProvider,
+  accounts: ReadonlyArray<ProviderAccount>,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus>,
+): boolean {
+  return protectionRequiresLogin(
+    runtimeStatuses.find((item) => item.provider === provider),
+    currentCredentialVersionOf(accounts.find((item) => item.provider === provider)),
+  );
+}
 
 /** Selected providers whose installation-wide reservation switch is off or not yet known. */
 export function providersWithoutAutomaticReservation(
@@ -12,15 +28,25 @@ export function providersWithoutAutomaticReservation(
   return selectedProviders.filter((provider) => availability?.[provider] !== true);
 }
 
+/**
+ * Selected providers whose login cannot be trusted right now. `lastAuthStatus`
+ * is a stored historical fact and can stay `authenticated` while the operator
+ * protection hold has already halted logins and observation, so a live hold
+ * outranks it and fails closed to "needs login".
+ */
 export function providersNeedingAccountLogin(
   selectedProviders: ReadonlyArray<RailProvider>,
   accounts: ReadonlyArray<ProviderAccount>,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus> = [],
 ): RailProvider[] {
   return selectedProviders.filter((provider) => {
     const account = accounts.find((item) => item.provider === provider);
-    return !(account?.configured === true
+    if (!(account?.configured === true
       && account.enabled
-      && account.lastAuthStatus === "authenticated");
+      && account.lastAuthStatus === "authenticated")) {
+      return true;
+    }
+    return protectionHeldFor(provider, accounts, runtimeStatuses);
   });
 }
 
@@ -32,18 +58,20 @@ export function canReserveAutomatically(
   selectedProviders: ReadonlyArray<RailProvider>,
   accounts: ReadonlyArray<ProviderAccount>,
   availability: AutomaticReservationAvailability | null,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus> = [],
 ): boolean {
   return selectedProviders.length > 0
     && providersWithoutAutomaticReservation(selectedProviders, availability).length === 0
-    && providersNeedingAccountLogin(selectedProviders, accounts).length === 0;
+    && providersNeedingAccountLogin(selectedProviders, accounts, runtimeStatuses).length === 0;
 }
 
 export function defaultReservationPolicy(
   selectedProviders: ReadonlyArray<RailProvider>,
   accounts: ReadonlyArray<ProviderAccount>,
   availability: AutomaticReservationAvailability | null,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus> = [],
 ): ReservationPolicy {
-  return canReserveAutomatically(selectedProviders, accounts, availability)
+  return canReserveAutomatically(selectedProviders, accounts, availability, runtimeStatuses)
     ? "reserve_once_before_payment"
     : "notify_only";
 }

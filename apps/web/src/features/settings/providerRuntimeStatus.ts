@@ -42,16 +42,6 @@ export function providerRuntimeStatusPresentation(
   return { label: "재검증 예정", tone: "warning" };
 }
 
-export function isRuntimeReusableForCredential(
-  status: ProviderRuntimeStatus,
-  currentCredentialVersion: number | null,
-): boolean {
-  return status.state === "ready"
-    && status.locallyReusable
-    && currentCredentialVersion !== null
-    && status.credentialGeneration === String(currentCredentialVersion);
-}
-
 function formatRoundedDuration(seconds: number): string {
   if (seconds < 60) return "1분 이내";
   const minutes = Math.round(seconds / 60);

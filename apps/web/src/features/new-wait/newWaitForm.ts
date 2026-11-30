@@ -1,5 +1,6 @@
 import type { ProviderAccount, RailProvider } from "../../api/providerAccounts";
 import type { AutomaticReservationAvailability } from "../../api/providerCapabilities";
+import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
 import type { ReservationPolicy } from "../../domain/reservationPolicy";
 import { defaultReservationPolicy } from "./reservationPolicy";
 import { halfHourBoundaryValue } from "./timeRange";
@@ -29,6 +30,8 @@ export interface CreateInitialNewWaitFormOptions {
   demo: boolean;
   providerAccounts: ReadonlyArray<ProviderAccount>;
   automaticReservation: AutomaticReservationAvailability | null;
+  /** Empty means "not observed yet" and never changes the default policy. */
+  providerRuntimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
   demoOriginNodeId: string | null;
   demoDestinationNodeId: string | null;
   now: Date;
@@ -38,6 +41,8 @@ export interface ToggleNewWaitProviderOptions {
   demo: boolean;
   providerAccounts: ReadonlyArray<ProviderAccount>;
   automaticReservation: AutomaticReservationAvailability | null;
+  /** Empty means "not observed yet" and never changes the default policy. */
+  providerRuntimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
   reservationPolicyManuallySelected: boolean;
 }
 
@@ -132,6 +137,7 @@ export function createInitialNewWaitForm({
   demo,
   providerAccounts,
   automaticReservation,
+  providerRuntimeStatuses = [],
   demoOriginNodeId,
   demoDestinationNodeId,
   now,
@@ -153,7 +159,7 @@ export function createInitialNewWaitForm({
     channels: ["web_push", "telegram"],
     reservationPolicy: demo
       ? "notify_only"
-      : defaultReservationPolicy(["KORAIL"], providerAccounts, automaticReservation),
+      : defaultReservationPolicy(["KORAIL"], providerAccounts, automaticReservation, providerRuntimeStatuses),
   };
 }
 
@@ -202,6 +208,7 @@ export function toggleNewWaitProvider(
     demo,
     providerAccounts,
     automaticReservation,
+    providerRuntimeStatuses = [],
     reservationPolicyManuallySelected,
   }: ToggleNewWaitProviderOptions,
 ): NewWaitForm {
@@ -210,7 +217,7 @@ export function toggleNewWaitProvider(
     : [...form.providers, provider];
   const defaultPolicy = demo
     ? "notify_only"
-    : defaultReservationPolicy(selected, providerAccounts, automaticReservation);
+    : defaultReservationPolicy(selected, providerAccounts, automaticReservation, providerRuntimeStatuses);
   const reservationPolicy = reservationPolicyManuallySelected
     && !(form.reservationPolicy === "reserve_once_before_payment" && defaultPolicy === "notify_only")
     ? form.reservationPolicy

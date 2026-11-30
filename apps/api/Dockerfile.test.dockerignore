@@ -1,0 +1,29 @@
+# Allowlist for `docker build -f apps/api/Dockerfile.test .` (context = repo
+# root). Keep this in sync with the COPY lines in Dockerfile.test.
+*
+!compose.yml
+!compose.korail-gui.yml
+!.env.example
+!infra
+!infra/docker
+!infra/docker/**
+!apps
+!apps/api
+!apps/api/pyproject.toml
+!apps/api/uv.lock
+!apps/api/README.md
+!apps/api/alembic.ini
+!apps/api/ruff-format-legacy.txt
+!apps/api/Dockerfile
+!apps/api/Dockerfile.browser
+!apps/api/migrations
+!apps/api/migrations/**
+!apps/api/src
+!apps/api/src/**
+!apps/api/scripts
+!apps/api/scripts/**
+!apps/api/tests
+!apps/api/tests/**
+!apps/web
+!apps/web/scripts
+!apps/web/scripts/run-fullstack-e2e.mjs

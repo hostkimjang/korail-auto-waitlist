@@ -1399,7 +1399,14 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
     tab_selector: str,
     identity_selector: str,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    # The login form contract in this file is input-mode independent; the humanized
+    # raw-CDP input contract is pinned in tests/test_korail_pydoll_login_input_humanization.py.
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement(login_method.value)
     login_id = FakeLoginInput(identity_selector)
@@ -1467,7 +1474,12 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
 async def test_login_submit_waits_for_method_tab_to_render_then_clicks_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("membership_number")
     login_id = FakeLoginInput(KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector)
@@ -1532,7 +1544,12 @@ async def test_login_submit_fails_closed_when_method_tab_never_becomes_unique(
 async def test_session_in_place_login_submits_once_without_navigation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("membership_number")
     login_id = FakeLoginInput(KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector)
@@ -1591,7 +1608,12 @@ async def test_session_in_place_login_submits_once_without_navigation(
 async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("phone")
     login_id = FakeLoginInput(KorailLoginMethod.PHONE.identity_selector)
@@ -1651,7 +1673,12 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
 async def test_session_accepts_official_session_before_login_header_hydrates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("phone")
     login_id = FakeLoginInput(KorailLoginMethod.PHONE.identity_selector)
@@ -1718,7 +1745,12 @@ async def test_reservation_login_rejects_changed_input_before_submission(
     changed_input: str,
     stage: str,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/login", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/login",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     identity_selector = KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector
     login_id = FakeLoginInput(identity_selector)
     password = FakeLoginInput("input#password[name='password'][type='password']")

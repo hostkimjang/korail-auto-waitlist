@@ -84,6 +84,49 @@ def test_build_browser_client_forwards_dialog_auto_action_setting(
     assert captured["auto_handle_dialogs"] is True
 
 
+def test_build_browser_client_forwards_input_humanized_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(
+        "rail_waitlist.korail_pydoll_browser.PydollKorailBrowserClient",
+        FakeClient,
+    )
+    monkeypatch.setenv("KORAIL_BROWSER_GUI_ENABLED", "false")
+    monkeypatch.delenv("KORAIL_RESERVATION_DIALOG_AUTO_ACTION_ENABLED", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_INPUT_HUMANIZED", raising=False)
+
+    def build() -> None:
+        runtime.build_browser_client(
+            runtime.KorailBrowserEngine.PYDOLL,
+            page_url="https://www.korail.com/ticket/search/general",
+            timeout_seconds=25,
+            allow_fullstack_fixture=False,
+        )
+
+    build()
+    assert captured["humanized_login_input"] is True
+
+    monkeypatch.setenv("KORAIL_BROWSER_INPUT_HUMANIZED", "true")
+    build()
+    assert captured["humanized_login_input"] is True
+
+    monkeypatch.setenv("KORAIL_BROWSER_INPUT_HUMANIZED", "false")
+    build()
+    assert captured["humanized_login_input"] is False
+
+    monkeypatch.setenv("KORAIL_BROWSER_INPUT_HUMANIZED", "0")
+    with pytest.raises(RuntimeError, match="KORAIL_BROWSER_INPUT_HUMANIZED must be true or false"):
+        build()
+
+
 def test_dedicated_profile_builds_a_manual_session_only_client(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

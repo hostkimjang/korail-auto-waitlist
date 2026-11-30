@@ -29,6 +29,7 @@ PUBLIC_SYMBOLS = {
     "ExactVisibleReader",
     "KorailCredentialInput",
     "KorailLoginMethod",
+    "HumanizedLoginInputPort",
     "LoginAttemptState",
     "LoginExecuteScript",
     "LoginGoTo",

@@ -304,6 +304,8 @@ def test_pydoll_engine_factory_and_probe_are_selected_without_network(
             "manual_session_only": False,
             # Only a dedicated automatic profile can restore an official session cookie.
             "probe_restored_session": False,
+            # Humanized raw-CDP login input is on by default (env default, no override here).
+            "humanized_login_input": True,
         }
     ]
     asyncio.run(selected_probe())

@@ -35,6 +35,7 @@ __all__ = [
     "Callable",
     "ExactTextWaiter",
     "ExactVisibleReader",
+    "HumanizedLoginInputPort",
     "KorailCredentialInput",
     "KorailLoginMethod",
     "LoginAttemptState",
@@ -73,6 +74,19 @@ PRE_SUBMIT_DWELL_MAX_SECONDS = 40.0
 class LoginAttemptState(Protocol):
     post_submit_check_attempted: bool
     post_submit_authenticated: bool
+
+
+class HumanizedLoginInputPort(Protocol):
+    """Raw CDP Input dispatch that rebuilds human typing/click signatures.
+
+    ``None`` keeps the vendor ``humanize`` paths; an owner replaces typing of the
+    identity and password fields and the login-button click with per-character key
+    events and a curved cursor path (``KORAIL_BROWSER_INPUT_HUMANIZED``).
+    """
+
+    async def type_text(self, element: Any, text: str) -> None: ...
+
+    async def move_and_click(self, element: Any) -> None: ...
 
 
 @dataclass
@@ -187,6 +201,7 @@ class PydollLoginDomDriver:
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
         capture_protection_screenshot: Callable[[], Awaitable[str | None]] | None = None,
+        credential_input: HumanizedLoginInputPort | None = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -208,6 +223,7 @@ class PydollLoginDomDriver:
         self._observe_submission = observe_submission
         self._manual_session_only = manual_session_only
         self._probe_restored_session = probe_restored_session
+        self._credential_input = credential_input
         self._submission_context: (
             _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission] | None
         ) = None
@@ -544,19 +560,32 @@ class PydollLoginDomDriver:
         if controls is None:
             return False
         login_id, password, submit = controls
+        credential_input = self._credential_input
 
         identity_selector = credential.login_method.identity_selector
         password_selector = "input#password[name='password'][type='password']"
         await self._require_input_value(login_id, identity_selector, "", "login_identity_clear")
-        await self._port._login_step(
-            "login_identity_input",
-            login_id.type_text(credential.login_id, humanize=True),
-        )
+        if credential_input is None:
+            await self._port._login_step(
+                "login_identity_input",
+                login_id.type_text(credential.login_id, humanize=True),
+            )
+        else:
+            await self._port._login_step(
+                "login_identity_input",
+                credential_input.type_text(login_id, credential.login_id),
+            )
         await self._require_input_value(password, password_selector, "", "login_password_clear")
-        await self._port._login_step(
-            "login_password_input",
-            password.type_text(credential.password, humanize=True),
-        )
+        if credential_input is None:
+            await self._port._login_step(
+                "login_password_input",
+                password.type_text(credential.password, humanize=True),
+            )
+        else:
+            await self._port._login_step(
+                "login_password_input",
+                credential_input.type_text(password, credential.password),
+            )
         await self._require_input_value(
             login_id, identity_selector, credential.login_id, "login_input_mismatch"
         )
@@ -582,7 +611,12 @@ class PydollLoginDomDriver:
         try:
             submission.arm()
             await _pacing.record_login_submission()
-            await self._port._login_step("login_submit", submit.click(humanize=True))
+            if credential_input is None:
+                await self._port._login_step("login_submit", submit.click(humanize=True))
+            else:
+                await self._port._login_step(
+                    "login_submit", credential_input.move_and_click(submit)
+                )
         except BaseException:
             await self.close_submission_observer()
             raise

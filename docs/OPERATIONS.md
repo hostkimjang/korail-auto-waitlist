@@ -554,6 +554,18 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 전체 서비스를 운영 스크립트로 다시 빌드·생성합니다. 기존예약 선택, 다중 대화상자, 제목·본문·버튼 구조를
 확인할 수 없는 대화상자에는 이 설정을 적용하지 않습니다.
 
+`KORAIL_BROWSER_INPUT_HUMANIZED`(기본 `true`)는 pydoll 엔진의 로그인에서 회원번호·비밀번호 입력과
+로그인 버튼 클릭을 라이브러리 humanize 대신 raw CDP 이벤트로 인간의 특징을 다시 만들어 전송할지를
+정하는 sidecar 전역값입니다. 켜 두면 문자당 70~220ms 랜덤 간격의 키 입력, 문자별 짧은 키 누름 유지,
+대문자·Shift 기호의 물리적 Shift 입력, 로그인 버튼 클릭 전 3~5포인트 곡선 마우스 경로와 hover가
+추가됩니다. 수동 로그인은 성공하고 CDP 합성 로그인은 `marker_code_8002`로 차단되는 현상에서 입력
+이벤트 서명을 분리하기 위한 변경이며, 실제 운영사 판정(8002 해제 여부)은 배포 후 운영 확인 전입니다.
+이벤트 순서·간격 계약은 mock CDP 수신 계약 pytest로 고정했고 철도 계정에는 손을 대지 않았습니다.
+라이브러리 humanize 경로로 되돌릴 때만 정확한 `false`를 지정하고, 값이 `true`·`false`가 아니면
+사이드카는 시작 오류로 fail-closed합니다. 값을 바꾼 뒤 비밀값을 출력하지 않는
+`docker compose -f compose.yml --profile experimental-rail config --quiet`를 통과시키고 현재
+프로필의 전체 서비스를 다시 빌드·생성합니다.
+
 공식 앱 인계는 일반 선택 기능과 달리 경로별 실기기 QA를 통과한 배포에서만 켭니다. 기본값은 모두 꺼져 있습니다.
 
 - 코레일+ 예매: `VITE_KORAIL_BOOKING_DEEPLINK_ENABLED`, `VITE_KORAIL_BOOKING_VALIDATED_VERSION`

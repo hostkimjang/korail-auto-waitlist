@@ -364,7 +364,14 @@ def prepare_observed_login(
         "_submission_events",
         lambda: ("request", "response", "finished", "failed"),
     )
-    session = _PydollSession("https://www.korail.com/ticket/search/general", timeout_ms, True)
+    # The submission-observer contract is input-mode independent; keep the vendor
+    # humanize path so the submit click stub still fires the login POST.
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        timeout_ms,
+        True,
+        humanized_login_input=False,
+    )
     tab = ObservedLoginTab()
     session._tab = tab
     input_control = SimpleNamespace(

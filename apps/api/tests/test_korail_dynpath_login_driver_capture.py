@@ -43,6 +43,14 @@ INSTALL_VALUE: dict[str, object] = {
     "dynaKeysTruncated": False,
 }
 
+# The t_b4602fc5 prewarm shape for the t_d4c8a242 env extension: a hidden,
+# unfocused tab whose 513ms chain is clamped to ~1s by background throttling.
+ENV_VALUE: dict[str, object] = {
+    "hasFocus": False,
+    "visible": False,
+    "timerDeltasMs": [1000.4, 1000.1, 1000.2, 1000.3],
+}
+
 
 def _credential() -> KorailCredentialInput:
     return KorailCredentialInput(
@@ -94,6 +102,10 @@ class _DriverTab:
     async def _execute_command(self, command: dict[str, object]) -> object:
         self.commands.append(command)
         if command.get("method") == "Runtime.evaluate":
+            params = command.get("params")
+            expression = str(params.get("expression", "")) if isinstance(params, dict) else ""
+            if dynpath.ENV_PROBE_MARKER in expression:
+                return {"result": {"result": {"value": ENV_VALUE}}}
             return {"result": {"result": {"value": INSTALL_VALUE}}}
         return {"result": {}}
 
@@ -181,6 +193,16 @@ async def test_login_records_loader_in_journal_then_probe_before_submit(
         "native": True,
     }
     assert install["dynapath_window_keys"] == []
+
+    # t_d4c8a242: the same line carries the page environment numbers — here
+    # the hidden/clamped prewarm shape — with no extra log line of its own.
+    env = _payload(probe_line)["env"]
+    assert env == {
+        "has_focus": False,
+        "visible": False,
+        "timer_deltas_ms": [1000.4, 1000.1, 1000.2, 1000.3],
+    }
+    assert "capture_errors" not in _payload(probe_line)
 
     # Order: journal flushes (window closed) before the probe runs.
     assert _first_index(JOURNAL_MARKER, caplog) < _first_index(PROBE_MARKER, caplog)

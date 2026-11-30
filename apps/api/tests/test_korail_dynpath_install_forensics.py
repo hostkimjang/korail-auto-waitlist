@@ -14,10 +14,17 @@ evidence added to tell them apart:
   explicit verify-login (저장) routes can be attributed separately, and the
   submission diagnostics keep carrying payload_role/request_payload_shape plus
   the x-dynapath-deferred request/response classification for both routes.
+
+Card t_d4c8a242 extension: the same probe line also carries the page
+environment measurement (focus/visibility, the rAF drain over 2s, and four
+513ms timer intervals as the clamping indicator). Numbers and booleans only,
+``env: null`` plus a token when the measurement is unavailable — the login
+path never reads it and an env failure never blanks the install evidence.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from types import SimpleNamespace
@@ -51,6 +58,24 @@ INSTALL_PROBE_VALUE: dict[str, Any] = {
     "windowFetch": {"present": True, "argc": 1, "length": 44, "native": True},
     "dynaKeys": ["dp", "_dtb", "_dts", "dynaPathLoader"],
     "dynaKeysTruncated": False,
+}
+
+ENV_PROBE_VALUE: dict[str, Any] = {
+    "hasFocus": True,
+    "visible": True,
+    "rafCount": 120,
+    "rafMeanMs": 16.666666666666668,
+    "rafMaxMs": 19.5,
+    "timerDeltasMs": [513.2, 513.1, 512.9, 513.0],
+}
+
+ENV_PROBE_PARSED: dict[str, Any] = {
+    "has_focus": True,
+    "visible": True,
+    "raf_count": 120,
+    "raf_mean_ms": 16.67,
+    "raf_max_ms": 19.5,
+    "timer_deltas_ms": [513.2, 513.1, 512.9, 513.0],
 }
 
 
@@ -184,13 +209,17 @@ def test_parse_install_probe_fails_closed(response: object) -> None:
     assert dynpath.parse_install_probe(response) is None
 
 
-async def test_capture_install_probe_logs_one_closed_line(
+async def test_capture_probe_evaluates_install_then_env_in_one_line(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     commands: list[dict[str, object]] = []
 
     async def execute_command(command: dict[str, object]) -> object:
         commands.append(command)
+        params = command["params"]
+        assert isinstance(params, dict)
+        if dynpath.ENV_PROBE_MARKER in str(params["expression"]):
+            return _evaluate(ENV_PROBE_VALUE)
         return _evaluate(INSTALL_PROBE_VALUE)
 
     caplog.set_level("INFO", logger=MODULE_LOGGER.name)
@@ -200,16 +229,75 @@ async def test_capture_install_probe_logs_one_closed_line(
             event_logger=MODULE_LOGGER,
         )
 
-    assert [c["method"] for c in commands] == ["Runtime.evaluate"]
-    params = commands[0]["params"]
-    assert isinstance(params, dict)
-    assert params["expression"] == dynpath.DYNAPATH_INSTALL_PROBE_SOURCE
-    assert dynpath.INSTALL_PROBE_MARKER in str(params["expression"])
-    assert params["returnByValue"] is True
-    assert payload == _payload(_lines(PROBE_MARKER, caplog)[0])
+    assert [c["method"] for c in commands] == ["Runtime.evaluate", "Runtime.evaluate"]
+    install_params = commands[0]["params"]
+    assert isinstance(install_params, dict)
+    assert install_params["expression"] == dynpath.DYNAPATH_INSTALL_PROBE_SOURCE
+    assert dynpath.INSTALL_PROBE_MARKER in str(install_params["expression"])
+    assert install_params["returnByValue"] is True
+    # The install probe stays the synchronous passive read it was in t_b439f1cc.
+    assert "awaitPromise" not in install_params
+    env_params = commands[1]["params"]
+    assert isinstance(env_params, dict)
+    assert env_params["expression"] == dynpath.DYNAPATH_ENV_PROBE_SOURCE
+    assert dynpath.ENV_PROBE_MARKER in str(env_params["expression"])
+    assert env_params["returnByValue"] is True
+    assert env_params["awaitPromise"] is True
+
+    assert payload["install"]["dp_typeof"] == "object"
+    assert payload["env"] == ENV_PROBE_PARSED
+    assert "capture_errors" not in payload
     (line,) = _lines(PROBE_MARKER, caplog)
     assert line.startswith(f"{PROBE_MARKER} flow=background")
     assert line.count("payload=") == 1
+    assert payload == _payload(line)
+
+
+async def test_capture_probe_env_failure_nulls_env_without_touching_install(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Card t_d4c8a242 ③: an env measurement failure is null + token, never a loss."""
+
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+
+    async def execute_command(command: dict[str, object]) -> object:
+        params = command["params"]
+        assert isinstance(params, dict)
+        if dynpath.ENV_PROBE_MARKER in str(params["expression"]):
+            raise ConnectionError("fixture env transport failure")
+        return _evaluate(INSTALL_PROBE_VALUE)
+
+    payload = await dynpath.capture_dynpath_install_forensics(
+        execute_command,
+        event_logger=MODULE_LOGGER,
+    )
+    assert payload["env"] is None
+    assert payload["install"]["dp_typeof"] == "object"
+    assert payload["capture_errors"] == ["env_probe_unreadable"]
+    (line,) = _lines(PROBE_MARKER, caplog)
+    assert "fixture env transport failure" not in line
+
+
+async def test_capture_probe_env_timeout_nulls_env(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", logger=MODULE_LOGGER.name)
+
+    async def execute_command(command: dict[str, object]) -> object:
+        params = command["params"]
+        assert isinstance(params, dict)
+        if dynpath.ENV_PROBE_MARKER in str(params["expression"]):
+            await asyncio.sleep(30)
+        return _evaluate(INSTALL_PROBE_VALUE)
+
+    payload = await dynpath.capture_dynpath_install_forensics(
+        execute_command,
+        event_logger=MODULE_LOGGER,
+        env_timeout_seconds=0.05,
+    )
+    assert payload["env"] is None
+    assert payload["install"]["dp_typeof"] == "object"
+    assert payload["capture_errors"] == ["env_probe_unreadable"]
 
 
 async def test_capture_install_probe_degrades_without_raising(
@@ -224,11 +312,110 @@ async def test_capture_install_probe_degrades_without_raising(
         broken,
         event_logger=MODULE_LOGGER,
     )
-    assert payload == {"capture_errors": ["install_probe_unreadable"]}
+    assert payload == {
+        "env": None,
+        "capture_errors": ["install_probe_unreadable", "env_probe_unreadable"],
+    }
     (line,) = _lines(PROBE_MARKER, caplog)
     assert "flow=unknown" in line
     assert "ConnectionError" not in line
     assert "fixture transport failure" not in line
+
+
+# ---------------------------------------------------------------------------
+# page environment probe: closed numeric contract (card t_d4c8a242)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_env_probe_keeps_only_closed_numbers() -> None:
+    parsed = dynpath.parse_env_probe(_evaluate(ENV_PROBE_VALUE))
+    assert parsed == ENV_PROBE_PARSED
+
+
+def test_parse_env_probe_hidden_page_keeps_timer_clamping_only() -> None:
+    """The prewarm shape (t_b4602fc5): hidden tab, 513ms chain clamped to ~1s."""
+
+    parsed = dynpath.parse_env_probe(
+        _evaluate(
+            {
+                "hasFocus": False,
+                "visible": False,
+                "timerDeltasMs": [1000.4, 1000.1, 1000.2, 1000.3],
+            }
+        )
+    )
+    assert parsed == {
+        "has_focus": False,
+        "visible": False,
+        "timer_deltas_ms": [1000.4, 1000.1, 1000.2, 1000.3],
+    }
+
+
+@pytest.mark.parametrize(
+    "response",
+    [None, [], {"result": {}}, {"result": {"result": {"value": 7}}}],
+)
+def test_parse_env_probe_fails_closed(response: object) -> None:
+    assert dynpath.parse_env_probe(response) is None
+
+
+def test_parse_env_probe_drops_bad_fields_and_empty_is_none() -> None:
+    parsed = dynpath.parse_env_probe(
+        _evaluate(
+            {
+                "hasFocus": 1,  # not a bool -> dropped
+                "visible": True,
+                "rafCount": -5,  # negative -> dropped
+                "rafMeanMs": float("inf"),
+                "rafMaxMs": 25_000.0,  # above the interval cap
+                "timerDeltasMs": [500.0, "x", 60_000.0, 512.5],
+            }
+        )
+    )
+    assert parsed == {"visible": True, "timer_deltas_ms": [500.0, 512.5]}
+    assert dynpath.parse_env_probe(_evaluate({})) is None
+    assert dynpath.parse_env_probe(_evaluate({"hasFocus": "true"})) is None
+
+
+def test_env_probe_source_pins_the_card_measurement_form() -> None:
+    source = dynpath.DYNAPATH_ENV_PROBE_SOURCE
+    assert source.startswith(dynpath.ENV_PROBE_MARKER)
+    # The card's exact measurement form: 2s rAF window and a 513ms x 4 chain.
+    assert "2000" in source
+    assert "513" in source
+    assert source.count("requestAnimationFrame") == 2  # start + reschedule
+    assert "document.hasFocus()" in source
+    assert "visibilityState" in source
+    # Numbers only cross the boundary: no cookie/token/URL accessor at all.
+    for forbidden in ("cookie", "localStorage", "innerHTML", "innerText", "navigator.userAgent"):
+        assert forbidden not in source
+
+
+async def test_env_probe_source_runs_in_a_real_renderer() -> None:
+    """A JS syntax error in the probe source would survive silently in production
+    as ``env: null`` forever; execute the exact source in Chromium to pin it."""
+
+    playwright = pytest.importorskip("playwright.async_api")
+    async with playwright.async_playwright() as driver:
+        browser = await driver.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.route("**/*", lambda route: route.abort())
+            value = await page.evaluate(
+                "(source) => eval(source)",
+                dynpath.DYNAPATH_ENV_PROBE_SOURCE,
+            )
+        finally:
+            await browser.close()
+
+    parsed = dynpath.parse_env_probe(_evaluate(value))
+    assert parsed is not None
+    assert isinstance(parsed["has_focus"], bool)
+    assert parsed["visible"] is True
+    assert parsed["raf_count"] >= 2
+    assert 0 < parsed["raf_mean_ms"] <= parsed["raf_max_ms"] <= 2000
+    assert len(parsed["timer_deltas_ms"]) == 4
+    assert all(delta >= 513 for delta in parsed["timer_deltas_ms"])
 
 
 # ---------------------------------------------------------------------------

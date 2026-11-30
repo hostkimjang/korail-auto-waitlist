@@ -15,7 +15,14 @@ lines and no behavior change:
   probe right after the login-page navigation: ``typeof window.dp``, whether
   ``XMLHttpRequest.prototype.open``/``send`` and ``window.fetch`` are native or
   wrapped (booleans and lengths only, never the raw ``toString`` text), and the
-  dynapath-shaped key names the page exposes on ``window``.
+  dynapath-shaped key names the page exposes on ``window``. The same line also
+  carries the t_d4c8a242 page-environment numbers: focus/visibility booleans,
+  the rAF drain over a 2s window (count, mean, max gap) and four real 513ms
+  timer intervals — the automation tells the 41P feed weights (t_0252daec) and
+  the prewarm keeps implicating (t_b4602fc5). The environment measurement adds
+  roughly 2.1s to the login navigation and is bounded by its own timeout; an
+  unavailable reading is the explicit ``"env": null`` plus a token, never a
+  login failure.
 * ``KORAIL dynapath asset journal`` — a passive ``Network.requestWillBeSent``
   listener around the login navigations that records, in arrival order, only
   requests whose URL PATH contains ``dyna``. The query string is never stored
@@ -49,6 +56,14 @@ logger = logging.getLogger(__name__)
 # The probe is one bounded passive read; a wedged renderer must not extend the
 # login path, and the whole capture is additionally wrapped by the caller.
 DYNAPATH_PROBE_TIMEOUT_SECONDS: Final[float] = 2.0
+
+# t_d4c8a242 budget for the page-environment probe. The JS resolves on the
+# fourth 513ms timer fire (>=2052ms; the 2s rAF window runs concurrently and
+# self-stops at 2000ms), a hidden tab clamps the chain to roughly 4s (1s per
+# minute intensive throttling exceeds any sane budget and degrades to null),
+# and CDP overhead -- one of the very hypotheses under measurement -- needs
+# slack. The worst case is this budget added to the login navigation.
+DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS: Final[float] = 8.0
 
 # Closed token set for "which login flow is being observed", mirroring the
 # pacing purpose contract. Anything outside is reported as ``unknown``.
@@ -111,6 +126,62 @@ DYNAPATH_INSTALL_PROBE_SOURCE: Final[str] = (
 """
 )
 
+# The marker separates the environment evaluate from the install probe inside
+# CDP-command fakes and call-log audits without reading the whole expression.
+ENV_PROBE_MARKER: Final[str] = "/*railwait:dynapath-env-probe*/"
+
+# t_d4c8a242: page-environment measurement in the exact form the 41P feed
+# weights (t_0252daec): a 2s rAF drain window and a 513ms x 4 timer chain as
+# the clamping indicator, plus focus/visibility booleans. The timer chain is
+# the clock: the promise resolves on the fourth timer fire, the rAF loop
+# self-stops at 2000ms, and every accessor is individually guarded, so no
+# page state can hang the promise. Only booleans, counts and millisecond
+# numbers cross the boundary -- never a value, string or cookie.
+DYNAPATH_ENV_PROBE_SOURCE: Final[str] = (
+    ENV_PROBE_MARKER
+    + """
+(() => new Promise((resolve) => {
+  const out = {};
+  try { out.hasFocus = document.hasFocus(); } catch (e) {}
+  let visible = false;
+  try { visible = document.visibilityState === 'visible'; } catch (e) {}
+  out.visible = visible;
+  let count = 0, sum = 0, maximum = 0, started = null, previous = null, frame;
+  const tick = () => {
+    const now = performance.now();
+    if (started === null) started = now;
+    if (now - started >= 2000) return;
+    count += 1;
+    if (previous !== null) {
+      const gap = now - previous;
+      sum += gap;
+      if (gap > maximum) maximum = gap;
+    }
+    previous = now;
+    frame = requestAnimationFrame(tick);
+  };
+  if (visible) frame = requestAnimationFrame(tick);
+  const finish = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (visible) out.rafCount = count;
+    if (count > 1) { out.rafMeanMs = sum / (count - 1); out.rafMaxMs = maximum; }
+    resolve(out);
+  };
+  const deltas = [];
+  let previousFire = performance.now();
+  const step = () => {
+    const now = performance.now();
+    deltas.push(now - previousFire);
+    previousFire = now;
+    if (deltas.length >= 4) { out.timerDeltasMs = deltas; finish(); }
+    else setTimeout(step, 513);
+  };
+  setTimeout(step, 513);
+}))()
+"""
+)
+
+
 _TYPEOFS = frozenset(
     {"undefined", "object", "function", "string", "number", "bigint", "boolean", "symbol"}
 )
@@ -121,6 +192,9 @@ _WRAPPER_FIELDS = (
 )
 _MAX_TO_STRING_LENGTH = 200_000
 _MAX_REPORTED_KEYS = 24
+_MAX_RAF_COUNT = 1_000
+_MAX_INTERVAL_MS = 20_000.0
+_MAX_TIMER_SAMPLES = 4
 _WINDOW_KEY_PATTERN = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}")
 _MAX_PATH_LENGTH = 200
 _MAX_URL_LENGTH = 16384
@@ -170,6 +244,16 @@ def _count(value: object, limit: int) -> int | None:
 
 def _flag(value: object) -> bool | None:
     return value if isinstance(value, bool) else None
+
+
+def _interval_ms(value: object) -> float | None:
+    """Validate one duration in ms: finite, non-negative, capped, log-rounded."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0 or value > _MAX_INTERVAL_MS:
+        return None
+    return round(float(value), 2)
 
 
 def _probe_value(response: object) -> Mapping[str, object] | None:
@@ -239,6 +323,45 @@ def parse_install_probe(response: object) -> dict[str, object] | None:
         if _flag(value.get("dynaKeysTruncated")) is True or len(keys) > len(clean):
             parsed["dynapath_keys_truncated"] = True
     return parsed
+
+
+def parse_env_probe(response: object) -> dict[str, object] | None:
+    """Validate one page-environment evaluation response or fail closed.
+
+    Missing or malformed fields drop individually; an evaluation without a
+    single usable number is ``None`` so the capture records the explicit
+    ``env: null`` contract. rAF fields stay absent while the page is hidden
+    (the probe only samples rAF when visible) -- ``visible`` separates
+    "hidden" from the measurable "visible but starved" shape.
+    """
+
+    value = _probe_value(response)
+    if value is None:
+        return None
+    parsed: dict[str, object] = {}
+    has_focus = _flag(value.get("hasFocus"))
+    if has_focus is not None:
+        parsed["has_focus"] = has_focus
+    visible = _flag(value.get("visible"))
+    if visible is not None:
+        parsed["visible"] = visible
+    raf_count = _count(value.get("rafCount"), _MAX_RAF_COUNT)
+    if raf_count is not None:
+        parsed["raf_count"] = raf_count
+    raf_mean = _interval_ms(value.get("rafMeanMs"))
+    if raf_mean is not None:
+        parsed["raf_mean_ms"] = raf_mean
+    raf_max = _interval_ms(value.get("rafMaxMs"))
+    if raf_max is not None:
+        parsed["raf_max_ms"] = raf_max
+    deltas = value.get("timerDeltasMs")
+    if isinstance(deltas, list):
+        clean = [ms for ms in (_interval_ms(delta) for delta in deltas) if ms is not None][
+            :_MAX_TIMER_SAMPLES
+        ]
+        if clean:
+            parsed["timer_deltas_ms"] = clean
+    return parsed or None
 
 
 def flow_token(value: object) -> str:
@@ -433,16 +556,26 @@ async def capture_dynpath_install_forensics(
     *,
     event_logger: logging.Logger,
     timeout_seconds: float = DYNAPATH_PROBE_TIMEOUT_SECONDS,
+    env_timeout_seconds: float = DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
     flow: str | None = None,
 ) -> dict[str, object]:
-    """Evaluate the install probe once and log one line; never raises.
+    """Evaluate the install and page-environment probes; log one line.
+
+    The install probe keeps the t_b439f1cc synchronous passive read and its
+    budget untouched. The t_d4c8a242 environment probe is a second evaluation
+    (await-promise, ~2.1s on a responsive page, ~4s on a throttled tab) under
+    its own budget; a wedged renderer therefore adds at most
+    ``env_timeout_seconds`` to the login navigation and then degrades to the
+    explicit ``"env": null`` plus a token. Each half failing leaves the other
+    intact and nothing here ever raises or gates the login verdict.
 
     Returns the logged payload for callers that want to chain it into another
     observation; the login verdict never reads it.
     """
 
     flow_label = flow_token(flow if flow is not None else current_submission_purpose())
-    payload: dict[str, object]
+    payload: dict[str, object] = {}
+    capture_errors: list[str] = []
     try:
         async with asyncio.timeout(max(0.1, timeout_seconds)):
             response = await execute_command(
@@ -457,10 +590,30 @@ async def capture_dynpath_install_forensics(
         parsed = parse_install_probe(response)
     except Exception:  # noqa: BLE001 -- evidence never changes the login verdict.
         parsed = None
-    if parsed is None or not parsed:
-        payload = {"capture_errors": ["install_probe_unreadable"]}
+    if parsed:
+        payload["install"] = parsed
     else:
-        payload = {"install": parsed}
+        capture_errors.append("install_probe_unreadable")
+    try:
+        async with asyncio.timeout(max(0.1, env_timeout_seconds)):
+            response = await execute_command(
+                {
+                    "method": "Runtime.evaluate",
+                    "params": {
+                        "expression": DYNAPATH_ENV_PROBE_SOURCE,
+                        "returnByValue": True,
+                        "awaitPromise": True,
+                    },
+                }
+            )
+        env = parse_env_probe(response)
+    except Exception:  # noqa: BLE001 -- the measurement is null-safe by contract.
+        env = None
+    payload["env"] = env
+    if env is None:
+        capture_errors.append("env_probe_unreadable")
+    if capture_errors:
+        payload["capture_errors"] = capture_errors
     event_logger.info(
         "KORAIL dynapath install probe flow=%s payload=%s",
         flow_label,
@@ -470,15 +623,19 @@ async def capture_dynpath_install_forensics(
 
 
 __all__ = [
+    "DYNAPATH_ENV_PROBE_SOURCE",
+    "DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS",
     "DYNAPATH_INSTALL_PROBE_SOURCE",
     "DYNAPATH_PROBE_TIMEOUT_SECONDS",
     "DynpathAssetJournal",
     "DynpathJournalTab",
+    "ENV_PROBE_MARKER",
     "INSTALL_PROBE_MARKER",
     "MAX_JOURNAL_ENTRIES",
     "capture_dynpath_install_forensics",
     "dynapath_asset_entry",
     "flow_token",
     "observe_dynpath_assets",
+    "parse_env_probe",
     "parse_install_probe",
 ]

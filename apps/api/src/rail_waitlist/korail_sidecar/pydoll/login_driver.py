@@ -624,7 +624,10 @@ class PydollLoginDomDriver:
         await self._diag_stack_stealth("after_login_navigate")
         # Card t_b439f1cc ①: was the dp.helper wrapper installed at all on this
         # login page (window.dp + native-or-wrapped open/send/fetch)? One line,
-        # booleans and lengths only; the verdict below cannot read it.
+        # booleans and lengths only; the verdict below cannot read it. Since
+        # t_d4c8a242 the same line also carries the page-environment numbers
+        # (focus/visibility, rAF drain, 513ms timer clamping): capture-only,
+        # null-safe, and it adds roughly 2.1s here, never gate-relevant.
         await capture_dynpath_install_forensics(
             self._execute_command,
             event_logger=self._event_logger,

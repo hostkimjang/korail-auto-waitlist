@@ -911,9 +911,9 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
 
     # t_f1dcf1fe: the login path now always sends the activation visibility
     # re-reads; they belong to the tab-activation contract, not to the diag
-    # switch. t_b439f1cc added the dynapath install probe, which is likewise a
-    # contract call, not a diag probe. With diag off, no OTHER
-    # Runtime.evaluate may reach the page.
+    # switch. t_b439f1cc added the dynapath install probe and t_d4c8a242 the
+    # page-environment probe on the same capture; both are contract calls, not
+    # diag probes. With diag off, no OTHER Runtime.evaluate may reach the page.
     def _is_visibility_reread(command: dict[str, object]) -> bool:
         params = command.get("params")
         return (
@@ -922,18 +922,21 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
             and params.get("expression") == page_forensics.VISIBILITY_PROBE_SOURCE
         )
 
-    def _is_install_probe(command: dict[str, object]) -> bool:
+    def _is_dynpath_capture(command: dict[str, object]) -> bool:
         params = command.get("params")
         return (
             command.get("method") == "Runtime.evaluate"
             and isinstance(params, dict)
-            and params.get("expression") == dynpath_forensics.DYNAPATH_INSTALL_PROBE_SOURCE
+            and (
+                params.get("expression") == dynpath_forensics.DYNAPATH_INSTALL_PROBE_SOURCE
+                or params.get("expression") == dynpath_forensics.DYNAPATH_ENV_PROBE_SOURCE
+            )
         )
 
     evaluates = [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"]
-    assert all(_is_visibility_reread(c) or _is_install_probe(c) for c in evaluates)
+    assert all(_is_visibility_reread(c) or _is_dynpath_capture(c) for c in evaluates)
     assert sum(1 for c in evaluates if _is_visibility_reread(c)) == 4  # 2 points x before/after
-    assert sum(1 for c in evaluates if _is_install_probe(c)) == 1  # after login navigate
+    assert sum(1 for c in evaluates if _is_dynpath_capture(c)) == 2  # install + env, after navigate
 
 
 @pytest.mark.asyncio

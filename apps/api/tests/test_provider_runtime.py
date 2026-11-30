@@ -2032,6 +2032,61 @@ async def test_background_prewarm_waits_for_demand_until_next_tick(app, path: st
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
 
 
+@pytest.mark.parametrize("demand", [False, None, True])
+async def test_stale_session_recovery_waits_for_demand_before_consuming_recovery_budget(
+    app, monkeypatch, demand: bool | None
+) -> None:
+    # Review regression for t_7f4dcb8d: the recovery/restore path must pass the same
+    # demand gate as refresh before it consumes the revision budget or flips the stored
+    # status, and an offline reconcile never submits a login either way.
+    await _seed_account(app, auth_status="auth_required")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    async def reported_demand(_factory, _provider):
+        return demand
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == int(demand is True)
+    assert verifier.prewarm_calls == []
+    assert not registry.prewarm_in_flight
+    assert (Provider.KORAIL in registry.auth_revision_attempts) is (demand is True)
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == ("authenticated" if demand is True else "auth_required")
+    if demand is True:
+        assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+        return
+
+    # Without demand the gate holds; fresh demand reconciles on the next tick without login.
+    assert await _tick(app, verifier, registry) == 0
+    await _seed_watch(app)
+    assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == []
+    assert Provider.KORAIL in registry.auth_revision_attempts
+    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+
 @pytest.mark.parametrize("path", ["refresh", "stale"])
 async def test_background_demand_lookup_error_skips_only_one_tick(app, monkeypatch, path: str):
     await _seed_account(app, auth_status="authenticated")

@@ -904,7 +904,7 @@ Prometheus와 Grafana를 실행합니다. Grafana는 별도 관리자 비밀번�
 인증이 만료되면 해당 운영사의 예매 시도를 중단하고 다시 확인하도록 안내합니다. 비밀번호와 쿠키는 로그에 남기지 않습니다.
 
 API 세션 관리자는 시작할 때와 이후 10초 주기마다 sidecar의 비밀값 없는 세션 상태를 확인합니다. 만료 전 갱신과
-`COLD`·`STALE` 복구 모두 예열 직전에 운영사별 자동 예약 수요를 `LIMIT 1`로 한 번 확인합니다. 수요가 없거나
+`COLD`·`STALE` 복구 모두 예열 또는 복구 정합성 처리 직전에 운영사별 세션 수요를 `LIMIT 1`로 한 번 확인합니다. 수요가 없거나
 DB 조회가 실패하면 그 주기만 건너뜁니다. 대기 중인 보호·재시도 제한이 없다면 새 수요는 다음 주기에 반영됩니다.
 예약 실행과 사용자가 직접 요청한 계정 확인에는 이 수요 게이트를 적용하지 않습니다. KORAIL은 예열 시 기존 세션을
 공식 요청으로 먼저 확인합니다. 유효하면 검증 시각과 재사용 기한을 갱신하고, 로그아웃이거나 판독이 불가능하면
@@ -914,8 +914,10 @@ DB 조회가 실패하면 그 주기만 건너뜁니다. 대기 중인 보호·�
 약 1시간 반 미사용 세션의 `loginCheck`가 `outcome=logged_out`이었고, 밤사이 약 110분 주기 갱신 6회도 모두
 실제 로그인 제출로 끝났습니다. 그래서 API 세션 관리자는 `KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초,
 0 또는 300~3600, 0이면 끔) 기준으로 공식 `loginCheck`를 실행할 수 있습니다. 백그라운드 수요는 자동 예약
-(`RESERVE_ONCE_BEFORE_PAYMENT`) 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·`cooldown` 또는
-`auth_required`에 있을 때만 인정합니다. 인증 대기 중인 자동 예약 감시를 포함해야 복구가 멈추지 않습니다. api 로그의
+(`RESERVE_ONCE_BEFORE_PAYMENT`) 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·`cooldown`에
+있을 때, 또는 정책과 무관하게 모든 감시가 `auth_required`로 인증 복구를 기다릴 때만 인정합니다. 인증 대기 중인
+감시를 포함해야 세션 복구와 알림 감시 재개가 멈추지 않습니다. 건강한 알림 전용 감시나 대기 감시만 있는 설치에서는
+수요가 0이므로 백그라운드 로그인도 0회입니다. api 로그의
 `Provider runtime session keepalive due provider=korail last_verified_age_seconds=N`(확인이 실제로 시작될 때만
 기록)과 adapter 로그의
 `KORAIL login session probe completed outcome=...`로 확인합니다. 기본값 300초는 레츠코레일 로그인 안내의

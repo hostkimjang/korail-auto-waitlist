@@ -11,8 +11,18 @@ def _sandbox_opt_in(name: str) -> bool:
 
 
 def isolated_test_chromium_arguments() -> tuple[str, ...]:
-    """Return the isolated browser-test container's explicit sandbox override."""
-    return ("--no-sandbox",) if _sandbox_opt_in(_TEST_DISABLE_SANDBOX_ENV) else ()
+    """Return the explicit sandbox opt-in chosen by an operator or a browser-test runner.
+
+    ``--no-sandbox`` is treated by KORAIL's -8002 macro rejection as an automation
+    signal (2026-11-30 same-account A/B), so it is emitted only for an exact
+    ``true`` in either ``KORAIL_BROWSER_DISABLE_SANDBOX`` (operator escape hatch)
+    or ``KORAIL_BROWSER_TEST_DISABLE_SANDBOX`` (isolated browser-test image).
+    """
+
+    for name in (_DISABLE_SANDBOX_ENV, _TEST_DISABLE_SANDBOX_ENV):
+        if _sandbox_opt_in(name):
+            return ("--no-sandbox",)
+    return ()
 
 
 def chromium_sandbox_arguments() -> tuple[str, ...]:

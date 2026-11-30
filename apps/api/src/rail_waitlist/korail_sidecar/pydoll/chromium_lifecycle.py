@@ -285,6 +285,11 @@ def configure_chromium_options(
         "profile.password_manager_leak_detection": False,
     }
     chromium_options.add_argument("--disable-save-password-bubble")
+    # KORAIL scores credential submissions as macro traffic; a CDP-controlled Chrome
+    # otherwise reports navigator.webdriver=true on every request. This flag is the
+    # dependency-free suppression (no UA override: a mismatched UA would itself be a
+    # fingerprint inconsistency on the real headful Chrome we ship).
+    chromium_options.add_argument("--disable-blink-features=AutomationControlled")
     profile = (
         dedicated_browser_profile_directory(headless=headless) if allow_dedicated_profile else None
     )

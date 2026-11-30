@@ -1440,7 +1440,9 @@ API·worker와 공유 KORAIL 브라우저는 같은 Redis key
 `rail-waitlist:korail:provider-admission:v1`를 확인합니다. 계정값·쿠키·응답 본문은 저장하지 않으며
 닫힌 이유·UTC 종료 시각·실제 로그인 실패 횟수만 보존합니다. Redis 시각과 원자 갱신으로 더 늦은
 종료 시각을 유지합니다. 실제 로그인 업무 5xx는 300→600→900초, 조회의 공식 서버 오류는 최소
-300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출 제한은
+300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 연속된
+보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다(승격 단계는
+`rail-waitlist:korail:protection-escalation:v1`에 7일간 영속, 새 공식 인증 성공만 리셋). 호출 제한은
 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 따르며, 1.2.15부터 예전의 900초 하한은 쓰지 않습니다.
 더 긴 설정이나 기존 대기는 줄이지 않습니다.
 cache를 반환하기 전과 잠금·browser gate를 획득한 뒤, 세션 확인 실패 후 재인증하기 전에도 다시

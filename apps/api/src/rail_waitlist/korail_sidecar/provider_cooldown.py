@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import random
 import time
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
@@ -24,6 +25,22 @@ LOGIN_SUBMISSION_KEY = "rail-waitlist:korail:login-submission:v1"
 # tight retry loop against the provider's protection response.
 DEFAULT_PROTECTION_SECONDS = 60
 MINIMUM_PROTECTION_SECONDS = 60
+# Consecutive provider protection verdicts escalate the admission hold on a fixed
+# ladder (6h -> 12h -> 24h cap, never above the closed 86400s contract). The ladder
+# floor is deliberately above the 2h keepalive cycle so a protected account stops
+# re-submitting credentials into the same macro verdict every cycle. A fresh
+# authentication resets the ladder; the persisted step also expires after 7 days so a
+# stale episode cannot escalate an unrelated protection much later.
+PROTECTION_ESCALATION_BASE_SECONDS = 21_600
+PROTECTION_ESCALATION_CAP_SECONDS = 86_400
+PROTECTION_ESCALATION_MAX_STEP = 3
+PROTECTION_ESCALATION_TTL_MS = 604_800_000
+PROTECTION_ESCALATION_KEY = "rail-waitlist:korail:protection-escalation:v1"
+# Background login pacing extends the configured floor by a randomized 0-40% band so
+# submission spacing stops being a machine-regular heartbeat, which is itself macro
+# evidence for KORAIL's scoring. The floor itself is never shortened.
+DEFAULT_LOGIN_SUBMISSION_JITTER_RATIO = 0.2
+MAXIMUM_LOGIN_SUBMISSION_JITTER_RATIO = 0.5
 # KORAIL scores login submissions by their spacing, and an adapter restart forgets the
 # in-memory session. Only the adapter submits credentials, so it alone configures a floor
 # (KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS); 0 disables pacing for other owners.
@@ -96,6 +113,16 @@ def _login_interval_setting(seconds: int) -> int:
     return seconds
 
 
+def _jitter_ratio_setting(ratio: float) -> float:
+    if (
+        type(ratio) not in (int, float)
+        or isinstance(ratio, bool)
+        or not 0 <= float(ratio) <= MAXIMUM_LOGIN_SUBMISSION_JITTER_RATIO
+    ):
+        raise ValueError("invalid login submission jitter ratio")
+    return float(ratio)
+
+
 class MemoryProviderCooldown:
     """Explicit test adapter; production runtime must supply the persistent Redis owner."""
 
@@ -105,16 +132,22 @@ class MemoryProviderCooldown:
         clock: Callable[[], float] = time.time,
         protection_seconds: int = DEFAULT_PROTECTION_SECONDS,
         login_submission_min_interval_seconds: int = 0,
+        login_submission_jitter_ratio: float = DEFAULT_LOGIN_SUBMISSION_JITTER_RATIO,
+        jitter_rng: Callable[[], float] = random.random,
     ) -> None:
         self._clock = clock
         self._protection_seconds = _protection_setting(protection_seconds)
         self._login_interval_seconds = _login_interval_setting(
             login_submission_min_interval_seconds
         )
+        self._jitter_ratio = _jitter_ratio_setting(login_submission_jitter_ratio)
+        self._jitter_rng = jitter_rng
         self._deadline = 0.0
         self._reason: ProviderCooldownReason = "provider_unavailable"
         self._login_failures = 0
+        self._protection_step = 0
         self._last_login_submission: float | None = None
+        self._login_submission_interval_multiplier = 1.0
         self._lock = asyncio.Lock()
 
     def remaining(self) -> int:
@@ -151,20 +184,52 @@ class MemoryProviderCooldown:
             return self._protection_seconds
         return _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS)
 
-    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+    def protection_hold_seconds(
+        self, duration_seconds: int | None = None, *, step: int | None = None
+    ) -> int:
+        """Resolve the escalating hold for the next (or a Redis-owned) protection step."""
+
         seconds = self.protection_duration(duration_seconds)
+        raw_step = self._protection_step + 1 if step is None else step
+        if type(raw_step) is not int or raw_step < 1:
+            raise ValueError("invalid protection escalation step")
+        resolved_step = min(raw_step, PROTECTION_ESCALATION_MAX_STEP)
+        escalation = min(
+            PROTECTION_ESCALATION_CAP_SECONDS,
+            PROTECTION_ESCALATION_BASE_SECONDS * (1 << (resolved_step - 1)),
+        )
+        return max(seconds, escalation)
+
+    async def _hold_protection(self, seconds: int, step: int) -> None:
         async with self._lock:
+            self._protection_step = min(step, PROTECTION_ESCALATION_MAX_STEP)
             await self._open("provider_access_restricted", seconds)
 
+    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+        seconds = self.protection_hold_seconds(duration_seconds)
+        await self._hold_protection(seconds, self._protection_step + 1)
+
     async def authentication_succeeded(self) -> None:
-        # Only fresh official authentication/probe evidence resets the login sequence.
-        # The current outage/protection hold survives authentication success.
+        # Only fresh official authentication/probe evidence resets the login sequence
+        # and the protection escalation ladder. The current outage/protection hold
+        # survives authentication success.
         async with self._lock:
             self._login_failures = 0
+            self._protection_step = 0
 
     @property
     def login_submission_interval_seconds(self) -> int:
         return self._login_interval_seconds
+
+    def effective_login_submission_interval(self) -> int:
+        """The jittered spacing sampled for the interval after the last submission."""
+
+        if self._login_interval_seconds == 0:
+            return 0
+        return max(
+            1,
+            round(self._login_interval_seconds * self._login_submission_interval_multiplier),
+        )
 
     def login_submission_remaining(self) -> int:
         """Seconds left in the interval since this process's last submission."""
@@ -172,11 +237,18 @@ class MemoryProviderCooldown:
         last = self._last_login_submission
         if last is None or self._login_interval_seconds == 0:
             return 0
-        remaining = math.ceil(last + self._login_interval_seconds - self._clock())
-        return min(self._login_interval_seconds, max(0, remaining))
+        interval = self.effective_login_submission_interval()
+        remaining = math.ceil(last + interval - self._clock())
+        return min(interval, max(0, remaining))
 
     def note_login_submission(self) -> None:
         self._last_login_submission = self._clock()
+        # Sample the randomized extension for the interval that now starts. The
+        # multiplier is >= 1 so the configured minimum spacing stays a hard floor,
+        # while successive background submissions never repeat the same spacing.
+        self._login_submission_interval_multiplier = 1.0 + (
+            self._jitter_rng() * 2 * self._jitter_ratio
+        )
 
     async def admit_login_submission(self) -> None:
         remaining = self.login_submission_remaining()
@@ -266,6 +338,28 @@ end
 return math.max(0, now - last)
 """
 
+# Consecutive protection steps survive restarts on their own fixed key so a protected
+# account keeps escalating its admission hold across adapter recycling. The 7-day TTL
+# bounds staleness: an old step may make one much-later protection hold longer (safe
+# direction) but never admits an unverified credential.
+_PROTECTION_ESCALATION_SCRIPT = """
+local op = ARGV[1]
+if op == 'bump' then
+  local raw = redis.call('HGET', KEYS[1], 'step')
+  local step = 0
+  if raw then step = tonumber(raw) end
+  if not step or step < 0 or step > 3 or step % 1 ~= 0 then step = 0 end
+  step = math.min(3, step + 1)
+  redis.call('HSET', KEYS[1], 'step', step)
+  redis.call('PEXPIRE', KEYS[1], 604800000)
+  return step
+elseif op == 'reset' then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return redis.error_reply('invalid protection escalation operation')
+"""
+
 
 class RedisProviderCooldown:
     """Persistent provider hold with fail-closed admission on any storage/schema error."""
@@ -277,12 +371,16 @@ class RedisProviderCooldown:
         owns_client: bool = False,
         protection_seconds: int = DEFAULT_PROTECTION_SECONDS,
         login_submission_min_interval_seconds: int = 0,
+        login_submission_jitter_ratio: float = DEFAULT_LOGIN_SUBMISSION_JITTER_RATIO,
+        jitter_rng: Callable[[], float] = random.random,
     ) -> None:
         self._redis = redis
         self._owns_client = owns_client
         self._fallback = MemoryProviderCooldown(
             protection_seconds=protection_seconds,
             login_submission_min_interval_seconds=login_submission_min_interval_seconds,
+            login_submission_jitter_ratio=login_submission_jitter_ratio,
+            jitter_rng=jitter_rng,
         )
         self._store_failed = False
         self._lock = asyncio.Lock()
@@ -361,15 +459,53 @@ class RedisProviderCooldown:
             await self._observe("login")
 
     async def protection_detected(self, duration_seconds: int | None = None) -> None:
-        seconds = self._fallback.protection_duration(duration_seconds)
+        # The escalation step lives in Redis so every owner process and an adapter
+        # restart continue the same ladder. A storage error falls back to this
+        # process's local ladder; it never shortens the hold below the base step.
+        step: int | None = None
+        try:
+            row: object = await asyncio.wait_for(
+                self._redis.execute_command(
+                    "EVAL",
+                    _PROTECTION_ESCALATION_SCRIPT,
+                    1,
+                    PROTECTION_ESCALATION_KEY,
+                    "bump",
+                ),
+                timeout=3,
+            )
+            if type(row) is not int or not 1 <= row <= PROTECTION_ESCALATION_MAX_STEP:
+                raise ValueError("invalid protection escalation step")
+            step = row
+        except Exception:  # noqa: BLE001 -- escalation state unknown; hold from the local ladder.
+            step = None
         async with self._lock:
-            await self._fallback.protection_detected(seconds)
+            resolved_step = (
+                min(self._fallback._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
+                if step is None
+                else step
+            )
+            seconds = self._fallback.protection_hold_seconds(duration_seconds, step=resolved_step)
+            await self._fallback._hold_protection(seconds, resolved_step)
             await self._observe("protection", seconds)
 
     async def authentication_succeeded(self) -> None:
         async with self._lock:
             await self._fallback.authentication_succeeded()
             await self._observe("authenticated")
+            try:
+                await asyncio.wait_for(
+                    self._redis.execute_command(
+                        "EVAL",
+                        _PROTECTION_ESCALATION_SCRIPT,
+                        1,
+                        PROTECTION_ESCALATION_KEY,
+                        "reset",
+                    ),
+                    timeout=3,
+                )
+            except Exception:  # noqa: BLE001 -- a failed reset only risks a longer later hold.
+                pass
 
     async def _login_submission_command(self, operation: str) -> int:
         row: object = await asyncio.wait_for(
@@ -387,6 +523,9 @@ class RedisProviderCooldown:
         if interval == 0:
             return
         local_remaining = self._fallback.login_submission_remaining()
+        # The shared ledger is compared against the locally sampled jittered interval
+        # so the randomized spacing applies to every credential-submitting process.
+        effective_interval = self._fallback.effective_login_submission_interval()
         try:
             elapsed_ms = await self._login_submission_command("read")
         except Exception:  # noqa: BLE001 -- an unknown last submission cannot admit a login.
@@ -394,9 +533,11 @@ class RedisProviderCooldown:
                 "cooldown_store_unavailable", max(60, local_remaining)
             ) from None
         shared_remaining = (
-            0 if elapsed_ms < 0 else max(0, math.ceil((interval * 1000 - elapsed_ms) / 1000))
+            0
+            if elapsed_ms < 0
+            else max(0, math.ceil((effective_interval * 1000 - elapsed_ms) / 1000))
         )
-        remaining = min(interval, max(local_remaining, shared_remaining))
+        remaining = min(effective_interval, max(local_remaining, shared_remaining))
         if remaining:
             raise ProviderCooldownDeferred("provider_access_restricted", remaining)
 

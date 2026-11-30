@@ -284,6 +284,9 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert options.headless is False
     assert ("--no-sandbox" in options.arguments) is expected_sandbox
     assert options.arguments.count("--disable-save-password-bubble") == 1
+    # The automation suppression is part of the canonical launch contract: a CDP
+    # Chrome must not announce navigator.webdriver to KORAIL's macro scoring.
+    assert options.arguments.count("--disable-blink-features=AutomationControlled") == 1
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
     assert browser_facade._set_chromium_binary is set_chromium_binary

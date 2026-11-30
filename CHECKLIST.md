@@ -1382,6 +1382,8 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 네이티브 Ubuntu에서 단계적 재배포의 drain·실패 복구와 재부팅 뒤 볼륨·로그 권한·데이터 유지 확인
 - [ ] Linux 별도 인스턴스에서 암호화 백업 생성과 복원 round-trip 확인
 - [ ] 보호 응답과 호출 제한 뒤 정상 복구 확인
+- [ ] 자동화 은닉 플래그(`--disable-blink-features=AutomationControlled`)와 보호 승격 대기(6h→12h→24시간)
+  배포 뒤 실 로그에서 `macro_err1` 발생 감소와 `navigator.webdriver` 미노출 확인(운영 관측 전, 미검증)
 
 ## 2026년 10월 1일 로그인 후속 수정
 

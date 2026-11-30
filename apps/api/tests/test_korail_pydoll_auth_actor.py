@@ -893,7 +893,11 @@ def _paced_client(
 @pytest.mark.asyncio
 async def test_restart_prewarm_inside_submission_interval_defers_and_retires_browser() -> None:
     now = [1_700_000_000.0]
-    hold = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     sessions: list[_PacedLoginSession] = []
     before_restart = _paced_client(hold, sessions)
     assert await before_restart.verify_credentials(_credential()) is True
@@ -926,7 +930,11 @@ async def test_restart_prewarm_inside_submission_interval_defers_and_retires_bro
 @pytest.mark.asyncio
 async def test_required_logins_inside_submission_interval_are_recorded_not_deferred() -> None:
     now = [1_700_000_000.0]
-    hold = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     sessions: list[_PacedLoginSession] = []
     client = _paced_client(hold, sessions)
 
@@ -949,7 +957,11 @@ async def test_required_logins_inside_submission_interval_are_recorded_not_defer
 @pytest.mark.asyncio
 async def test_reservation_entry_records_in_place_login_without_deferring(monkeypatch) -> None:
     now = [1_700_000_000.0]
-    hold = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     await hold.record_login_submission()
     now[0] += 30
     client = _paced_client(hold, [])
@@ -968,7 +980,11 @@ async def test_reservation_entry_records_in_place_login_without_deferring(monkey
 @pytest.mark.asyncio
 async def test_keepalive_probe_logout_inside_submission_interval_defers_the_login() -> None:
     now = [1_700_000_000.0]
-    hold = MemoryProviderCooldown(clock=lambda: now[0], login_submission_min_interval_seconds=1800)
+    hold = MemoryProviderCooldown(
+        clock=lambda: now[0],
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0,
+    )
     sessions: list[_PacedLoginSession] = []
 
     def factory(_page_url: str, _timeout_ms: int, _headless: bool) -> _AuthContext:

@@ -12,6 +12,7 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
+  isRuntimeLocalReuseWindowOpen,
   isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
   type ProviderRuntimeStatusLoadState,
@@ -232,6 +233,10 @@ export function ProviderAccountSettings({
                 : { label: "상태 확인 전", tone: "pending" as const };
         const runtimeReusable = verifiedRuntimeStatus !== null
           && isRuntimeReusableForCredential(verifiedRuntimeStatus, currentCredentialVersion);
+        // The window row reports adapter-local telemetry only. A stale manager verification
+        // verdict must not render an open reuse window as unusable.
+        const runtimeLocalWindowOpen = verifiedRuntimeStatus !== null
+          && isRuntimeLocalReuseWindowOpen(verifiedRuntimeStatus, currentCredentialVersion);
         const isPending = pendingProvider === provider;
         const isEditing = editing === provider || !account.configured;
         const draft = drafts[provider];
@@ -279,7 +284,7 @@ export function ProviderAccountSettings({
                   <span>최근 재검증: {formatRuntimeVerifiedAge(verifiedRuntimeStatus.lastVerifiedAgeSeconds)}</span>
                   <span>서버 로컬 재사용 창: {formatRuntimeLocalReuseWindow(
                     verifiedRuntimeStatus.localReuseRemainingSeconds,
-                    runtimeReusable,
+                    runtimeLocalWindowOpen,
                   )}</span>
                 </p>
                 )

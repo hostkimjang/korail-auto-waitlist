@@ -17,8 +17,16 @@ an exogenous mistake the human verifies and repairs before submitting, while an
 injected typo is an endogenous fault with no verification step in front of the
 credential POST — and the deployed 2026-12-01 ``fresh_value_length=9`` failure
 was exactly that injected repair losing a key. The 70~220ms per-character
-jitter and 100~300ms curved click path replace the vendor ``humanize`` paths
-only for the login identity, password, and login button.
+jitter and the dense curved cursor paths replace the vendor ``humanize`` paths
+only for the login identity, password, and login button. Card t_4b23d091 raised
+the pointermove density after t_0252daec measured that the vendor gate's
+per-element input counter grew with the pydoll humanize stream's ~81
+pointermove events while this owner dispatched 4~5; each transition (drift onto
+a field before typing, curved path onto the login button) now samples 22~32
+Bezier points, so a full login stream lands near that human baseline. Pressure
+and pointer pairing stay untouched on purpose — t_0252daec showed both sides
+identical there (pressure 0, pointerType ``mouse``, isTrusted), and an explicit
+pressure would be the synthetic value this owner is trying to avoid.
 """
 
 from __future__ import annotations
@@ -94,18 +102,27 @@ class HumanizedLoginInputTiming:
     ``char_gap_*`` is the required 70~220ms uniform jitter between finished
     characters. The key hold, cursor path, hover, and click-hold ranges give the
     keydown/keyup pairs and the cursor a physical presence the raw CDP dispatch
-    lacked. They stay well inside the 25s default action timeout, so the existing
-    login timeout contract is untouched.
+    lacked. The pointer paths (``click_path_*`` for the login button,
+    ``ambient_path_points_*`` for the pre-typing field drift) sample a dense
+    22~32-point curve per transition so the login stream's pointermove density
+    matches the human pydoll baseline measured in t_0252daec, and
+    ``path_step_jitter_*_ratio`` perturbs each step interval so the path is not
+    metronomic. They stay well inside the 25s default action timeout, so the
+    existing login timeout contract is untouched.
     """
 
     char_gap_min_seconds: float = 0.070
     char_gap_max_seconds: float = 0.220
     key_hold_min_seconds: float = 0.045
     key_hold_max_seconds: float = 0.105
-    click_path_points_min: int = 3
-    click_path_points_max: int = 5
-    click_path_duration_min_seconds: float = 0.100
-    click_path_duration_max_seconds: float = 0.300
+    click_path_points_min: int = 22
+    click_path_points_max: int = 32
+    click_path_duration_min_seconds: float = 0.350
+    click_path_duration_max_seconds: float = 0.650
+    ambient_path_points_min: int = 22
+    ambient_path_points_max: int = 32
+    path_step_jitter_min_ratio: float = 0.75
+    path_step_jitter_max_ratio: float = 1.25
     hover_min_seconds: float = 0.040
     hover_max_seconds: float = 0.100
     click_hold_min_seconds: float = 0.060
@@ -122,6 +139,7 @@ class HumanizedLoginInputTiming:
             (self.char_gap_min_seconds, self.char_gap_max_seconds),
             (self.key_hold_min_seconds, self.key_hold_max_seconds),
             (self.click_path_duration_min_seconds, self.click_path_duration_max_seconds),
+            (self.path_step_jitter_min_ratio, self.path_step_jitter_max_ratio),
             (self.hover_min_seconds, self.hover_max_seconds),
             (self.click_hold_min_seconds, self.click_hold_max_seconds),
             (self.path_bend_min_ratio, self.path_bend_max_ratio),
@@ -131,6 +149,8 @@ class HumanizedLoginInputTiming:
             raise ValueError("humanized login input timing ranges must be ordered")
         if not 1 <= self.click_path_points_min <= self.click_path_points_max:
             raise ValueError("humanized login input click path points must be ordered")
+        if not 2 <= self.ambient_path_points_min <= self.ambient_path_points_max:
+            raise ValueError("humanized login input ambient path points must be ordered")
 
 
 def _char_to_key_info() -> dict[str, tuple[str, str, int]]:
@@ -163,12 +183,16 @@ class HumanizedCredentialLoginInput:
     async def type_text(self, element: Any, text: str) -> None:
         """Type ``text`` as per-character keydown/keyup pairs with jittered gaps.
 
-        The browser synthesizes the ``char`` event from the ``text`` field of each
+        A dense ambient drift parks the cursor on the field first (card
+        t_4b23d091, see ``_ambient_drift_to``); it is mouseMoved-only and
+        fail-soft, so the keystroke contract below is unchanged. The browser
+        synthesizes the ``char`` event from the ``text`` field of each
         ``keyDown``, so no ``Input.insertText``/JS value assignment is mixed in.
-        Focus is re-asserted before every character, matching the previous vendor
-        typing robustness without re-clicking the field.
+        Focus is re-asserted before every character, matching the previous
+        vendor typing robustness without re-clicking the field.
         """
 
+        await self._ambient_drift_to(element)
         elapsed = 0.0
         for index, char in enumerate(text):
             if index:
@@ -249,11 +273,11 @@ class HumanizedCredentialLoginInput:
         self._event_logger.info("KORAIL login input humanized clear gesture=ctrl_a_backspace")
 
     async def move_and_click(self, element: Any) -> None:
-        """Curve a 3~5-point cursor path to the element, hover, then click it.
+        """Curve a dense 22~32-point cursor path to the element, hover, click.
 
-        The path is a quadratic Bezier whose control point is offset perpendicularly
-        from the start/target chord, so the dispatched ``mouseMoved`` sequence is
-        never a straight line. The tracked cursor position persists across calls,
+        The path is a quadratic Bezier whose dispatched ``mouseMoved`` sequence
+        is never a straight line (``_pointer_path``). The tracked cursor
+        position persists across calls and across the pre-typing ambient drifts,
         like a real pointer that never teleports between actions.
         """
 
@@ -272,49 +296,13 @@ class HumanizedCredentialLoginInput:
         )
         start = self._mouse_position
         if start is None:
-            start = (
-                max(
-                    1.0,
-                    center_x
-                    + self._rand.uniform(-timing.approach_max_side_px, timing.approach_max_side_px),
-                ),
-                max(
-                    1.0,
-                    target[1]
-                    - self._rand.uniform(timing.approach_min_up_px, timing.approach_max_up_px),
-                ),
-            )
-        dx, dy = target[0] - start[0], target[1] - start[1]
-        distance = max(math.hypot(dx, dy), 1.0)
-        bend = (
-            self._rand.uniform(timing.path_bend_min_ratio, timing.path_bend_max_ratio)
-            * distance
-            * self._rand.choice((-1.0, 1.0))
-        )
-        control_x = (start[0] + target[0]) / 2 + (-dy / distance) * bend
-        control_y = (start[1] + target[1]) / 2 + (dx / distance) * bend
+            start = self._offscreen_start(target)
         point_count = self._rand.randint(timing.click_path_points_min, timing.click_path_points_max)
         duration = self._rand.uniform(
             timing.click_path_duration_min_seconds,
             timing.click_path_duration_max_seconds,
         )
-        segment_seconds = duration / (point_count - 1)
-        for step in range(point_count):
-            progress = step / (point_count - 1)
-            remaining = 1 - progress
-            curve_x = (
-                remaining * remaining * start[0]
-                + 2 * remaining * progress * control_x
-                + progress * progress * target[0]
-            )
-            curve_y = (
-                remaining * remaining * start[1]
-                + 2 * remaining * progress * control_y
-                + progress * progress * target[1]
-            )
-            await self._dispatch_mouse("mouseMoved", curve_x, curve_y, buttons=0)
-            if step < point_count - 1:
-                await self._sleep(segment_seconds)
+        await self._pointer_path(start, target, point_count=point_count, duration_seconds=duration)
         await self._sleep(self._rand.uniform(timing.hover_min_seconds, timing.hover_max_seconds))
         await self._dispatch_mouse(
             "mousePressed",
@@ -341,6 +329,128 @@ class HumanizedCredentialLoginInput:
             point_count,
             round(duration * 1000),
         )
+
+    async def _ambient_drift_to(self, element: Any) -> None:
+        """Drift the cursor onto a field before typing, without clicking it.
+
+        t_0252daec measured that the vendor gate grows its per-element input
+        counter with pointermove density: the pydoll humanize stream drew ~81
+        pointermoves per login while this owner dispatched 4~5. A human hand
+        also does not teleport between controls, so typing opens with the same
+        dense curved path the click uses, parking the pointer in the middle of
+        the field box. No press/release is dispatched: focus and the value
+        pipeline stay on the per-character key events. A field that cannot
+        report bounds types exactly as before — the drift is decoration for the
+        gate's counter, and the driver's value attestation upstream remains the
+        only input gate, so losing the drift must never fail the login.
+        """
+
+        timing = self._timing
+        try:
+            bounds = await element.get_bounds_using_js()
+            left, top = float(bounds["x"]), float(bounds["y"])
+            width, height = float(bounds["width"]), float(bounds["height"])
+        except Exception:  # noqa: BLE001 -- a lost drift must never fail typing.
+            self._event_logger.info("KORAIL login ambient drift skipped reason=no_bounds")
+            return
+        if width <= 0 or height <= 0:
+            self._event_logger.info("KORAIL login ambient drift skipped reason=zero_bounds")
+            return
+        rest = (
+            left + width * (0.5 + self._rand.uniform(-0.25, 0.25)),
+            top + height * (0.5 + self._rand.uniform(-0.25, 0.25)),
+        )
+        start = self._mouse_position
+        if start is None:
+            start = self._offscreen_start(rest)
+        point_count = self._rand.randint(
+            timing.ambient_path_points_min, timing.ambient_path_points_max
+        )
+        duration = self._rand.uniform(
+            timing.click_path_duration_min_seconds,
+            timing.click_path_duration_max_seconds,
+        )
+        await self._pointer_path(start, rest, point_count=point_count, duration_seconds=duration)
+        self._event_logger.info(
+            "KORAIL login ambient drift dispatched points=%d move_ms=%d",
+            point_count,
+            round(duration * 1000),
+        )
+
+    def _offscreen_start(self, target: tuple[float, float]) -> tuple[float, float]:
+        """Where an untracked pointer begins: above and to one side of the target."""
+
+        timing = self._timing
+        return (
+            max(
+                1.0,
+                target[0]
+                + self._rand.uniform(-timing.approach_max_side_px, timing.approach_max_side_px),
+            ),
+            max(
+                1.0,
+                target[1]
+                - self._rand.uniform(timing.approach_min_up_px, timing.approach_max_up_px),
+            ),
+        )
+
+    async def _pointer_path(
+        self,
+        start: tuple[float, float],
+        target: tuple[float, float],
+        *,
+        point_count: int,
+        duration_seconds: float,
+    ) -> None:
+        """Curve ``point_count`` mouseMoved events from ``start`` to ``target``.
+
+        The control point is offset perpendicularly from the start/target chord,
+        so the dispatched sequence is never a straight line. Each step interval
+        carries the ``path_step_jitter_*`` ratio; a middle step that rounds onto
+        the same pixel as the previous dispatch is skipped (a real pointer
+        report on identical coordinates is noise), while the first and last
+        positions always dispatch — the click needs its landing move and the
+        contract needs a visible starting position.
+        """
+
+        timing = self._timing
+        dx, dy = target[0] - start[0], target[1] - start[1]
+        distance = max(math.hypot(dx, dy), 1.0)
+        bend = (
+            self._rand.uniform(timing.path_bend_min_ratio, timing.path_bend_max_ratio)
+            * distance
+            * self._rand.choice((-1.0, 1.0))
+        )
+        control_x = (start[0] + target[0]) / 2 + (-dy / distance) * bend
+        control_y = (start[1] + target[1]) / 2 + (dx / distance) * bend
+        segment_seconds = duration_seconds / (point_count - 1)
+        last_rounded: tuple[int, int] | None = None
+        for step in range(point_count):
+            progress = step / (point_count - 1)
+            remaining = 1 - progress
+            curve_x = (
+                remaining * remaining * start[0]
+                + 2 * remaining * progress * control_x
+                + progress * progress * target[0]
+            )
+            curve_y = (
+                remaining * remaining * start[1]
+                + 2 * remaining * progress * control_y
+                + progress * progress * target[1]
+            )
+            rounded = (round(curve_x), round(curve_y))
+            if step == 0 or step == point_count - 1 or rounded != last_rounded:
+                await self._dispatch_mouse("mouseMoved", curve_x, curve_y, buttons=0)
+                last_rounded = rounded
+            if step < point_count - 1:
+                await self._sleep(
+                    segment_seconds
+                    * self._rand.uniform(
+                        timing.path_step_jitter_min_ratio,
+                        timing.path_step_jitter_max_ratio,
+                    )
+                )
+        self._mouse_position = target
 
     async def _type_char(self, element: Any, char: str) -> float:
         """Press one character, physically bracketing it with Shift when required."""

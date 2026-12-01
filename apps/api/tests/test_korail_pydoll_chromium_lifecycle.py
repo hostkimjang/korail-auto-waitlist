@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -146,12 +147,14 @@ class _ProcessManager:
         self._process.running = False
 
 
-class _TempDirectoryManager:
-    def __init__(self, events: list[str]) -> None:
-        self.events = events
+def _create_owned_profile(browser: _Browser, root: Path) -> Path:
+    from pydoll.browser.managers import TempDirectoryManager
 
-    def cleanup(self) -> None:
-        self.events.append("temp:cleanup")
+    manager = TempDirectoryManager(temp_dir_factory=lambda: TemporaryDirectory(dir=root))
+    browser._temp_directory_manager = manager
+    profile = Path(manager.create_temp_dir().name)
+    (profile / "Default").mkdir()
+    return profile
 
 
 def _runtime(browser: _Browser, options: _Options | None = None) -> PydollChromiumRuntime:
@@ -651,20 +654,127 @@ async def test_close_is_single_run_and_finishes_after_repeated_cancellation() ->
 
 
 @pytest.mark.asyncio
-async def test_close_stops_owned_chrome_when_pydoll_exit_leaves_it_running() -> None:
+async def test_close_stops_owned_chrome_when_pydoll_exit_leaves_it_running(tmp_path: Path) -> None:
     events: list[str] = []
     browser = _Browser(events, _Tab("old", events))
     process = _OwnedProcess()
     browser._browser_process_manager = _ProcessManager(process, events)
-    browser._temp_directory_manager = _TempDirectoryManager(events)
+    profile = _create_owned_profile(browser, tmp_path)
     lifecycle = _lifecycle(browser)
     await lifecycle.start()
 
     await lifecycle.close()
 
     assert process.poll() == 0
-    assert events[-3:] == ["browser:exit", "process:stop", "temp:cleanup"]
+    assert events[-2:] == ["browser:exit", "process:stop"]
+    assert not profile.exists()
     assert lifecycle.phase is PydollChromiumPhase.CLOSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pydoll_cleaned_profile", [False, True])
+async def test_close_after_chrome_exit_releases_only_manager_owned_profiles(
+    tmp_path: Path, pydoll_cleaned_profile: bool
+) -> None:
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    process = _OwnedProcess()
+    browser._browser_process_manager = _ProcessManager(process, events)
+    profile = _create_owned_profile(browser, tmp_path)
+    unrelated_profile = _dedicated_profile(tmp_path)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    process.running = False
+    if pydoll_cleaned_profile:
+        browser._temp_directory_manager.cleanup()
+    await lifecycle.close()
+    await lifecycle.close()
+
+    assert not profile.exists()
+    assert (unrelated_profile / DEDICATED_PROFILE_MARKER_FILENAME).is_file()
+    assert "process:stop" not in events
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_failed_launch_cleans_profile_created_before_process_start(tmp_path: Path) -> None:
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events), start_error=OSError("launch"))
+    profile = _create_owned_profile(browser, tmp_path)
+    lifecycle = _lifecycle(browser)
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await lifecycle.start()
+
+    assert raised.value.stage == "browser_launch"
+    assert not profile.exists()
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exited_during_stop", [True, False])
+async def test_stop_error_only_releases_profile_after_confirmed_exit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, exited_during_stop: bool
+) -> None:
+    class Process(_OwnedProcess):
+        def wait(self, *, timeout: int) -> int:
+            raise subprocess.TimeoutExpired("private process arguments", timeout)
+
+    class Manager(_ProcessManager):
+        def stop_process(self) -> None:
+            self._process.running = not exited_during_stop
+            raise OSError("private process arguments")
+
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    process = Process()
+    browser._browser_process_manager = Manager(process, events)
+    profile = _create_owned_profile(browser, tmp_path)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    if not exited_during_stop:
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await lifecycle.close()
+        assert raised.value.stage == "browser_close"
+        assert lifecycle.phase is PydollChromiumPhase.FAILED
+        assert profile.is_dir()
+        process.running = False
+
+    await lifecycle.close()
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+    assert not profile.exists()
+    assert "error_type=OSError" in caplog.text
+    assert "private process arguments" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_profile_cleanup_retains_handle_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    profile = _create_owned_profile(browser, tmp_path)
+    directory = browser._temp_directory_manager._temp_dirs[0]
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    def fail_cleanup() -> None:
+        raise PermissionError("private profile path")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(directory, "cleanup", fail_cleanup)
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await lifecycle.close()
+        assert raised.value.stage == "browser_close"
+        assert lifecycle.phase is PydollChromiumPhase.FAILED
+        assert profile.exists()
+
+    await lifecycle.close()
+    assert not profile.exists()
+    assert "error_type=PermissionError" in caplog.text
+    assert "private profile path" not in caplog.text
 
 
 @pytest.mark.asyncio

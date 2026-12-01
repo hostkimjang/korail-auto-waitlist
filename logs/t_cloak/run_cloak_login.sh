@@ -38,10 +38,10 @@ if [ "$MODE" = "mitm" ]; then
     "$MITM_IMG" -s /addon/addon.py --listen-host 0.0.0.0 >/dev/null || {
     echo "ERR: mitm 컨테이너 기동 실패"; exit 2; }
   for _ in $(seq 1 30); do
-    docker logs cloak-mitm 2>&1 | grep -q "HTTP(S) proxy listening" && break
+    docker exec cloak-mitm python3 -c 'import socket; socket.create_connection(("127.0.0.1",8080),1.0)' >/dev/null 2>&1 && break
     sleep 0.5
   done
-  docker logs cloak-mitm 2>&1 | grep -q "HTTP(S) proxy listening" || { echo "ERR: mitm 리스너 대기超时"; docker logs cloak-mitm 2>&1 | tail -5; exit 2; }
+  docker exec cloak-mitm python3 -c 'import socket; socket.create_connection(("127.0.0.1",8080),1.0)' >/dev/null 2>&1 || { echo "ERR: mitm 리스너 대기超时"; docker logs cloak-mitm 2>&1 | tail -5; exit 2; }
   MITM_ARGS=(-e CLOAK_PROXY=http://cloak-mitm:8080)
   echo "MITM up → mitm_${LABEL}.jsonl"
 else

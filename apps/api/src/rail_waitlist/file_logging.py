@@ -144,6 +144,16 @@ def _sanitize(message: str) -> str:
     return _RELATIVE_URL_QUERY.sub(r"\g<path>?[REDACTED]", sanitized)
 
 
+def sanitize_log_text(message: object) -> str:
+    """Apply the exact log-line secret policy to any text headed for the log stream.
+
+    Public so launch-time evidence (for example the Chromium command line) can reuse the
+    single policy rather than keep a second masking rule that can drift from it.
+    """
+
+    return _sanitize(str(message))
+
+
 class SafeJsonFormatter(logging.Formatter):
     def __init__(self, service: str) -> None:
         super().__init__()

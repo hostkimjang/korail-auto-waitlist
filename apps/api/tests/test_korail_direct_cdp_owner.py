@@ -93,7 +93,12 @@ def test_legacy_browser_lifecycle_wildcard_surfaces_are_preserved() -> None:
         "tempfile",
         "time",
     }
-    assert launch_public == {"annotations", "isolated_test_chromium_arguments", "os"}
+    assert launch_public == {
+        "annotations",
+        "chromium_sandbox_arguments",
+        "isolated_test_chromium_arguments",
+        "os",
+    }
 
 
 def test_canonical_browser_lifecycle_identity_and_consumer_binding() -> None:

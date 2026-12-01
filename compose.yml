@@ -429,6 +429,17 @@ services:
       # KORAIL의 실제 OCI 검증을 통과한 Pydoll non-headless 경로를 내부 Xvfb에서
       # 실행합니다. noVNC는 compose.korail-gui.yml을 명시한 진단에서만 열립니다.
       KORAIL_BROWSER_GUI_ENABLED: "${KORAIL_BROWSER_GUI_ENABLED:-true}"
+      # 기본 false는 Chrome 자체 샌드박스를 유지합니다. --no-sandbox는 headful GUI에
+      # "지원되지 않는 플래그" 배너(뷰포트 델타 신호)를 띄우므로 true opt-in만 추가합니다.
+      # Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 true로 설정합니다.
+      KORAIL_BROWSER_DISABLE_SANDBOX: "${KORAIL_BROWSER_DISABLE_SANDBOX:-false}"
+      # CDP evaluate 흔적 사전 정화 스텔스(t_58223c04) 운영 킬 스위치. false면 Document-start
+      # 주입을 건너뛴다. 잘못된 값은 어댑터 기동 실패(fail-loud). 롤백 절차: docs/OPERATIONS.md.
+      KORAIL_BROWSER_CDP_STEALTH: "${KORAIL_BROWSER_CDP_STEALTH:-true}"
+      # 로그인 진단 모드(t_79b108be). true면 로그인 지점(주입 직후/본 페이지·로그인 페이지
+      # 이동 후/제출 직전/거부 시)에서 스텔스 설치 여부와 트랩 호출 카운터를 채증한다.
+      # 기본 false면 채증 명령을 하나도 보내지 않는다. 잘못된 값은 어댑터 기동 실패(fail-loud).
+      KORAIL_BROWSER_LOGIN_DIAG: "${KORAIL_BROWSER_LOGIN_DIAG:-false}"
       KORAIL_NOVNC_ENABLED: "false"
       KORAIL_NOVNC_INPUT_ENABLED: "false"
       DISPLAY: :99
@@ -448,6 +459,7 @@ services:
       KORAIL_BROWSER_CACHE_TTL_SECONDS: ${KORAIL_BROWSER_ADAPTER_CACHE_TTL_SECONDS:-1}
       KORAIL_BROWSER_SESSION_REUSE_TTL_SECONDS: ${KORAIL_BROWSER_SESSION_REUSE_TTL_SECONDS:-1800}
       KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES: ${KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES:-100}
+      KORAIL_BROWSER_INPUT_HUMANIZED: ${KORAIL_BROWSER_INPUT_HUMANIZED:-true}
       KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS: ${KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS:-1800}
       SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS: ${SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS:-300}
       SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS: ${SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS:-60}

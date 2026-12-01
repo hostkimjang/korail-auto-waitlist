@@ -1,6 +1,7 @@
 COMPOSE := docker compose -f compose.yml
+DOCKER := docker
 
-.PHONY: config build up down status logs drain-status migrate configure-browser experimental monitoring ntfy backup restore verify verify-ops verify-api verify-browser verify-web-core verify-web
+.PHONY: config build up down status logs drain-status migrate configure-browser experimental monitoring ntfy backup restore verify verify-ops verify-api verify-api-container verify-browser verify-web-core verify-web
 
 verify: config verify-ops verify-browser verify-api verify-web
 
@@ -10,6 +11,15 @@ verify-ops:
 
 verify-api:
 	cd apps/api && uv lock --check && uv run --python 3.12 --frozen --extra test --extra browser pytest -n auto --dist loadfile && uvx --from ruff==0.12.12 ruff check --select E,F,I . && uv run --python 3.12 --frozen --extra test python scripts/check_ruff_format_ratchet.py && uv run --python 3.12 --frozen --extra test --extra browser mypy
+
+# Full API pytest in a verification-only container: the test image bakes the
+# test+browser extras and the pinned Playwright Chromium, so the whole suite
+# runs with zero host tooling. --network none keeps fixtures/mocks the only
+# data source; no real rail account contact is possible. ruff/mypy stay on
+# the host verify-api path.
+verify-api-container:
+	$(DOCKER) build -f apps/api/Dockerfile.test -t rail-waitlist-api-test:local .
+	$(DOCKER) run --rm --init --shm-size=1g --network none rail-waitlist-api-test:local
 
 verify-browser:
 	$(COMPOSE) --profile test build korail-browser-adapter-test

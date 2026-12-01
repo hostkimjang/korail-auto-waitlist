@@ -4,6 +4,16 @@
 
 ## 현재 우선순위
 
+- [x] DynaPath 응답 결과코드 값 보존(t_808380fb): 팝업의 `CODE : -8002`가 채증된 어댑터 로그 어디에도
+  응답 필드 값으로 남아 있지 않아 서버 산출 여부를 검증할 수 없었다. 로그인 보호 판정에서 이미 받은 응답
+  본문의 최상위 `dynaPathResultCode` 값을 닫힌 토큰으로 보존해 진단 필드 `response_dyna_path_result_code`와
+  디코딩 본문 길이 `response_body_length`를 `requests=[…]` JSON에 남기고, 전용 1줄
+  `KORAIL login dynapath response evidence stage=... http_status=... response_body_length=...
+  dyna_path_result_code=...`(필드 부재는 `absent`, 본문 미읽기는 `unavailable`)을 기록한다. 보존 로직 예외는
+  로그인 흐름과 보호 판정을 바꾸지 않는다. 관련 회귀 테스트 신규·기존 계약 갱신 통과
+- [ ] 재배포 뒤 운영 확인: 같은 보호 이벤트의 팝업과 응답을 대조해 `-8002`가 응답에 담겼는지 확인한다.
+  `absent`는 관측한 응답에 해당 필드가 없다는 뜻이며, `unavailable`은 미관측이다.
+
 - [x] 감시 중 `운행·예매 상태 관측 오류 · 재시도 예정`이 계속 남던 원인 수정: 11월 7일(토) 대전→서울 하루 KTX 계열
   107편이 결과 모델의 100편 상한에 걸려 replay 조회가 매번 `unexpected_backend_error`로 끝남(성공 조회 5,637건의
   최대 편수 97). 상한을 300편으로 올리고, 분류되지 않은 예외는 클래스 이름만 `error_type`으로 남김. 관련 회귀 테스트 통과
@@ -164,6 +174,16 @@
   Chrome은 ko-KR·맑은 고딕이었다. 로그인 driver의 type_text·click에 Pydoll humanize를 적용해 클릭 전
   mousemove 0회·고정 54ms 키 간격(실측)을 궤적 이동·지터가 있는 입력으로 교체했다. 관련 pytest 542건·
   ruff·mypy 통과, 배포 후 실제 로그인 표본 확인은 미완료
+- [x] KORAIL 보호 거절에서 입력칸을 가린 PNG 저장·경로 기록, Chromium 실제 인자 마스킹, 실패 계층 분류를
+  모의 테스트로 확인. letsKorail SPA multipart 본문은 필드 집합만 분류하며 제출·보호 판정은 그대로 유지
+- [x] 채증 분류기에 DynaPath 경로군(`dyna_wrapper`)과 미지 본문 형식(`unknown_shape`)을 추가해 정상 로그인
+  POST의 `invalid` 오탐을 분리하고, 번들 pin 불일치를 불리언 경보로, `m-token` 계열 header 이름 존재 여부만
+  값 없이 채증하도록 했다. pin 좌표 무력화 시 역할은 완결된 initiator의 `handleLogin`과 정확 로그인 필드
+  집합이 함께 있을 때만 복원하며, 관련 pytest 292건·ruff·ratchet 통과
+- [ ] 분류기 pin 번들(`fcfd32491c1f6e0b2541`)과 라이브 번들(`4faff098392f70fa629a`)의 callsite 좌표 재도출,
+  실제 보호 거절 채증에서의 `unknown_shape`·header 실재 여부 확인은 운영 표본 대기
+- [ ] 운영 컨테이너에서 공개 화면의 수동 진단과 실제 보호 거절 시 로그 바인드의 마스킹된 PNG 생성 확인.
+  이 확인을 위해 철도 계정 로그인을 새로 시도하지 않음
 - [x] Windows 호스트 Chrome 154의 새 임시 profile에서 앞선 actionability 시간 초과를 CDP
   `Debugger.enable` 계측 충돌로 분리. 계측 제거 뒤 문자별 키 입력·exact 값·버튼 actionability·일반 클릭과
   공식 제출까지 통과했지만 HTTP 200 JSON `macro_err1` 보호 응답으로 끝남. 조회·예약 0회, 공유 대기
@@ -216,6 +236,25 @@
   현재 계정의 공식 인증 성공 확인
 - [ ] 공식 인증 복구 뒤 필요한 과거 기록만 공식 예약·발권 내역과 대조. 인증 실패나 빈 목록으로 부재 확정 금지
 - [ ] 아직 출발하지 않은 새 검증 대상을 승인하고 fresh 공식 좌석 관측부터 결제 전 단회 예약까지 확인
+- [x] 로그인 행동 휴먼화(t_1b26de04 macro_err1 감사 근거): 로그인 진입이 URL 직행 대신 메인 화면을 먼저
+  읽고 8~20초 랜덤으로 체류한 뒤 로그인 레이어로 이동하고, 자격증명 입력을 마친 뒤 제출 클릭 전에
+  10~40초 균등 랜덤으로 대기합니다. 대기는 실제 대기이고 타임아웃 계약은 그대로이며, 상한·하한은
+  모듈 상수로 문서화했습니다. 신규 회귀 테스트(내비게이션 순서 main→login, 체류 구간 랜덤 주입,
+  제출 대기 선후 순서)를 추가했고 전체 pytest 컨테이너 러너 6052건 통과로 검증했습니다
+- [ ] 재배포 뒤 운영 로그에서 로그인 제출 첫 시도 지연이 수 초~수십 초임을 확인하고 보호 응답
+  (-8002·macro_err1) 증가가 없는지 관찰
+- [x] 로그인 입력 pointermove 밀도 상향(t_4b23d091, t_0252daec 계측 근거): 벤더 게이트의 요소별 입력
+  카운터는 pointermove 밀도로 성장하므로(무입력 1항→휴먼 스트림 214항), raw CDP 입력 층의 전이를
+  22~32포인트 곡선 경로로 조밀화하고 필드 입력 전 앰비언트 드리프트(클릭 없는 정차)를 추가했습니다.
+  전체 흐름 `mouseMoved` 4~5회→73~83회, 41P 아티팩트 211→214항으로 pydoll 휴먼 베이스라인과 일치.
+  pressure·포인터 페어링은 양측 동일 값이라 의도적으로 미채택. mock CDP 계약 49건, 관련 컨테이너 스위트
+  491건 통과와 컨테이너 A/B 하네스(`logs/t_4b23d091-density/`)로 검증했고, 사용자 승인 뒤 이 모듈을
+  오버레이한 일회용 하네스로 실로그인을 1회 채증했습니다(`logs/t_4b23d091-live/`): 조밀 스트림으로
+  `authenticated`, macro_err1·8002 0건
+- [x] 기본 기동 인자에서 `--no-sandbox` 제거: 이 플래그의 "지원되지 않는 플래그" 배너는 headful 전용이고
+  개발자도구 배너와 같은 뷰포트 델타 계열 신호라 기본 기동은 Chrome 자체 샌드박스를 유지합니다.
+  샌드박스 자체가 기동하지 못하는 환경만 `KORAIL_BROWSER_DISABLE_SANDBOX=true`로 켭니다(`true` 외 값은
+  끔). compose와 `.env.example`에 추가했고 기본 인자에 플래그가 없다는 회귀 테스트로 고정했습니다
 
 ## 2026년 11월 19일 Windows 관리 서비스 교체·제거, 더블클릭 확인, Docker 오류 안내 (v1.5.2)
 
@@ -853,6 +892,11 @@
 
 ## 구현됨
 
+- [x] API 전체 pytest를 검증 전용 컨테이너 러너로 실행(`make verify-api-container`): `apps/api/Dockerfile.test`가
+  `test`·`browser` extra와 `uv.lock`이 잠근 Playwright Chromium을 이미지에 넣어 호스트 의존 0으로 전체 스위트를 돌리고,
+  네트워크 없이 띄워 철도 실계정에 접촉하지 않는다. 운영 이미지 레이어는 그대로이며 ruff·mypy는 호스트
+  `make verify-api` 경로 유지. 호스트 uv pytest는 Chromium 미설치 호스트에서 브라우저 테스트군을 검증하지 못하므로
+  부분 검증으로 취급한다
 - [x] 모바일·데스크톱 반응형 웹과 PWA
 - [x] 모든 화면 푸터의 릴리스 버전·업데이트 날짜(요일) 표시와 저장소 `CHANGELOG.md` 맨 위 항목 일치 회귀
 - [x] 가상 키보드 가용 높이를 반영하는 모바일·터치 태블릿 전용 역 선택 화면
@@ -1020,6 +1064,8 @@
 - [x] 철도 provider login verify/prewarm·session telemetry를 feature owner로 이동하고 sanitized 결과·legacy pickle 호환 보존
 - [x] 철도 provider session prewarm·generation fence·재사용 session 복구 UoW를 feature runtime owner로 이동하고 legacy pickle 호환 보존
 - [x] 로그인 session keepalive가 불확실할 때 같은 호출에서 즉시 재로그인하고, KORAIL 전용 재사용 창 비례 갱신 임계값·원인별 backoff 분리·revision당 bounded 복구로 만료 뒤 재확인 지연 제거
+- [x] 백그라운드 예열의 만료 전 갱신·세션 복구 경로에 세션 수요 게이트 적용(복구 정합성 처리도 수요 확인 후에만 진행, 수요 정의는 자동 예약 감시 또는 `auth_required` 대기 감시). KORAIL의 확인된 백그라운드 제출 보호에만 2h → 6h → 12h 적용, 재시작 시 DB 보호 정지 복원. 만료·미확인 세션의 `not_checked` 전이와 화면 표시는 fixture로 검증. 단 stored 상태가 `not_checked`인 동안 세대 일치 `READY` 어댑터 근거가 서 있으면 수요 없이 DB를 `authenticated`로 승격(제출·예산 소진 없음) — 근거 소실 시 수요 없이도 `not_checked` 강등 유지, recoverable 상태는 수요 게이트 유지(t_31836f42 회귀 3건: 수요 없는 승격/세대 불일치 게이트/승격 후 강등).
+- [ ] 배포 후 KORAIL 자동 예약 수요가 없을 때 백그라운드 로그인 제출이 멈추는지, 수요가 생긴 뒤 관리 루프가 다음 주기에 예열을 허용하는지 운영 로그로 확인.
 - [x] 재사용된 browser session이 이전 조회의 submit latch 때문에 HTTP replay capture를 영구히 거부하던 문제를 search actor의 `reset_search_state` 선행 초기화로 수정하고 회귀 테스트 추가
 - [x] replay `source_unavailable`에 URL·쿠키·본문 없는 운영 진단 분류(`detail`)를 추가하고 `cold_reinit` 로그에 노출
 - [x] 브라우저 전용 관측의 실측 비용을 반영해 `관측 지연` 안내 유예를 30초에서 300초로 조정
@@ -1207,6 +1253,14 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 ## 운영 환경에서 확인할 항목
 
+- [ ] CDP 스텔스(`KORAIL_BROWSER_CDP_STEALTH`) 배포 전 게이트: [안전 원칙](docs/POLICY_AND_SAFETY.md#자동화와-보호-조치)의
+  사용자 승인 문구(사용자와 같은 수준의 브라우저 행동·스텔스는 허용, 금지 대상은 사용자 행동과 다른 과잉 반복)가
+  확정·병합된 번들만 배포한다. 롤백은 `.env`를 `false`로 되돌리는 것 1줄이며 절차는
+  [운영 안내의 철도 계정](docs/OPERATIONS.md#철도-계정) 참조
+- [ ] `KORAIL_BROWSER_INPUT_HUMANIZED=true` 배포 뒤 실제 로그인 제출이 휴먼화된 CDP 입력 경로(문자당 키
+  지터·Shift 물리 입력·곡선 마우스 경로)로 `marker_code_8002` 없이 통과하는지 확인. 이벤트 순서·간격은
+  mock CDP 계약 테스트로 고정됐지만 운영사 봇 판정 해제는 실로그인 채증 전이며, 회귀 시 같은 값의 `false`로
+  되돌릴 수 있음
 - [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
 - [ ] 재배포 뒤 실제 사용 기기의 브라우저와 설치형 PWA에서 푸터 릴리스 버전이 새 값으로 바뀌는지 확인
@@ -1361,6 +1415,10 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 실제 SRT 혼잡 시간대에 접속 대기 진입→통과→조회 재개 또는 caller timeout→late 종료 로그 순서와 비밀값 미노출 확인
 - [ ] 새 60/90초 timeout과 UUID correlation 배포 뒤 실제 SRT 혼잡 시간대에서 조기 caller 실패 감소, queue→query→late 종료의 동일 `provider_call_id`와 secret-free 로그 확인
 - [x] Playwright v1.55.0 Chromium seccomp 프로필과 최소 `SYS_CHROOT` capability를 KORAIL adapter에만 적용하고 `pwuser`·읽기 전용 루트·`cap_drop: ALL`·`no-new-privileges`를 보존한 재배포 확인
+- [x] Chromium 기동 인자에서 `--no-sandbox` 기본 제거(코레일 -8002 거부 실측 대응): canonical gate와 직접 CDP가
+  `KORAIL_BROWSER_DISABLE_SANDBOX`·격리 테스트 env가 정확한 `true`일 때만 플래그를 1회 추가하고 argv 마스킹
+  allowlist에 `--disable-blink-features=AutomationControlled`·`--no-first-run`·`--no-default-browser-check`를
+  추가. launch·lifecycle·direct CDP·모듈 경계 스위트 800건 exit 0
 - [x] OCI ARM64 네이티브 환경에서 KORAIL sidecar `/readyz`와 보호 응답 뒤 HTTP 423 cooldown·fail-closed 동작 확인
 - [x] OCI ARM64 네이티브 환경의 Pydoll GUI/non-headless 1회 읽기 조회에서 서울→부산 열차 13개와 좌석 상태 판독, page·desktop 캡처 확인
 - [x] 기본 배포를 noVNC listener 없는 내부 Xvfb Pydoll non-headless 모드로 전환하고 전체 재배포 뒤 sidecar HTTP 경계의 서울→부산 열차 13개·좌석 상태 판독 확인
@@ -1370,6 +1428,14 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 네이티브 Ubuntu에서 단계적 재배포의 drain·실패 복구와 재부팅 뒤 볼륨·로그 권한·데이터 유지 확인
 - [ ] Linux 별도 인스턴스에서 암호화 백업 생성과 복원 round-trip 확인
 - [ ] 보호 응답과 호출 제한 뒤 정상 복구 확인
+- [ ] 자동화 은닉 플래그(`--disable-blink-features=AutomationControlled`)와 보호 승격 대기(6h→12h→24시간)
+  배포 뒤 실 로그에서 `macro_err1` 발생 감소와 `navigator.webdriver` 미노출 확인(운영 관측 전, 미검증)
+- [ ] `--no-sandbox` 기본 제거 배포 뒤 `KORAIL Chromium launch argv` 로그에 `--no-sandbox` 없이 기동하는지,
+  같은 로그에 신규 allowlist 플래그들이 마스킹 없이 나타나는지, 코레일 자동 로그인이 `-8002/macro_err1`
+  없이 통과하는지 실 로그로 확인(어댑터 이미지 재빌드·GUI 모드 실검증은 리드 계획, 미검증)
+- [ ] 철도 계정 연결 해제 뒤 게이트 초기화 실환경 확인: 대시보드 연결 해제 후 새 로그인이 대기·승격
+  단계·제출 마커 만료를 기다리지 않고 즉시 저장 통과, 재보호 시 새 세대로서 다시 백오프 누적으로
+  저장되는지 확인(운영 관측 전, 미검증)
 
 ## 2026년 10월 1일 로그인 후속 수정
 
@@ -1583,6 +1649,133 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   재현. OS의 빈 loopback 포트를 명시하고 Windows 관련 766건·strict mypy 172개 파일 및 Linux의
   점유 포트 회피 계약 검증 통과. 실제 Chromium 2개의 PID·포트·target 분리와 한쪽 종료 후 다른 쪽의
   CDP 응답 유지, 최종 프로세스·listener 정리 확인. CI 시간 초과와의 직접 인과관계는 미확정
+- [x] CDP 스텔스(t_58223c04): 격리 Chromium과 loopback mock의 `Error.prepareStackTrace` 트랩으로
+  발신 로그 대비 검증. 수정 전 연결은 evaluate 예외 직렬화 때 빈 스크립트 URL 프레임을 트랩에
+  남기고(발동), 수정 후 Document-start 정화 스크립트는 페이지 URL 프레임만 남깁니다(미발동). evaluate
+  예외 프레임 0건, 탭 회전 때 remove/re-add 회수, 로그인 경로 `Runtime.enable`·`Log.enable` 미발송
+  계약을 pytest(mock 전용, 철도 무접촉)로 고정. 컨테이너 전체 스위트와 ruff·mypy 통과
+- [x] CDP 스텔스 리뷰 보완(t_58223c04): `KORAIL_BROWSER_CDP_STEALTH`(기본 켬, `.env`에 `false` 기록 후
+  어댑터 재생성으로 무력화; compose가 어댑터 컨테이너로 값을 전달) 운영 스위치 + 롤백 절차(OPERATIONS)와
+  잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled` 표시·eval 프레임 과잉 제거) 기록,
+  보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가. POLICY 개정 문구('사용자와 같은
+  행동은 허용' 원칙)는 문서 카드 t_fb19d3ae 소관으로 이 브랜치는 POLICY_AND_SAFETY.md를 수정하지 않음
+- [x] 로그인 진단 모드(t_79b108be): 배포본(8a2006b)에서도 macro_err1이 남는 원인을 구분하기 위한
+  `KORAIL_BROWSER_LOGIN_DIAG`(기본 false, 어댑터 재생성으로 반영) 추가. 주입 성공 로그 1줄 상시화 +
+  진단 시 5개 지점(주입 직후/본 페이지·로그인 페이지 이동 후/제출 직전/거부 시)의 설치 여부와
+  트랩 카운터·스택 샘플·`prepareStackTrace` 소유 식별자 채증(mock 회귀에서 이동·채증 후 카운터 0
+  실측, 채증 evaluate가 즉시 설치를 겸해 문서-시작 주입 누락 경로도 교정). 실로그인 diag 채증
+  결과 해석과 배포 반영은 리드 진행 후 CHECKLIST 운영 확인 항목으로 남긴다
+- [x] 로그인 페이지 리로드 채증(t_fe9a7c4b): 배포본 prewarm-login의 `login_input_mismatch`/
+  `page_load_failed` 반복(로그인 탭 준비 후 ~29초, marker 8002 없음, POST 없음) 원인을 구분할 채증으로
+  `failure_layer=page_load_failed`일 때만 남는 `KORAIL login page load forensics` 로그 1줄 추가(채증 전용,
+  운영 코드 판정·제어 흐름 변경 없음). payload는 닫힌 형태만 남긴다 — 페이지 URL(scheme+host+path,
+  query·fragment는 존재 불리언), readyState, 현재 문서의 탐색 유형·경과 시간·가시성,
+  `Page.getNavigationHistory`의 이동 이력과 reload 항목 수, 입력 검증 실패 시 대상 입력 재읽기(값 원문
+  대신 길이·불리언). 수동적 읽기 `Runtime.evaluate`·`Page.getNavigationHistory` 각 최대 1회, Page domain
+  미사용·리스너 미등록, 읽기 실패는 `capture_errors` 닫힌 token으로 강등. mock 회귀 18건('입력 후 제출
+  전 프레임 이동' 시나리오의 채증 필드 계약 포함, 철도 무접촉)과 로그인 계열 538건·경계/전송/런타임
+  1,039건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet 통과. 실채증 결과 해석과
+  ~29초 주기 원인 판단은 배포 후 리드 진행(아래 후속 항목과 함께 관리)
+- [x] 로그인 채증 확장 — 리드 교차 지시(t_81565dc5 RE 반영): ① 포렌식 payload에 `issued_by_us`
+  네비게이션 저널 추가(이 드라이버가 issued한 go_to만 레이블·정규화 경로·경과 ms로 나열, 최근 10건)로
+  관찰된 프레임 이동의 기원이 우리 코드인지 페이지 자체인지 구분 가능하게 했다. 저널은 주입된 대기용
+  monotonic을 소모하지 않는 별도 증거 시계를 쓴다(기존 tick 보정 픽스처 무영향). ② 요청·응답
+  진단에 `x-dynapath-deferred` 헤더 분류 추가 — 숫자 실값은 `numeric:<숫자>`로 보존(RE에서 확인된
+  날짜 비교 형태), 그 외에는 `opaque:<길이>`만 남기고 토큰 원문은 보존하지 않으며 부재(`missing`)와
+  수집 불가(`null`)를 구분. 채증 전용(판정·제어 흐름 변경 없음). mock 회귀: 저널 3건(기원 대조·
+  빈 저널·10건 상한, 주입 시계 비소모 포함) + 헤더 분류 10건, 로그인 11개 파일 654건·경계/런타임
+  1,039건·컨테이너 전체 스위트 통과, strict mypy·Ruff·format ratchet 통과
+- [x] 로그인 탭 활성화 계약(t_f1dcf1fe): t_fe9a7c4b 실채증(02978ff 실장 후 첫 실패, 1건)이
+  `login_input_mismatch` 지점에서 `visibility=hidden` + 입력 핸들 생존·값만 소실(리로드 이력 없음)을
+  보여 백그라운드 탭의 폼 재렌더 가설을 지지했다. 제출 경로에 계약을 추가: pydoll 공개
+  `Tab.bring_to_front`(`Page.bringToFront`의 소유자는 pydoll이며 어댑터가 명령을 재구현하지 않음)을
+  컨트롤 탐색 직전과 입력값 검증 직전에 각 1회 활성화한다. 활성화는 채증을 겸한다: 지점마다
+  `KORAIL login tab activation observation` 로그 1줄(관찰 지점, `activated/failed/timed_out/no_seam`
+  닫힌 token, 직전·직후 재측정 `document.visibilityState`와 `hidden_to_visible` 불리언)이 남고, 해당
+  제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드로 병합된다. 중간 리뷰
+  지적 3건(카드 t_c49fbbe9)으로 계약을 보강했다: pydoll은 CDP error 응답을 예외 없이 반환하므로
+  `bring_to_front` 반환값을 검사해 `error` 필드·비정상 반환을 `failed`로 기록하고, 활성화 미확신
+  (`failed`/`timed_out`, 또는 재측정이 읽히면서 여전히 `hidden`)이면 POST·클릭을 건너뛰며 기존
+  `login_method_tab`/`login_input_mismatch` stage로만 기록한다(새 stage 코드·입력 재실행·강제 재시도
+  없음, `visible→visible`과 측정 불가 `None`은 실패 근거 아님). 활성화 관측은 시도 단위로
+  격리·정리되고 가시성 프롭은 error/exceptionDetails 동반 응답을 측정 불가로 강등한다(입력
+  방식·재시도 정책·게이트 불변). RED→GREEN mock 회귀 순증 17건(활성화 파일 10건: 반환값
+  판정 4·제출 생략 4·시도 격리 2, 포렌식 파일 7건: error 응답 파싱 6·측정 1)과 기존
+  실패 경로 테스트 2건을 새 계약으로 다시 고정했으며(철도 무접촉), 로그인/포렌식/스텔스/composition/
+  경계/런타임 계열 19개 스위트, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
+  통과. 배포 후 실로그인에서 활성화 후 입력값 보존(`fresh_value_length>0`)과 `login_input_mismatch`
+  미반복 여부는 아래 운영 확인 항목으로 남긴다(배포 후 리드 재실행·해석)
+- [x] 로그인 자격증명 1자 유실 복구(t_f7be51dd): 탭 활성화(t_f1dcf1fe) 배포(4a2f5b3) 후 2026-12-01
+  03:44 실측에서 활성화 자체는 성공(`hidden_to_visible=true`)했으나 `login_input_mismatch`가
+  `fresh_value_length=9`(회원번호 `maxlength='10'` 중 1자 유실)로 재현됐다 — 리로드가 아니라 라이브러리
+  humanize 경로(pydoll `_type_text_humanized`의 오타 주입+백스페이스 복구)에서의 키 이벤트 유실이다.
+  입력 계층 복구 계약 추가: 필드별 값 검증 게이트가 불일치를 찾으면 그 필드만 클리어 후 1회 재입력하고
+  게이트를 다시 통과시킨다(제출 재시도 아니고 필드 재입력 1회 한도, 재입력 후에도 불일치하면 기존
+  stage 코드 `login_input_mismatch`·`login_identity_clear`·`login_password_clear` 그대로
+  fail-closed, 자격증명 POST 1회 정책과 제출·활성화 지점 불변). 클리어도 입력과 같은 서명으로 보낸다 —
+  기본(owner) 경로는 Ctrl+A·Backspace raw 키 이벤트, 라이브러리 경로는 pydoll `clear()`, 어느 쪽도
+  클리어 후 같은 검증 JS로 실제로 비었음을 확인한다. 포렌식 확장: 입력 상태 probe가 기대 길이를
+  페이지 안에서만 써서 `expected_value_length`·`mismatch_position_count`(회원번호 필드 한정 위치별
+  불일치 개수, 비밀번호는 길이만·원문과 위치 개수 미채증)를 payload에 추가하고, 복구 결과를
+  `KORAIL login input retype field=… outcome=…`(고정 어휘 recovered/clear_failed/still_mismatch)
+  로그 1줄과 `page_load_failed` 채증 payload의 `input.retype`로 남긴다. 오타 주입 정책 근거 문서화:
+  주입 확률은 pydoll 모듈 상수(~2%)로 인스턴스 설정이 없고 우리 층 humanize(기본
+  `KORAIL_BROWSER_INPUT_HUMANIZED=true`)는 오타를 심지 않으며, 사람이 오타를 내면 눈으로 확인한 뒤
+  고치지만 매크로 자기 오타 복구는 제출 전 확인 단계가 없고 복구 자체가 유실 위험을 가진다는 차이가
+  OPERATIONS/.env.example에 기록돼 있다. mock 회귀: 신규 recovery 7건(1자 유실→재입력→통과,
+  재입력 후 불일치→fail-closed, 비밀번호 원문·길이 외 미노출, 위치 개수는 id 필드 한정 등) +
+  clear 서명/클리어-확인 계약 4건 + 게이트 재실행 무영향 계약 1건 + 기존 로그인 계열 mock 갱신,
+  로그인/포렌식/스텔스/composition/경계/런타임/reserve_once 18개 스위트 1,641건 exit 0, strict mypy
+  185개 파일, Ruff 0.12.12 E/F/I, format ratchet, 컨테이너 전체 스위트(`make verify-api-container`)
+  6,179건 exit 0, `docker compose config --quiet`(dummy 값) 통과. 실재 로그인에서 재입력 복구 성공
+  여부는 아래 운영 확인 항목
+- [ ] 후속 확인(t_f7be51dd): 배포 후 실로그인에서 1자 유실 발생 시 `KORAIL login input retype
+  … outcome=recovered`로 1회 재입력에 recovering 되는지, 재입력으로도 복구 실패 시
+  `outcome=still_mismatch`/`clear_failed`와 `expected_value_length` 대비 `fresh_value_length`·
+  `mismatch_position_count` 패턴이 남는지 운영 로그로 확인(리드 진행)
+- [x] DynaPath 랩퍼 설치 상태 채증(t_b439f1cc): 운영 A/B(12-01 03:31, 배포 d3210e6-clean)에서
+  스텔스=false·DIAG=false인데도 로그인 POST request/response 모두 `x-dynapath-deferred: missing` +
+  marker_code_8002/macro_err1이라 '스텔스 삽입 탓' 가설이 기각됐고, 같은 프로필에서 사람 입력은
+  인증 성공(12-01 00:53 DB)이므로 남은 갈림길은 ① 랩퍼 미설치 ② 설치됐으나 장식 조건 미통과 둘뿐이다.
+  동작 변경 없는 채증 전용으로 로그인 경로에 두 로그를 추가: 두 로그인 내비게이션 동안만
+  `Network.requestWillBeSent`를 수동 청취해 경로에 `dyna`가 포함된 요청을 host·경로만(query는
+  `query_present` 불리언, 도착 순서)으로 남기는 자산 저널 1줄 + `window.dp` typeof, XHR `open`/`send`와
+  `window.fetch`의 네이티브 대 랩 여부와 길이(함수 원문 미기록), `window`의 `dyna*`/`dp*` 키 이름만으로
+  남기는 설치 프로브 1줄. 로더 파일명은 세대에 따라 로테이션(t_0252daec ④: `…41P.js` → `…Y1BB.js`,
+  동일 세대 내 고정)되므로 필터는 파일명 없이 경로 `dyna` 포함만으로 걸쇠 — 로테이션에 깨지지 않음을
+  파라미터화 테스트로 고정. 두 로그와 제출 관찰·종관 측 채증 줄에 제출 목적 token
+  (`background`/`required`/`unknown`)을 붙여 prewarm과 저장(verify-login) 표본의 장식 분기 대조가
+  가능하다(t_fe9a7c4b의 `request_dynapath_deferred` 분류와 결합). mock 회귀 신규 35건(설치 프로브
+  페이로드 닫힌 계약, dyna 저널 경로 필터·query 마스킹·로테이션 URL, 순서·무예외·Network enable
+  소유 계약, 드라이버 배선 통합: 로더 기록→저널→프로브 순서와 flow token) + 드라이버 리스너 장부
+  갱신, 로그인 계열 669건·ripples(경계/composition/auth/browser) 946건 exit 0, strict mypy 185개 파일,
+  Ruff 0.12.12 E/F/I, format ratchet 통과. 컨테이너 전체 스위트는 리드 실행. ①/② 실채증 판정은
+  배포 후 prewarm 재실행으로 리드 진행(아래 운영 확인 항목)
+- [ ] 후속 확인(t_b439f1cc): 배포 후 prewarm 재실행에서 `KORAIL dynapath asset journal`의 자산 목록에
+  로더 항목이 있는지(없으면 분기 ①: 로더 미로드), 자산 항목이 있는데 `KORAIL dynapath install probe`의
+  `native`가 모두 true면 분기 ①의 설치 실패, 어느 하나 false면 분기 ②(장식 조건 미통과)로 판정하고,
+  `flow=required`(저장 성공 표본)와의 `request_dynapath_deferred` 대조로 제출 경로 차이를 확정
+  (리드 진행)
+- [x] 브라우저 환경 기준선(t_d4c8a242): 네트워크가 연결되지 않은 테스트 컨테이너의 빈 페이지에서
+  포커스·가시성, 2초간 rAF 콜백 횟수와 간격의 평균·최댓값, 500ms 타이머 4회의 실제 간격을 검증했다.
+  측정 실패 시 `null`로 처리한다. 운영 로그인 코드는 변경하지 않았다.
+- [x] 설치 프로브 환경 측정 배선(t_d4c8a242): 로그인 내비게이션 직후의
+  `KORAIL dynapath install probe` 줄이 `env` 필드로 포커스·가시성 불리언, 2초간 rAF 콜백 수와
+  평균·최대 간격, 513ms 타이머 4회의 실제 간격을 함께 기록한다. 숫자·불리언만 담고 비밀값은 없으며,
+  측정 실패 시 `env: null` + `env_probe_unreadable` token으로 설치 증거와 독립적으로 무영향이다.
+  mock 회귀 13건과 격리 Chromium 프로브 소스 스모크로 검증했고(타깃 mock+login 계열 exit 0),
+  컨테이너 전체 스위트는 리드 수행.
+- [x] 예산 분리 회귀(t_d4c8a242 리뷰): 환경 측정의 8초 예산을 설치 프로브의 ≤2초 예산과 분리해
+  호출 지점에서 명시적으로 전달한다. 4×513ms 사슬 때문에 프로브는 빨라야 2.052초에 끝나므로 두 예산을
+  합치면 매 로그인에서 `env`가 `null`이 된다. 2.1초 실지연 재현 회귀 2건(호출 함수·드라이버 전체 경로)으로
+  고정했고, 예산을 합친 변형에서는 두 테스트가 실패하는 것을 확인했다.
+- [ ] 운영 로그인 페이지 실측(t_d4c8a242): 수행하지 않았다. 배포 후 리드가 prewarm을 재실행해 `env`
+  필드 값을 채증하고 '수정 방향(제출 직전 포커스·가시성 확보, rAF 드레인 대기)' vs '휴먼 대조 채증
+  대기'를 판단한다. 빈 페이지 기준선만으로 실제 로그인 환경이나 보호 응답의 원인을 판단하지 않는다.
+- [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
+  병합·배포 금지(확정·동기화 후 이 항목 체크)
+- [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인
+  (배포 후 리드 실로그인 실험. mock 계약만으로는 실로그인 성공을 주장하지 않음)
 
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지

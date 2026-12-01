@@ -468,10 +468,18 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
 
 선택 값:
 
+- 브라우저 샌드박스: `KORAIL_BROWSER_DISABLE_SANDBOX`(기본 `false`). `--no-sandbox`는 headful Chrome의
+  "지원되지 않는 플래그" 배너를 띄우고 그 배너는 화면 스크립트가 관측할 수 있는 뷰포트 델타라서, 기본 기동 인자에는
+  없습니다. Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 `true`로 켭니다(`true` 외 값은 끔으로 취급).
 - 공공 시간표·역 목록: `TAGO_SERVICE_KEY`. 없으면 새 대기 등록의 역 목록은 앱에 포함된 스냅샷
   (`catalog_origin=bundled_snapshot`)을 쓰고, 열차 시간표는 코레일·SRT 공식 조회만 씁니다. 키가 있으면 TAGO와
   코레일 공개 역 안내로 역 목록을 24시간마다 다시 수집하고, 공식 조회가 안 될 때 TAGO 시간표로 대신합니다.
   관리형 설치는 `railwait configure --path <설치 폴더>`로 넣습니다.
+- Chromium sandbox 우회: `KORAIL_BROWSER_DISABLE_SANDBOX`. 정확한 값 `true`로 설정할 때만 Pydoll과
+  직접 CDP 기동 인자에 `--no-sandbox`를 추가하며, 기본(미설정·다른 값)은 sandbox를 켜 둡니다. 코레일
+  -8002 매크로 거부가 `--no-sandbox`를 자동화 신호로 반응하므로(2026-11-30 동일 계정 A/B 실측) user
+  namespace를 만들지 못해 Chrome 기동이 실패하는 환경에서만 켭니다. 격리 브라우저 테스트는 별도
+  `KORAIL_BROWSER_TEST_DISABLE_SANDBOX`를 사용합니다.
 
 ### 역 카탈로그 전수 점검
 
@@ -545,6 +553,47 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 않는 `docker compose -f compose.yml --profile experimental-rail config --quiet`를 통과시키고 현재 프로필의
 전체 서비스를 운영 스크립트로 다시 빌드·생성합니다. 기존예약 선택, 다중 대화상자, 제목·본문·버튼 구조를
 확인할 수 없는 대화상자에는 이 설정을 적용하지 않습니다.
+
+`KORAIL_BROWSER_INPUT_HUMANIZED`(기본 `true`)는 pydoll 엔진의 로그인에서 회원번호·비밀번호 입력과
+로그인 버튼 클릭을 라이브러리 humanize 대신 raw CDP 이벤트로 인간의 특징을 다시 만들어 전송할지를
+정하는 sidecar 전역값입니다. 켜 두면 문자당 70~220ms 랜덤 간격의 키 입력, 문자별 짧은 키 누름 유지,
+대문자·Shift 기호의 물리적 Shift 입력, 그리고 전이마다 22~32포인트의 조밀한 곡선 마우스 경로가
+추가됩니다 — 필드 입력 전에는 앰비언트 드리프트로 포인터를 필드 안에 정차시키고(클릭 없음), 로그인
+버튼 클릭 직전에는 같은 밀도의 경로와 hover가 따라갑니다. 전체 로그인 흐름의 `mouseMoved`는 대략
+60~96회로, t_0252daec 하네스가 실측한 pydoll humanize 휴먼 스트림(74~81회)과 같은 밀도이고 같은
+41P 아티팩트 길이(214항)를 재현합니다(t_4b23d091 A/B 채증). 수동 로그인은 성공하고 CDP 합성 로그인은
+`marker_code_8002`로 차단되는 현상에서 입력
+이벤트 서명을 분리하기 위한 변경이며, 실제 운영사 판정(8002 해제 여부)은 배포 후 운영 확인 전입니다.
+이벤트 순서·간격 계약은 mock CDP 수신 계약 pytest로 고정했고 철도 계정에는 손을 대지 않았습니다.
+라이브러리 humanize 경로로 되돌릴 때만 정확한 `false`를 지정하고, 값이 `true`·`false`가 아니면
+사이드카는 시작 오류로 fail-closed합니다. 값을 바꾼 뒤 비밀값을 출력하지 않는
+`docker compose -f compose.yml --profile experimental-rail config --quiet`를 통과시키고 현재
+프로필의 전체 서비스를 다시 빌드·생성합니다.
+
+`false`가 되살리는 라이브러리 경로는 문자마다 약 2%로 오타를 스스로 심고 백스페이스로 고치는
+`_type_text_humanized`를 사용합니다. 오타 주입 확률은 pydoll 모듈 상수라 인스턴스 설정으로 끌 수
+없고, 라이브러리 내부(상수)를 monkeypatch하는 것보다 이 값의 기본 `true`(우리 층 humanize — 오타
+주입 없음, 키 누름 시간·간격·커서 경로 서명만 인간의 것과 같게)가 자격증명 필드에 오타 주입을 넣지
+않는 가장 단순한 방법입니다. 운영사 판정 실험처럼 부득이 `false`로 되돌릴 때는, 이 오타 복구 경로에서 키
+이벤트가 유실된 것이 2026-12-01 03:44 배포(4a2f5b3)의 `login_input_mismatch`/`fresh_value_length=9`
+(회원번호 10자리 중 1자 유실) 실측과 일치한다는 점을 전제로, 아래의 필드별 1회 재입력 계약이 뒤에
+붙습니다. 사람이 회원번호를 치다 오타를 내고 지우는 것은 눈으로 확인한 뒤 제출하는 외부 사건이지만,
+매크로가 스스로 심은 오타를 자동 복구하는 사이에는 제출 전 눈 확인 단계가 없고 그 복구 자체가 유실
+위험을 가진다는 점이 다릅니다. 같은 서명 실험을 오타 주입 없이 계속하려면 필드별 1회 재입력 계약을
+유지한 채 이 값을 `true`로 되돌립니다.
+
+로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
+비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출
+재시도가 아니며, 실패 단계 코드·게이트·제출 정책은 그대로입니다. 지우기도 입력과 같은 서명으로
+보냅니다 — 기본 경로에서는 Ctrl+A·Backspace 키 이벤트(우리가 소유한 raw CDP humanize 층), 라이브러리
+경로로 되돌린 운영에서는 pydoll 자신의 `clear()`를 쓰고, 지운 뒤에도 실제로 비어 있는지 같은 검증
+JS로 확인합니다. 다시 입력한 뒤에도 불일치하면 기존처럼 `login_input_mismatch`로 fail-closed하고
+자격증명 POST를 보내지 않습니다. 복구 결과는 `KORAIL login input retype field=… outcome=…`
+(고정 어휘 recovered/clear_failed/still_mismatch) 로그와 페이지 채증 payload의
+`input.retype`/`input.probe`에 남고, 포렌식은 원문 대신 길이와 위치 불일치 개수만 기록합니다
+(`expected_value_length`, `fresh_value_length`, 회원번호 필드 한정 `mismatch_position_count`).
+비밀번호는 길이 비교만 채증되고 위치 개수는 남기지 않습니다. 이 계약이 실제 운영사 로그인에서 1자
+유실을 몇 번 복구하는지는 배포 후 운영 확인 항목입니다.
 
 공식 앱 인계는 일반 선택 기능과 달리 경로별 실기기 QA를 통과한 배포에서만 켭니다. 기본값은 모두 꺼져 있습니다.
 
@@ -903,23 +952,21 @@ Prometheus와 Grafana를 실행합니다. Grafana는 별도 관리자 비밀번�
 
 인증이 만료되면 해당 운영사의 예매 시도를 중단하고 다시 확인하도록 안내합니다. 비밀번호와 쿠키는 로그에 남기지 않습니다.
 
-API는 시작할 때 활성 철도 계정의 로그인 session을 예열하고, 이후 10초마다 sidecar의 비밀값 없는 session 상태를
-확인합니다. 같은 계정 generation의 `READY` session이 마지막 공식 인증 확인 시각 `last_verified_at`에서 계산한
-절대 유효기간을 갱신 임계값보다 많이 남겨 두고 있으면 아무 요청도 보내지 않습니다. 검색·예약 시각을 기록하는
-`last_used_at`과 실패한 시도는 이 기한을 연장하지 않습니다. session이 없거나 오래됐거나 계정 generation이
-다르거나, sidecar 재시작으로 메모리 session이 사라졌거나, 남은 시간이 임계값 이하이면 예열합니다. KORAIL은
-기존 session을 공식 same-origin 요청으로 한 번
-확인해 유효하면 검증 시각과 로컬 재사용 기한을 갱신합니다. 유효하지 않거나 응답이 로그인 상태를 확정하지
-못하면 그 session을 폐기하고 같은 호출 안에서 곧바로 새 로그인을 한 번 시도합니다. 따라서 공식 `loginCheck`
-응답이 불확실하다는 이유만으로 계정이 다음 주기까지 미인증으로 남지 않습니다.
+API 세션 관리자는 시작할 때와 이후 10초 주기마다 sidecar의 비밀값 없는 세션 상태를 확인합니다. 만료 전 갱신과
+`COLD`·`STALE` 복구 모두 예열 또는 복구 정합성 처리 직전에 운영사별 세션 수요를 `LIMIT 1`로 한 번 확인합니다. 수요가 없거나
+DB 조회가 실패하면 그 주기만 건너뜁니다. 대기 중인 보호·재시도 제한이 없다면 새 수요는 다음 주기에 반영됩니다.
+예약 실행과 사용자가 직접 요청한 계정 확인에는 이 수요 게이트를 적용하지 않습니다. KORAIL은 예열 시 기존 세션을
+공식 요청으로 먼저 확인합니다. 유효하면 검증 시각과 재사용 기한을 갱신하고, 로그아웃이거나 판독이 불가능하면
+세션을 폐기한 뒤 사이드카의 보호와 제출 간격이 허용할 때만 새 로그인을 한 번 시도합니다.
 
 코레일 서버는 로컬 재사용 기한(최대 7200초)보다 먼저 유휴 로그인 세션을 만료시킵니다. 11월 2일 재시작 직후
 약 1시간 반 미사용 세션의 `loginCheck`가 `outcome=logged_out`이었고, 밤사이 약 110분 주기 갱신 6회도 모두
 실제 로그인 제출로 끝났습니다. 그래서 API 세션 관리자는 `KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초,
-0 또는 300~3600, 0이면 끔)마다 공식 `loginCheck`만으로 세션을 확인합니다. 자격증명은 제출하지 않으며, 자동
-예약(`RESERVE_ONCE_BEFORE_PAYMENT`) KORAIL 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·
-`cooldown` 중 하나로 있을 때만 확인합니다. 양성이면 같은 session의 재사용 기한이 늘어나 예약 직전 새 로그인이
-필요 없고, 로그아웃이면 위 갱신과 같이 새 로그인으로 바꾸되 아래 제출 간격 하한 안이면 미룹니다. api 로그의
+0 또는 300~3600, 0이면 끔) 기준으로 공식 `loginCheck`를 실행할 수 있습니다. 백그라운드 수요는 자동 예약
+(`RESERVE_ONCE_BEFORE_PAYMENT`) 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·`cooldown`에
+있을 때, 또는 정책과 무관하게 모든 감시가 `auth_required`로 인증 복구를 기다릴 때만 인정합니다. 인증 대기 중인
+감시를 포함해야 세션 복구와 알림 감시 재개가 멈추지 않습니다. 건강한 알림 전용 감시나 대기 감시만 있는 설치에서는
+수요가 0이므로 백그라운드 로그인도 0회입니다. api 로그의
 `Provider runtime session keepalive due provider=korail last_verified_age_seconds=N`(확인이 실제로 시작될 때만
 기록)과 adapter 로그의
 `KORAIL login session probe completed outcome=...`로 확인합니다. 기본값 300초는 레츠코레일 로그인 안내의
@@ -953,6 +1000,8 @@ KORAIL `loginCheck`는 정상 JSON을 `text/html`로 반환하기도 합니다. 
 비공개 상관 근거를 제한적으로 보존한 뒤 해당 session을 폐기하며, 같은 session으로 새 예약을 시작하지
 않습니다. 이후 확인은 새로 검증한 session의 bounded read-only reconciliation으로만 진행합니다.
 
+로그인 진입과 제출은 사람 동작에 맞게 지연합니다. 자격증명을 제출하는 로그인은 로그인 URL로 바로 가지 않고 먼저 코레일 메인 페이지를 연 뒤 8~20초 머무른 다음 로그인 화면으로 이동합니다. 아이디·비밀번호 입력을 마친 뒤에도 로그인 버튼을 누르기 전에 10~40초를 무작위로 기다립니다(t_1b26de04 감사에서 확인된 매크로 신호 제거). 두 대기 모두 실제 대기이므로 로그인 첫 제출까지 종전보다 수십 초 늦어질 수 있지만, 코레일에 가는 요청은 진입 페이지 로드 1회만 늘고 로그인 시도·조회 횟수는 바뀌지 않습니다. 대기 구간은 어댑터 로그의 로그인 단계 타임스탬프 간격으로 확인할 수 있습니다.
+
 같은 KORAIL 계정을 로컬과 운영 서버처럼 둘 이상의 활성 배포에서 동시에 사용하지 마세요. 한쪽의 새 로그인이
 다른 쪽에서 진행 중인 session을 무효화할 수 있습니다. 환경을 바꿔 시험해야 한다면 먼저 기존 환경의 scheduler를
 정지하고 active·reserved·scheduled 작업과 rail queue가 모두 비었는지 확인합니다. 이어 API의 provider session
@@ -960,35 +1009,42 @@ manager, provider worker와 sidecar를 포함해 해당 환경의 provider I/O �
 로그인합니다. 개인 로컬 환경이라면 volume을 보존한 채 해당 Compose profile 전체를 정지하는 것이 가장 단순한
 경계입니다. 이는 2026년 8월 16일 장애의 가능한 촉발 요인이지만 당시 원인으로 확정된 것은 아닙니다.
 
-예열 실패의 backoff는 실패가 어디서 났는지에 따라 다릅니다. 운영사가 자격증명을 거부한 `auth_required`는
-60초부터 최대 900초까지 지수 backoff하고, 보호 응답은 1800초부터 최대 7200초까지 두 배씩 늘려 다시 시도합니다.
-코레일 탐지가 로그인 제출 간격으로 차단하므로 차단 직후 짧은 재시도는 위험만 키웁니다. 11월 1~2일 실측에서
-보호 뒤 900초 재시도는 3회 중 2회 재차단됐고 1800초 재시도는 2회 모두 통과했습니다. 반대로
-어댑터 전송 실패나 DB 반영 실패처럼 운영사의 자격증명 확인에 도달하지도 못한 결과는 5초부터 최대 60초까지만
-기다립니다. 계정을 잠글 위험이 없는 실패를 15분씩 묵히지 않기 위한 구분이며, korail-browser-adapter가 복구되면
-session도 1분 안에 되살아납니다. `auth_required`로 저장된 같은 계정 revision은 운영사 판정 기준 최대 5회까지
-자동 복구를 시도한 뒤 멈추고, `provider_blocked`는 횟수 제한 없이 위 보호 간격으로만 다시 시도합니다.
-어댑터가 죽어 있던 동안의 실패는 이 5회 예산을 소비하지 않으므로, 어댑터만 복구되면 비밀번호를 다시 저장하지
-않아도 자동으로 재로그인합니다. 5회를 모두 소진한 뒤에는 저장된 인증 상태가 바뀌거나 자격증명을 다시 저장해야
-자동 복구가 재개됩니다. 이 유지 작업은 로그인 성공을 보장하거나 보호 조치를 우회하지 않습니다. 로그에서
-`Provider runtime prewarm completed`와 outcome을 확인할 수 있지만, 실제 철도사 계정의 장시간 유지와 sidecar
-재시작 뒤 재예열은 운영 환경에서 별도로 확인해야 합니다.
+예열 실패에 따른 대기는 다음과 같이 나뉩니다.
 
-시작 예열·keepalive 같은 비필수 로그인 제출은 직전 공식 로그인 제출(성공·차단 모두, 예약 실행의 로그인
-포함) 뒤 `KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS`(기본 1800초, 0~7200, 0이면 끔) 안에서는 보내지 않습니다.
-제출 시각은 Redis 고정 key `rail-waitlist:korail:login-submission:v1`에 계정 정보 없이 남아 adapter 재시작
-뒤에도 적용됩니다. 미룬 동안 adapter 로그에 `KORAIL login submission deferred reason=provider_access_restricted
-retry_after_seconds=N`이 남고 session은 `stale`로 보여 관측·예약이 그 session을 쓰지 않습니다. 예약 실행과
-사용자가 직접 요청한 계정 확인 로그인은 미루지 않습니다. 이 하한은 2시간 간격 로그인의 차단(6회 중 2회)까지
-막지는 못하며, 재시작 직후 불필요한 제출을 줄이는 주된 수단은 위의 공식 세션 재사용입니다.
+- **API 세션 관리자:** 실제 BACKGROUND 로그인 제출이 관측되고 보호 판정이 반환된 경우에만 2시간 → 6시간 →
+  12시간(상한)으로 대기를 늘립니다. 제출 근거가 없는 보호 판정은 단계를 올리지 않으며, 처음 발생하면 기존
+  30분 → 1시간 → 2시간 정책을 따릅니다. 공식 인증 성공으로 단계를 초기화합니다. 자격증명 거부는 기존대로
+  60~900초 및 동일 revision 최대 5회, 로컬 실패는 5~60초를 적용합니다.
+- **사이드카 `ProviderCooldown`:** 공통 보호 쿨다운과 마지막 제출 이후의 BACKGROUND 제출 간격 하한을 소유합니다.
+  `KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS`(기본 1800초, 0~7200, 0이면 끔)는 그대로입니다. 제출 시각은
+  Redis에 계정 정보 없이 보존됩니다. 사이드카의 `provider_access_restricted`와 `Retry-After`는 해당 요청에 대한
+  하한이며 관리자 계단을 뜻하지 않습니다. 관리자는 사이드카에서 받은 대기와 자체 대기 중 더 늦은 시각을 적용합니다.
+  상태 API의 `next_login_attempt_seconds`는 관리자가 현재 알고 있는 제한의 남은 시간이며, 수요가 없으면 만료 후에도
+  로그인하지 않습니다. REQUIRED는 제출 간격 하한의 예외이지만 사이드카의 공통 보호는 그대로 적용됩니다.
+- **재시작:** DB의 계정 revision에 묶인 보호 정지를 복원합니다. KORAIL은 2시간부터 다시 기다립니다. 누적 단계와
+  이전 마감 시각은 메모리에만 있어 복원하지 않습니다. 보호 정지는 좌석 관측에도 적용되며, 같은 세대의 공식 인증
+  성공으로 해제됩니다. 재시작을 재시도 수단으로 사용하지 마세요.
 
-계정 상태가 실제 `provider_blocked`이면 같은 운영사의 좌석 관측도 sidecar 요청을 만들지 않고 인증 대기로
-전환합니다. keepalive 로그인만 보호 응답을 받아 인증 이력이 `authenticated`로 남아 있는 경우에도, 같은
-계정 revision에 결린 보호 정지가 DB에 저장되어 있어 재시작 뒤에도 좌석 관측 대기가 유지됩니다. 재시작
-직후에도 첫 보호 backoff(1800초)를 먼저 기다리므로, 이 동안 계정 저장이나 컨테이너 재시작으로 반복 로그인을
-유도하지 마세요. 현재 credential generation의 자동 재시도가 성공하거나 재사용 가능한 공식 세션이 확인되면
-정지가 풀리고 관련 작업은 즉시
-다시 스케줄됩니다. `auth_required`만으로는 로그인이 필요 없는 공개 좌석 관측을 전역 중단하지 않습니다.
+KORAIL 세션이 만료되었거나 최근 공식 확인 근거가 없으면 관리 루프는 저장 상태를 `not_checked`로 표시합니다.
+마지막 성공 시각과 보호 revision은 유지합니다. 현재 확인 근거는 로컬에서 재사용 가능한 같은 세대의 `READY` 상태와
+600초 미만(keepalive가 켜져 있다면 설정 간격과 600초 중 더 짧은 값)의 공식 확인입니다. 로컬 재사용 기한이 남아도
+상태 API와 설정 화면은 세션 재확인이 필요하다고 표시할 수 있습니다. 실제 운영사에서의 로그인 빈도와 보호 해제는
+이 변경에서 검증하지 않았습니다.
+
+저장 상태 판정의 단일 정본은 DB의 `last_auth_status`이고 어댑터 세션 근거는 그 정본을 맞추는 재료다. 2026-12부터
+감시 수요가 없어도 근거가 유효하면 승격한다: 어댑터가 부팅 예열이나 자체 재로그인으로 같은 세대의 인증에 성공해
+`READY` 근거가 서 있으면, 주기 유지 작업이 로그인 제출이나 복구 예산을 쓰지 않고 저장 상태를 `not_checked`에서
+`authenticated`로 올린다. 이는 어댑터가 이미 증명한 성공을 DB에 기록만 하는 것으로, watch 0건인 사이에 백그라운드
+재로그인이 성공해도 화면·점검이 "미확인"으로 오보되지 않는 이유다. 서버가 거부한 상태(`auth_required`,
+`provider_blocked`)는 수요 게이트를 그대로 지키고, 근거가 사라지면 이전처럼 수요 없이도 `not_checked`로
+fail-closed 복귀한다. DB만 읽는 점검은 별도의 어댑터 조회 없이 이 승격 이후 상태를 본다.
+
+CDP 스텔스처럼 자동화 신호를 평범한 사용자 브라우저 수준으로 유지하는 브라우저 행동의 허용 경계는
+[안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)를 따릅니다. 사용자와 같은 수준의 신호·지문 유지는
+허용되고, 과잉 반복과 평판 소진 패턴은 허용 토글이 켜져 있어도 금지 대상입니다.
+`KORAIL_BROWSER_CDP_STEALTH`(CDP 스텔스)는 안전 원칙의 사용자 승인 문구가 확정된 뒤에만 배포하며, 롤백은
+`.env`에서 이 값을 `false`로 되돌린 뒤 기존 절차로 adapter를 재생성합니다. 배포 전 게이트는
+[체크리스트의 운영 환경 확인 항목](../CHECKLIST.md#운영-환경에서-확인할-항목)에 있습니다.
 
 ## 알림 채널
 
@@ -1317,6 +1373,40 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 브라우저 언어를 추가하고, Pydoll 내장 humanize로 로그인 키 간격과 마우스 경로를 사람 입력 범위에
 가깝게 맞춥니다. 외부 입력 흉내 도구나 다른 브라우저 엔진으로는 탐색하지 않습니다.
 
+같은 증상 계열의 조사(t_58223c04)에서 DynaPath 지문이 `Error.prepareStackTrace` 스택 직렬화를
+읽는 것을 확인하고, Pydoll이 관리하는 모든 탭에 Document-start 정화 스크립트를 기본 주입합니다.
+정화는 CDP evaluate가 남기는 빈 스크립트 URL 프레임 같은 주입 흔적만 제거하고 페이지 자체 트랩은
+그대로 동작시킵니다. 로그인 경로는 실측 결과 `Runtime.enable`·`Log.enable`을 보내지 않으므로
+개발자도구 열림과의 공통점이라 지목된 도메인 활성화 자체는 건드리지 않습니다. 주입 실패는
+`KORAIL CDP stack stealth installation failed`(또는 `was not acknowledged`) 경고로만 남고
+로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 성공한 탭마다
+`KORAIL CDP stack stealth installed identifier=<n>` 정보 로그를 한 줄 남깁니다(t_79b108be — 배포본에서
+주입 성공/실패 흔적이 로그에 전혀 없어 fail-open 침묵과 미실행을 구분할 수 없었던 데 따른 것).
+스텔스 자체의 실로그인 효과(8002/macro_err1
+회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
+운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
+어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
+재생성(`docker compose up -d korail-browser-adapter`; compose 값 보간은 `restart`에서 다시 읽히지 않으므로
+`up -d`가 필요하다) → 어댑터 로그에
+`KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH` 확인 순서입니다. 주입 실패 경고
+(`installation failed`/`was not acknowledged`)는 스위치와 무관한 fail-open이며 어느 쪽이든 보호 판정 규칙은
+동일합니다. 잔여 위험(known_risks, 미해결로 기록): 정화 래퍼 자체는 `Function.prototype.toString`으로
+구분될 수 있고 `window.__railwaitStealthInstalled` 표시가 남으며, 페이지 내부 `eval` 출처 스택까지
+프레임이 제거될 수 있습니다. 이 스텔스는 오판별 신호 정리일 뿐이며 보호 응답 대응(중단·쿨다운·공식
+채널 안내)과 그 정책은 그대로 적용됩니다.
+로그인 진단 모드(`KORAIL_BROWSER_LOGIN_DIAG`, 기본 `false`, 정확한 `true`/`false`만 — 다른 값은
+어댑터 기동 실패): 배포본에서도 macro_err1이 남는 원인을 가리기 위해, `true`일 때만 ① Document-start
+주입 직후(현재 문서 기준) ② 로그인 본 페이지 이동 직후 ③ 로그인 페이지 이동 직후(이 지점의 채증
+evaluate가 스텔스 소스를 한 번 더 evaluate하므로, 문서-시작 주입이 새 내비게이션에만 적용돼
+로그인 문서를 놓친 경우에도 접근자가 즉시 설치됩니다) ④ 제출 직전 ⑤ 거부 시점에
+`KORAIL LOGIN DIAG stack-stealth stage=<단계> <JSON>` 정보 로그를 남깁니다. JSON은 설치 플래그,
+벤더 트랩 호출 카운터(`Error.prepareStackTrace` 래퍼가 세는 값), 현재 `Error.prepareStackTrace`의
+소유 식별자(래퍼가 벤더 함수를 감싼 것인지 등), 스택 상단 5프레임 샘플(빈 URL/isEval 표기 포함)이며
+비밀값은 들어가지 않습니다. 켜는 절차는 `.env`에 `KORAIL_BROWSER_LOGIN_DIAG=true` 기록 → 어댑터만
+재생성(`up -d`) → 실로그인 1회 채증 → 반드시 `false`로 되돌리고 다시 재생성입니다. 기본 `false`에서는
+채증용 evaluate 명령을 하나도 보내지 않으므로 로그인 경로가 기존과 동일합니다. 채증 evaluate 자체가
+CDP 프레임을 잠시 만들므로 진단 중 채증 지점의 스택 샘플에만 영향을 줍니다.
+
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서
 확인됐지만 v1.2.5에서는 최종 결과가 인증 필요로 축약됐습니다. v1.2.6은 정상 화면의 로그인 제출 직전에
@@ -1354,15 +1444,121 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 함께 확인하고, readiness나 과거 인증 시각만으로 로그인 복구를 판정하지 않습니다.
 
 `KORAIL login submission failure observation`은 실패 직후 같은 탭의 로그아웃 표시와
-요청별 닫힌 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
-원래 실패를 성공으로 바꾸지 않습니다. `public_callsite`는 확인된 공개 번들의 정확한
+요청별 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
+`failure_layer`는 다음 관측 근거를 요약합니다. 이 값은 인증 판정이나 재시도 간격을 바꾸지 않습니다.
+
+| `failure_layer` | 관측 근거 |
+| --- | --- |
+| `server_rejection` | 공식 보호 마커 또는 응답 오류 코드, 로그인 요청의 HTTP 오류. HTTP 200만으로는 거절로 보지 않습니다. |
+| `browser_failed` | 확인된 거절 없이 Chromium 기동이나 브라우저와의 CDP 연결에 실패했습니다. |
+| `network_failed` | 탐색 전송 오류, 관측한 POST의 전송 실패 또는 응답 미완료입니다. 코드만으로 DNS 등 세부 원인을 확정할 수 없습니다. |
+| `page_load_failed` | 위 증거가 없고 로그인 화면·스크립트·컨트롤 또는 제출을 확인하지 못했습니다. 페이지 자체 장애를 확정하는 값은 아닙니다. |
+
+`failure_layer=page_load_failed`이면 관측 직후 `KORAIL login page load forensics stage=... payload=...`
+로그가 한 줄 더 남습니다(카드 t_fe9a7c4b, 채증 전용 — 판정·재시도 간격을 바꾸지 않으며 다른 계층에서는
+기록되지 않습니다). payload는 세 가지 증거만 담습니다: 페이지 상태 프로브(URL은 `scheme://host/path`만 남기고
+query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색 유형과 경과 시간, 가시성 상태),
+`Page.getNavigationHistory`의 이동 이력(항목 수·현재 색인·닫힌 전이 유형 목록·reload 항목 수·현재 항목 경로),
+그리고 직전 입력 검증이 실패한 경우 대상 입력 재읽기(핸들 연결 여부, 새로 질의한 입력 개수, 값의 길이와
+불리언 — 값 원문은 남기지 않음). 현재 문서의 탐색 유형 `reload`나 이력의 reload 항목은 "제출 직전 페이지가
+리로드됐다"는 근거이고, 핸들이 분리된 채 새 입력이 비어 있으면 "페이지는 그대로이고 필드만 초기화됐다"는
+근거이며, URL이 `/ticket/login`에서 벗어나면 리다이렉트 근거입니다. 프로브는 수동적 읽기인
+`Runtime.evaluate`와 `Page.getNavigationHistory`를 각 최대 1회 보내고 Page domain을 켜거나 이벤트
+리스너를 등록하지 않으며, 읽지 못하면 `capture_errors`의 닫힌 token으로 강등됩니다. 이 줄에도 비밀번호·
+로그인 ID·query token 등 비밀 원문과 브라우저 오류 원문은 나타나지 않습니다. payload에는 또한
+`issued_by_us`가 붙습니다 — 이 드라이버가 직접 issued한 이동(레이블·정규화 경로·채증 시점 기준 경과
+밀리초, 최근 10건)만 나열해, 관찰된 이동을 우리 코드가 일으켰는지 페이지가 스스로 일으켰는지 구분합니다
+(t_81565dc5 RE로 ~29초 재호출은 DynaPath발 리로드가 아님이 확인되어 기원 분리가 채증 목적에 추가됐습니다).
+저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
+원인을 확정하는 판단은 배포 후 리드가 진행합니다.
+
+DynaPath 랩퍼 설치 상태 채증(카드 t_b439f1cc, 채증 전용 — 인증 판정·재시도 간격을 바꾸지 않음)은
+로그인 경로에서 두 로그를 남깁니다. 운영 A/B(12-01 03:31, 스텔스·진단 모두 꺼짐)에서도 로그인 POST의
+`x-dynapath-deferred`가 request·response 모두 `missing`이면 남은 갈림길은 ① 랩퍼가 우리 세션에 설치조차
+안 됨 또는 ② 설치됐으나 로그인 요청이 장식 조건을 통과하지 못함뿐이고, 이 두 로그가 그 분기를 가릅니다.
+
+`KORAIL dynapath asset journal flow=... payload=...` — 두 로그인 내비게이션 동안만
+`Network.requestWillBeSent`를 수동적으로 청취하고 URL **경로**에 `dyna`가 포함된 요청(최대 24건, 도착
+순서)만 기록합니다. 항목은 host, 경로(query 제외, 240자 절단), `query_present` 불리언, 자원 유형 token,
+내비게이션 시작 기준 경과 밀리초뿐이며, 자산 URL의 query 원문은 어떤 필드에도 남지 않습니다. 필터는
+모듈 파일명이 아니라 경로에 `dyna` 포함만으로 걸쇠를 잡습니다 — 로더 파일명은 세대에 따라 로테이션
+(`…41P.js` → `…Y1BB.js`, 동일 세대 내에서는 고정, t_0252daec ④ 실측)되어 파일명 키걸림은 로테이션에
+깨집니다. 이 줄의 자산 목록에 로더 항목이 없으면 '로더가 요청되지조차 않았다'(분기 ①)는 근거이고,
+dynaPath.do 응답과 로더의 배열 순서는 로드 순서 근거입니다. Network domain이 꺼져 있던 경우에만 켰다
+끄고, 리스너 등록·내비게이션·플러시 실패는 예외를 던지지 않고 `capture_errors`의 닫힌
+token(`observer_setup_failed`/`navigation_failed`/`observer_teardown_incomplete`)으로 강등됩니다.
+
+`KORAIL dynapath install probe flow=... payload=...` — 로그인 페이지 내비게이션 직후 수동적
+`Runtime.evaluate` 프로브 1회를 보내 닫힌 결과만 남깁니다: `dp_typeof`(`window.dp`의 typeof, `readonly`는
+getter 보호를 구분한 값), `XMLHttpRequest.prototype`의 `open`·`send`와 `window.fetch` 각각의
+`present`/`arg_count`/`to_string_length`/`native` 조(함수 원문 문자열은 남기지 않음), `window`에 노출된
+`dyna*`·`dp*` 모양 키의 식별자 이름만(최대 12개, 값 원문 없음). 셋 다 `native=true`이고
+`dp_typeof=undefined`면 '랩퍼 미설치'(분기 ①) 근거이고, 어느 하나 `native=false`가 보이면 설치 후 장식
+조건 미통과(분기 ②) 쪽으로 방향이 기웁니다. 프로브 실패는 payload에 `install_probe_unreadable`
+token만 남기고 로그인 동작에 무영향입니다.
+
+같은 줄에는 페이지 환경 수치 `env` 필드도 함께 남습니다(t_d4c8a242): `has_focus`·`visible` 불리언,
+가시 상태일 때만 측정한 2초간 rAF 콜백 수 `raf_count`와 간격 평균·최댓값(`raf_mean_ms`·`raf_max_ms`),
+그리고 513ms `setTimeout` 4회 사슬의 실제 간격 `timer_deltas_ms` — 이 셋은 41P 피드가 수집하는
+자동화 감지 후보(rAF 기아, focus 비트, 하트비트 클래밍핑; t_0252daec)와 백그라운드 재로그인 조사에서
+반복 지목된 환경(t_b4602fc5)을 그대로 겨냥합니다. 숫자와 불리언만 남기고 비밀 원문은 없으며, 측정
+불가·시간 초과 시에는 `env: null`과 `env_probe_unreadable` token만 남고 설치 증거와 서로 독립적으로
+무영향입니다. 환경 측정 자체는 약 2.1초(백그라운드 스로틀링 탭에서는 약 4초)가 걸리고 최악에는 8초에
+시간 초과로 끝납니다 — 로그인 내비게이션 직후에 추가되는 유일한 지연이며 제출 판정은 이 값을 읽지
+않습니다. 이 8초 예산은 설치 프로브의 ≤2초 예산과 분리해 호출 지점에서 명시적으로 전달하며, 2.1초
+실지연으로 재현하는 회귀 테스트가 못을 박습니다 — 두 예산을 합치면 프로브의 4×513ms 사슬이 끝나기
+전에 잘려 매 로그인에서 `env`가 `null`이 됩니다.
+
+두 줄의 `flow=` token은 제출 목적을 구분합니다(`background` = prewarm·keepalive 등 백그라운드 재로그인,
+`required` = 저장(verify-login)·예약 직전 로그인, `unknown` = 목적 바인딩 밖). 같은 token은
+`KORAIL login submission failure observation`과 `terminal observation` 줄에도 붙어, t_fe9a7c4b의
+`request_dynapath_deferred` 분류와 결합하면 prewarm 실패 표본과 저장 성공 표본에서 장식이 각각 어떻게
+다른지 분리 대조할 수 있습니다. 운영 쿼리·함수 원문·비밀 원문은 두 줄에 나타나지 않으며, 실채증으로
+①/②를 확정하는 판단은 배포 후 prewarm을 재실행하는 리드가 진행합니다.
+
+브라우저 환경 기준선(t_d4c8a242)은 네트워크를 차단한 테스트 컨테이너의 `about:blank`에서 1회 측정해
+카드에 기록했습니다(포커스·가시성 있음, rAF 120회/2초에 평균 16.67ms·최대 19.5ms, 500ms 타이머 4회의
+실제 간격 500.1~500.2ms) — 스로틀링 없는 기준 수치이며, 이 기준으로만 운영 페이지의 환경이나 보호
+응답의 원인을 판단하지 않습니다. 같은 측정식은 위 설치 프로브 줄의 `env` 필드로 운영 로그인 내비게이션
+직후에도 배선되어 있고(타이머는 41P 하트비트 주기인 513ms), 운영 페이지의 실제 `env` 값은 배포 후
+prewarm 재실행으로 채증합니다(리드 수행). 운영사의 보호 모듈 내부 데이터는 수집하지 않습니다.
+
+로그인 제출 경로는 컨트롤 탐색 직전과 입력값 검증 직전에 로그인 탭을 pydoll 공개
+`Tab.bring_to_front`로 활성화합니다(카드 t_f1dcf1fe). 백그라운드 탭은
+`document.visibilityState=hidden`으로 로그인 폼을 재렌더해 입력값을 사라지게 하며, t_fe9a7c4b
+실채증(1건)이 이 지점을 가리킵니다. 활성화 시도마다
+`KORAIL login tab activation observation stage=... payload=...` 로그 한 줄이 남습니다. payload는
+닫힌 필드만 담습니다: 관찰 지점(`pre_control_scan`/`pre_value_attestation`),
+`activated | failed | timed_out | no_seam`, 활성화 직전·직후 즉시 재측정한 가시성 상태와
+`hidden_to_visible` 불리언.
+
+pydoll은 CDP error 응답을 예외로 던지지 않고 그대로 반환하므로, 드라이버는 `bring_to_front`의
+반환값을 검사하여 `error` 필드가 있거나 비정상적인 반환이 있으면 `failed`로 기록하고, 정상
+응답만 활성화된 것으로 간주합니다(카드 t_c49fbbe9). 활성화 여부가 불확실하면 자격 증명 제출
+단계로 넘어가지 않습니다. `failed`·`timed_out` 상황이거나, 활성화 직후 재측정 결과가 여전히
+`hidden`인 경우(`hidden_to_visible=false`) 모두 POST와 클릭을 건너뜁니다. 컨트롤 탐색 직전에
+건너뛴 제출은 기존 `login_method_tab` stage로, 입력값 검증 직전에 건너뛴 제출은 기존
+`login_input_mismatch` stage로 기록하며, 새로운 stage 코드는 생성되지 않고 입력 재실행이나
+강제 재시도도 수행하지 않습니다(입력 방식·재시도 정책·게이트 불변). 다만 `visible→visible`은
+탭이 이미 전경에 있었다는 뜻이므로 활성화 실패의 근거가 아니라 정상적인 진행입니다. 재측정이
+`None`으로 읽히지 않은 것 또한 실패 근거가 아니라 측정 불능 상태이므로, 이전과 마찬가지로
+입력값 검증이 fail-closed 방식으로 처리됩니다. "측정 불가(`visibility_after=null`)"와
+`hidden_to_visible=false`는 구분해야 합니다. 전자는 프로브(probe) 자체가 실패한 것이고, 후자는
+활성화 후에도 전경 전환이 되지 않았음이 확인된 것입니다. 활성화 집합은 시도 단위로 정리되어
+이전 시도의 `tab_activation`이 다음 시도의 채증에 섞이지 않으며, 해당 제출이 실패하면 그 시도의
+집합만 `page_load_failed` 채증 payload의 `tab_activation` 필드에 병합됩니다. 배포 후에도
+`hidden_to_visible`이 계속 `false`이라면 활성화로 인한 foreground 전환이 안 되는 것이지,
+전환되었음에도 값이 사라지는 것이 아닙니다. 후자의 경우라면 `tab_activation`의
+`visibility_after=visible`과 `input.fresh_value_length`의 조합이 새로운 근거가 됩니다.
+
+`public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은
 버립니다. `initiator_public_frames`에는 공개 source ID·query 존재·줄·UTF-16 열만 최대
 8개 남기며 잘림·잘못된 좌표는 불완전한 initiator로 처리합니다.
 `initiator_kind`·`initiator_frame_count`·`initiator_source_scopes`는 빈 스택과 등록되지
 않은 스크립트를 구분하는 닫힌 관측입니다. 출처는 검증한 공개 번들·코레일 origin·
 공식 CDN·제3자·빈 값/불명 범위만 기록합니다. 비동기 stack은 판정용 최대 64프레임과
-출력용 공개 좌표 최대 8개를 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
+출력용 공개 좌표 최대 8개를 구분합니다. `public_bundle_pin_drift`는 공식 CDN의 `/bundle/bundle.<hash>.js` 같은 해시 번들 프레임이 관측되었으나 그 해시가 분류기가 검증한 번들과 다를 때만 `true`입니다. 이 값이 `true`면 좌표 기준 판정은 무력화되며, 해시 문자열이나 URL은 남기지 않고 불리언만 남깁니다. `request_security_header_names`는 요청 header 이름에서 닫힌 목록(`m-token`, `x-dynapath-m-token`)의 존재만 기록하고 값은 남기지 않습니다. 이름이 없는 빈 목록과 header를 수집하지 못해 확인 불가한 `null`을 구분합니다. `request_dynapath_deferred`와 `response_dynapath_deferred`는 DynaPath 장식 header(`x-dynapath-deferred`)의 분류만 남깁니다: 순수 숫자값은 실값(`numeric:<숫자>`, t_81565dc5에서 날짜 비교 수치가 확인돼 판단 근거로 보존), 그 외 모양은 길이만(`opaque:<길이>`), header 수집 불가와 부재(`missing`)를 구분합니다 — 불투명 토큰 원문은 어떤 경우에도 남지 않습니다. `response_media`는 CDP MIME에서 JSON·HTML·
 텍스트·기타·불명만 분류합니다. 완료된 단일 HTTP 200 JSON은 최대 64 KiB를 메모리에서
 한 번 읽어 허용된 인증 결과와 `macro_err1`만 판정한 뒤 폐기합니다. 로그에는 최대 두 단계·
 32개의 필드 이름과 `accepted | rejected | challenge | protection | not_login_result | unavailable`
@@ -1371,18 +1567,41 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 응답 값 중에서는 최상위 `errCode`만 영숫자·`_.-` 32자 이내일 때 `response_err_codes`에 남기고, 다른 모양은
 `<unrecognized>`로 바꿉니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은 로그인 응답 본문을 닫기 전에
 한 번 읽어 `KORAIL login protection response stage=... trigger=... response_auth_outcome=...
-login_err_codes=('macro_err1',)`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
+login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
 `KORAIL login session probe response outcome=... login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·
-`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다.
+`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다. 최상위 `dynaPathResultCode`는 ASCII 숫자 1~4자리(선택적 `-` 부호)인 문자열이나 같은 범위의
+정수만 `response_dyna_path_result_code`에 남기며, 그 밖의 값은 `<unrecognized>`로 바꿉니다. `-8002`가 서버 응답에 담겼는지 확인하기 위한 진단이며, 길이(`response_body_length`)는 디코딩한 본문의
+바이트 수입니다. 본문 원문·헤더·요청 ID 값은 남기지 않습니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.
-요청 본문도 값과 필드 이름을 남기지 않고 부재·해석 불가·무관·부분 로그인·추가 필드 포함·
-정확 로그인이라는 형태만 기록합니다.
+요청 본문도 값과 필드 이름을 남기지 않고 부재(`absent`)·오류 모양(`invalid`)·미지 형식(`unknown_shape`)·무관(`unrelated`)·부분 로그인(`partial_login`)·추가 필드 포함(`login_with_additions`)·정확 로그인(`exact_login`)이라는 형태만 기록합니다. `unknown_shape`은 본문이 망가진 것이 아니라 형식 자체가 분류기 목록에 없다는 뜻으로, multipart 파일 항목이 닫힌 폼 필드 패턴을 벗어나거나 본문이 불투명한 값인 경우를 포함합니다. 64 KiB·32개 필드 초과, JSON이라고 선언되고 해석에 실패하는 본문, 닫지 못한 multipart 경계는 계속 `invalid`입니다. SPA의 multipart 요청은 64 KiB·32개 필드 이내에서 경계와
+필드 이름만 확인합니다. 기존 필드에 `Device`·`Version`을 더한 정확한 집합은 `exact_login`입니다. 정확한 로그인 필드 집합을 실은 요청은 제출 형태(폼·JSON·multipart)나 검증된 공개 번들의 호출 위치와 무관하게 그 필드 집합만으로 완료된 HTTP 200 JSON 응답을 닫힌 인증 결과로 읽는 대상에 포함됩니다.
+이는 관측용 분류이며, 제출하는 본문과 응답 판정은 변경하지 않습니다.
 
-`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다.
-검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있어야 동적 경로를
-`login_submission`으로 분류합니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
+#### 로그인 보호 거절 증적
+
+- `KORAIL Chromium launch argv`는 Pydoll이 `Popen`에 넘긴 실제 인자를 프로세스 생성 직후 한 번 기록합니다.
+  알려진 실행 파일 이름과 허용한 플래그만 남기며 실행 파일 전체 경로·프로필 경로·프록시 값·그 밖의 인자는 가립니다.
+  기동 계약 플래그(`--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--no-first-run`,
+  `--no-default-browser-check` 등)는 허용 목록에 있어 그대로 표시되므로 `-8002` 조사 시 플래그 유무를 이 로그로
+  바로 확인할 수 있습니다. 인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
+- `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.
+  비밀번호 표시 전환과 무관하게 아이디·비밀번호를 포함한 입력칸, 편집·임베드 요소는 가립니다. 입력값은 읽지 않으며,
+  캡처 전후 마스킹을 확인할 수 없거나 탭이 응답하지 않으면 저장하지 않습니다. 추가 이동이나 로그인 제출은 없습니다.
+- 저장 경로는 `APP_LOG_FILE`과 같은 디렉터리의 `login-protection-<KST 시각>.png`입니다. 컨테이너
+  `/logs/korail-browser-adapter/`는 호스트 `logs/korail-browser-adapter/`에 바인드됩니다. 파일은 생성부터 `0600`이며,
+  기본 최신 20장을 보존합니다(프로세스 환경 `KORAIL_BROWSER_PROTECTION_SCREENSHOT_RETENTION`, 1~100장).
+  `screenshot=unavailable`이면 `KORAIL login protection screenshot outcome=...`에서 원인을 확인합니다.
+  페이지 문구가 담긴 운영 자료이므로 파일을 외부 공유·로그 수집·백업에 포함하지 마세요.
+- 로그인 없이 공개 화면 렌더링만 확인할 때는 새 임시 프로필을 쓰는 수동 진단을 한 번 실행합니다. 주소에 인증 정보나
+  쿼리 문자열을 넣지 마세요. 운영 중인 계정의 실패 화면을 대신하는 검증은 아닙니다.
+
+```bash
+docker compose exec korail-browser-adapter python -m rail_waitlist.korail_page_screenshot_probe --url https://www.korail.com/ticket/login --output /logs/korail-browser-adapter/probe.png
+```
+
+`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다. 원칙은 검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있을 때 동적 경로를 `login_submission`으로 분류하는 것입니다. 예외적으로 경로가 검증되지 않고(`dyna_wrapper` 또는 `official_other`) 좌표 근거도 없을 때만, 완결된 initiator에서 관측한 `handleLogin` 프레임과 정확한 로그인 필드 집합 본문이라는 약한 증적 두 가지가 모두 일치하면 `login_submission`으로 분류합니다. DynaPath 계층이 로그인 wire 경로를 번들의 논리 경로와 다른 불투명한 경로로 우회시키고 번들 해시 교체는 좌표 기준선을 무력화하기 때문이며, 두 증적 중 하나가 없거나 initiator가 불완전하면 적용하지 않습니다. `/dynaPath.do`와 `/dyna/…` 토큰 스크립트 경로군은 `dyna_wrapper`로 기록하고 토큰을 포함한 경로 문자열은 남기지 않습니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
 나타냅니다. `evidence_complete=false`나 불완전한 initiator에는 역할 추정을 적용하지 않습니다.
 과거 요청 묶음 500을 현재 로그인 endpoint의 결과로 소급하지 말고 회원 통합 확인 같은 후속 요청과
 구분합니다. 별도 인증 GET이나 로그인 재제출을 만들지 않습니다.
@@ -1422,7 +1641,11 @@ API·worker와 공유 KORAIL 브라우저는 같은 Redis key
 `rail-waitlist:korail:provider-admission:v1`를 확인합니다. 계정값·쿠키·응답 본문은 저장하지 않으며
 닫힌 이유·UTC 종료 시각·실제 로그인 실패 횟수만 보존합니다. Redis 시각과 원자 갱신으로 더 늦은
 종료 시각을 유지합니다. 실제 로그인 업무 5xx는 300→600→900초, 조회의 공식 서버 오류는 최소
-300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출 제한은
+300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 연속된
+보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다(승격 단계는
+`rail-waitlist:korail:protection-escalation:v1`에 7일간 영속, 새 공식 인증 성공만 리셋). 철도 계정을
+연결 해제(DELETE)하면 대기·승격 단계·제출 마커가 함께 삭제돼 새 크리덴셜 저장이 이전 백오프로
+지연되지 않습니다. 호출 제한은
 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 따르며, 1.2.15부터 예전의 900초 하한은 쓰지 않습니다.
 더 긴 설정이나 기존 대기는 줄이지 않습니다.
 cache를 반환하기 전과 잠금·browser gate를 획득한 뒤, 세션 확인 실패 후 재인증하기 전에도 다시
@@ -2228,6 +2451,12 @@ KORAIL 어댑터가 이 기록을 지우므로, 카드가 남아 있으면 그 �
 | `bash ./scripts/ops.sh verify` | `./scripts/ops.ps1 verify` |
 
 GitHub Actions에서는 Ubuntu에서 Bash 구문, `ops.sh config`, 운영 명령의 stop 순서·실패 복구·profile·복원 무파괴 계약 테스트, API, 웹, PostgreSQL 경합 계약을 확인하고 KORAIL Chromium 컨테이너 검증은 별도 workflow로 분리합니다. 핵심 검증은 Web의 Node Playwright와 API의 Python Playwright가 잠근 서로 다른 Chromium revision과 OS 의존성을 각각 설치하며, 한쪽의 `npx playwright install` 결과를 다른 쪽에서 재사용하지 않습니다. Pydoll fixture는 운영 `Dockerfile.browser`와 같은 Google Chrome stable을 사용하며, CI에서 실행 파일과 버전을 확인한 뒤 경로를 명시합니다. Chrome이 없으면 실패하고 bundled Chromium으로 대체하지 않습니다. Python Playwright의 잠긴 Chromium 설치와 직접 CDP 검증은 그대로 유지합니다. `experimental-browser-verify`는 `linux/amd64`에서 외부 요청 없이 고정 fixture로 실제 Chromium 실행 경계를 확인합니다. `linux/arm64` 이미지 빌드 계약, OCI ARM64 네이티브 non-headless 실행과 배포 sidecar의 실제 읽기 조회는 별도 검증으로 완료했습니다. 핵심 API의 loopback fixture direct-CDP 테스트는 일회용 GitHub-hosted VM의 해당 검증 step에서만 정확한 test opt-in으로 Chromium 내부 sandbox를 끕니다. 실험 브라우저 테스트 이미지와 격리 full-stack E2E는 Chromium 내부 sandbox를 끄는 대신 비루트 사용자, 읽기 전용 루트, capability 제거와 권한 상승 금지 경계를 유지하고 전용 fixture 네트워크만 사용합니다. 운영 Chromium 서비스에는 이 실행 래퍼와 opt-in 환경값을 적용하지 않습니다. 릴리스의 `verify-api`, repository-verify, experimental-browser-verify의 Reservation controls는 테스트 전에 같은 VM에서 Chrome을 `about:blank`로 한 번 띄워, 새 러너의 첫 시작이 Pydoll의 시작 제한 시간을 넘기지 않게 합니다(sandbox는 Linux에서만 끔). 두 Playwright의 `--with-deps`가 받는 Ubuntu 패키지는 공용 액션 `.github/actions/playwright-apt-cache`가 러너 이미지 계열·CPU별로 캐시합니다. apt는 캐시에서 넘겨받은 파일도 서명된 패키지 목록의 해시와 맞을 때만 쓰고 다르면 다시 받으므로, 캐시는 내려받는 시간만 줄입니다.
+
+### 전체 API pytest는 컨테이너 러너 기준 (make verify-api-container)
+
+API 전체 테스트 검증은 컨테이너 러너(`make verify-api-container`)를 기준으로 합니다. `apps/api/Dockerfile.test`는 검증 전용 이미지로, pytest의 `test`·`browser` extra 의존성과 `uv.lock`이 잠근 Playwright 1.55.0 Chromium 바이너리, Pydoll fixture용 Google Chrome stable을 이미지에 굽고, 컨테이너 안에서 `pytest -n auto --dist loadfile`로 전체 스위트를 돌립니다. 호스트에 uv나 Playwright 브라우저가 없어도 동작하며(호스트 의존 0), 컨테이너는 네트워크 없이(`--network none`) 띄우므로 fixture·mock만 사용하고 철도 실계정에 접촉하지 않습니다. 이 이미지는 검증 전용이고 배포 산출물이 아니며, 운영 런타임 이미지(`Dockerfile`)와 브라우저 사이드카(`Dockerfile.browser`) 레이어는 그대로입니다. ruff·format ratchet·mypy는 기존 호스트 `make verify-api` 경로를 유지합니다. 통합 브랜치와 워크트리 어디서나 저장소 루트 컨텍스트로 같은 이미지를 빌드합니다.
+
+호스트 `make verify-api`의 pytest는 호스트에 설치된 uv와 Playwright 브라우저에 의존합니다. Chromium 바이너리가 없는 호스트에서는 브라우저 자동화·공지 조회 테스트군이 환경 이유로 실패·오류가 나므로, 호스트 실행 pytest는 부분 검증으로만 취급합니다. "전체 pytest 통과"를 보고하려면 컨테이너 러너 결과를 함께 확인합니다.
 
 실제 외부 알림 채널, 공개 도메인, 철도사 계정, 실기기 동작은 자동 테스트와 별도로 확인합니다. Windows Chrome·Edge와 Android PWA를 각각 연결한 뒤 전체 활성 기기 수와 한 상태 변화의 세 기기 동시 수신은 아직 운영 환경에서 확인해야 합니다. Android에서는 PWA를 제거·재설치한 뒤 마스커블 런처 아이콘의 여백과 이전 아이콘 캐시를 먼저 확인합니다. 이어서 알림창 수신, 화면 위 팝업, 실행 중 PWA 포커스, 종료된 PWA 열기와 캐시된 첫 화면 표시 시간, 접속 중 `실시간 알림`을 확인합니다. 공식 인계는 기본 HTTPS 새 창 동작을 KORAIL·SRT 각각 확인하고, 코레일+ booking·ticket과 SRT main·ticket은 별도 QA 문서의 경로별 ADB·목적 화면·설치/미설치 브라우저 행렬을 통과하기 전까지 활성화하지 않습니다. SRT main과 고정 extra `btnNo=2` ticket을 서로 다른 목적지로 확인합니다. iPhone·iPad에서는 16.4 이상 홈 화면 설치, 사용자 탭에서의 권한 요청, foreground 간략 팝업, background 알림센터 수신, 알림 클릭 뒤 기존 PWA 포커스와 미실행 PWA 열기를 각각 확인합니다. Apple banner·Focus 결과는 foreground 팝업 검증과 구분합니다.
 

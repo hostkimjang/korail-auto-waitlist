@@ -5,7 +5,6 @@ import asyncio
 import hashlib
 import json
 import os
-import stat
 import subprocess
 from collections import Counter
 from datetime import date
@@ -13,6 +12,7 @@ from datetime import time as clock_time
 from pathlib import Path
 from typing import Any
 
+from .diagnostic_files import secure_output_directory, secure_output_file
 from .korail_pydoll_browser import (
     PydollKorailBrowserClient,
     _PydollSession,
@@ -29,22 +29,6 @@ def require_private_output_platform() -> None:
             "browser-mode captures require a POSIX runtime; run this smoke inside "
             "the Linux browser container"
         )
-
-
-def secure_output_directory(path: Path) -> None:
-    path.chmod(0o700)
-    if stat.S_IMODE(path.stat().st_mode) != 0o700:
-        raise PermissionError(f"could not restrict output directory permissions: {path}")
-
-
-def secure_output_file(path: Path) -> None:
-    try:
-        path.chmod(0o600)
-        if stat.S_IMODE(path.stat().st_mode) != 0o600:
-            raise PermissionError(f"could not restrict output file permissions: {path}")
-    except OSError:
-        path.unlink(missing_ok=True)
-        raise
 
 
 class CapturingPydollSession(_PydollSession):

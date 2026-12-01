@@ -61,12 +61,14 @@ OWNER_IMPORTS_FROM = {
     ("application", 1, "SUPPORTED_ACCOUNT_PROVIDERS", None),
     ("application", 1, "clear_provider_protection_halt", None),
     ("application", 1, "get_enabled_provider_credentials", None),
+    ("application", 1, "mark_provider_session_not_checked", "_mark_provider_session_not_checked"),
     ("application", 1, "record_provider_protection_halt", None),
     ("application", 1, "update_provider_auth_status", None),
     ("auth_recovery_runtime", 1, "resume_watches_after_verified_provider_login", None),
     ("contracts", 1, "ProviderCredentials", None),
     ("login_verification", 1, "ProviderLoginVerificationOutcome", None),
     ("login_verification", 1, "ProviderLoginVerifier", None),
+    ("login_verification", 1, "ProviderSessionRuntimeSnapshot", "_ProviderSessionRuntimeSnapshot"),
     ("login_verification", 1, "ProviderSessionRuntimeState", None),
     ("models", 1, "RailProviderAccount", None),
     ("models", 1, "active_protection_halt_version", None),
@@ -125,7 +127,9 @@ OWNER_PRIVATE = {
 }
 OWNER_DEPENDENCY_PRIVATE = {
     "_ProviderCooldownDeferred",
+    "_ProviderSessionRuntimeSnapshot",
     "_has_session_keepalive_demand",
+    "_mark_provider_session_not_checked",
     "_MaintenanceClosed",
     "_MaintenanceGate",
 }

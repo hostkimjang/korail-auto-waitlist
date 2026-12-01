@@ -170,6 +170,10 @@ def build_browser_client(
         session_reuse_max_searches=integer_setting(
             "KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES", 100, minimum=2, maximum=100
         ),
+        # Rebuilds login credential typing and the login click as human-paced raw
+        # CDP Input events (per-character jitter, key hold, curved cursor path).
+        # Only the exact value false restores the vendor humanize paths.
+        humanized_login_input=boolean_setting("KORAIL_BROWSER_INPUT_HUMANIZED", True),
         manual_session_only=(
             dedicated_profile is not None
             and profile_mode is PydollBrowserProfileMode.DEDICATED_MANUAL

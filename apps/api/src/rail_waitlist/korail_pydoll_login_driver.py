@@ -12,6 +12,7 @@ BrowserRateLimited = _owner.BrowserRateLimited
 BrowserSourceUnavailable = _owner.BrowserSourceUnavailable
 ExactTextWaiter = _owner.ExactTextWaiter
 ExactVisibleReader = _owner.ExactVisibleReader
+HumanizedLoginInputPort = _owner.HumanizedLoginInputPort
 KorailCredentialInput = _owner.KorailCredentialInput
 KorailLoginMethod = _owner.KorailLoginMethod
 LoginAttemptState = _owner.LoginAttemptState

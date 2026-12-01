@@ -35,7 +35,9 @@ from .korail_sidecar.http_replay import (
     build_http_replay_plan,
 )
 from .korail_sidecar.pydoll import dom_interaction as _dom_interaction_owner
+from .korail_sidecar.pydoll import dynpath_install_forensics as _dynpath_forensics_owner
 from .korail_sidecar.pydoll import live_dom as _live_dom_owner
+from .korail_sidecar.pydoll import login_input_humanization as _login_input_humanization_owner
 from .korail_sidecar.pydoll import login_submission_context as _login_submission_context_owner
 from .korail_sidecar.pydoll import network_evidence as _network_evidence_owner
 from .korail_sidecar.pydoll import reservation_list_response as _reservation_list_response_owner
@@ -296,6 +298,7 @@ def _default_pydoll_session_factory(
     manual_session_only: bool = False,
     allow_dedicated_profile: bool = True,
     probe_restored_session: bool = False,
+    humanized_login_input: bool = True,
     notice_report_sink: _NoticeReportSink | None = None,
 ) -> PydollSessionContext:
     return _PydollSessionContext(
@@ -307,6 +310,7 @@ def _default_pydoll_session_factory(
             manual_session_only=manual_session_only,
             allow_dedicated_profile=allow_dedicated_profile,
             probe_restored_session=probe_restored_session,
+            humanized_login_input=humanized_login_input,
             notice_report_sink=notice_report_sink,
         )
     )
@@ -332,6 +336,7 @@ class PydollKorailBrowserClient:
         provider_cooldown: ProviderCooldown | None = None,
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
+        humanized_login_input: bool = True,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         if session_reuse_ttl_seconds < 0:
@@ -351,6 +356,7 @@ class PydollKorailBrowserClient:
                 manual_session_only=manual_session_only,
                 allow_dedicated_profile=True,
                 probe_restored_session=probe_restored_session,
+                humanized_login_input=humanized_login_input,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -364,6 +370,7 @@ class PydollKorailBrowserClient:
                 auto_handle_dialogs=auto_handle_dialogs,
                 manual_session_only=False,
                 allow_dedicated_profile=False,
+                humanized_login_input=humanized_login_input,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -703,6 +710,7 @@ class _PydollSession:
     _observe_login_submission_context = staticmethod(
         _login_submission_context_owner.observe_login_submission
     )
+    _observe_dynpath_asset_journal = staticmethod(_dynpath_forensics_owner.observe_dynpath_assets)
     _read_reservation_list_response = staticmethod(
         _reservation_list_response_owner.read_reservation_list
     )
@@ -757,6 +765,7 @@ class _PydollSession:
         manual_session_only: bool = False,
         allow_dedicated_profile: bool = True,
         probe_restored_session: bool = False,
+        humanized_login_input: bool = True,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         from .korail_sidecar.pydoll.search_response_protection import (
@@ -782,6 +791,17 @@ class _PydollSession:
         self._search_response_protection = PydollSearchResponseProtectionObserver()
         self._opened_once = False
         self._http_capture_start: int | None = None
+        # Rebuilding the login typing/click CDP signature is the current suspect
+        # against marker_code_8002; an operator can restore the vendor humanize
+        # paths with KORAIL_BROWSER_INPUT_HUMANIZED=false (composition root reads it).
+        self._credential_input = (
+            _login_input_humanization_owner.HumanizedCredentialLoginInput(
+                execute_command=lambda command: self._tab._execute_command(command),
+                event_logger=logger,
+            )
+            if humanized_login_input
+            else None
+        )
         self._login_driver = PydollLoginDomDriver(
             port=self,
             page_url=self.page_url,
@@ -811,8 +831,20 @@ class _PydollSession:
                 self._timeout_seconds,
                 event_logger=logger,
             ),
+            # Card t_b439f1cc: evidence-only dyna asset journal around the login
+            # navigations. The resolved tab follows rotation because the seam reads
+            # self._tab at call time, exactly like the submission observer above.
+            observe_dynpath_assets=lambda: self._observe_dynpath_asset_journal(
+                self._tab,
+                event_logger=logger,
+            ),
             manual_session_only=manual_session_only,
             probe_restored_session=probe_restored_session,
+            credential_input=self._credential_input,
+            # Card t_f1dcf1fe: pydoll's own public Tab.bring_to_front (Page.bringToFront)
+            # is the only sanctioned activation call; the resolved tab follows rotation
+            # because the seam reads self._tab at call time.
+            bring_tab_to_front=lambda: self._tab.bring_to_front(),
         )
         self._reservation_driver = PydollReservationDomDriver(
             port=self,
@@ -1572,6 +1604,7 @@ def _has_exact_route_markers(body: str, origin: str, destination: str) -> bool:
 
 
 del _dom_interaction_owner
+del _dynpath_forensics_owner
 del _live_dom_owner
 del _login_submission_context_owner
 del _network_evidence_owner

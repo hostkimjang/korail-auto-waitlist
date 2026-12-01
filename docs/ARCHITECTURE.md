@@ -224,6 +224,8 @@ KORAIL 로그인 DOM 드라이버는 입력과 화면 전이를, `pydoll/login_s
 제출 진단용 JSON 요청과 완료 응답은 64 KiB와 중첩 64단계를 상한으로 파싱합니다. 문자열 안의 괄호와
 이스케이프는 중첩으로 세지 않으며, Python·OS별 JSON 파서의 재귀 허용량에 의존하지 않습니다.
 깊이 초과는 요청의 `invalid`, 응답의 `unavailable`로 닫고 원문 값은 보관하지 않습니다.
+SPA multipart는 경계 사이 각 헤더의 필드 이름만 확인해 본문 형태를 판정합니다. 추가 형태 인식은
+실제 요청이나 응답 판정에 사용하지 않습니다.
 헤더·공식 세션 응답을 기다리는 동안 요청 그룹이 바뀌면 내부 revision으로 이전 결과를 폐기합니다.
 추가 요청이 해당 await 안에서 완료돼도 이전 양성·음성을 재사용하지 않으며 세션 확인 1회 제한을
 유지합니다. revision은 로그나 공개 응답에 내보내지 않습니다.
@@ -231,8 +233,8 @@ KORAIL 로그인 DOM 드라이버는 입력과 화면 전이를, `pydoll/login_s
 같은 계정 generation의 300~900초 재시도 간격에 사용됩니다. 실제 제출되지 않은 로컬 장애의 빠른 복구와
 명시적인 자격증명 거절·보호 응답의 기존 제한은 각각 유지합니다.
 
-로그인 제출 실패의 내부 진단은 관측 상태(`state`), 닫힌 실패 사유(`failure`), HTTP 상태(`status`)만
-sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 초과, 여러 공식 POST가 관측된 불확실성을
+로그인 제출 실패의 내부 진단은 관측 상태(`state`), 닫힌 실패 사유(`failure`), HTTP 상태(`status`)와
+실패 계층(`failure_layer`)을 sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 초과, 여러 공식 POST가 관측된 불확실성을
 구분하며 URL·본문·쿠키·입력값·요청 식별자는 기록하지 않습니다. 여러 POST 자체는 실패가 아니며,
 미완료 요청은 대기하고 식별자 누락·관측 상한 초과는 불명으로 중단합니다. 공개 API의 실패 응답과 재시도 간격은
 그대로 유지하며, 진단 필드를 추가했다는 사실을 실제 로그인 복구로 해석하지 않습니다.
@@ -241,6 +243,16 @@ sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 
 입력값이 같거나 HTTP 200이 반환됐다는 사실만으로 인증을 완료 처리하지 않으며, HTTP 500이나
 관측 불명도 자격증명 오류로 단정하지 않습니다. 수동 브라우저의 성공은 서버 session의 `READY`나
 공식 좌석·예약 성공의 근거로 투영하지 않습니다.
+
+Pydoll이 관리하는 모든 탭은 `korail_sidecar/pydoll/cdp_stealth.py`의 Document-start 스크립트로
+`Error.prepareStackTrace` assignments를 액세서리로 선점합니다. DynaPath 지문은 스택 직렬화를
+읽으며, 실측에서 로그인 경로는 `Runtime.enable`·`Log.enable`을 보내지 않고 페이지에 남는 유일한
+외부 신호는 예외 직렬화 때 CDP evaluate 자신의 프레임이 빈 스크립트 URL로 남는 일이었습니다.
+정화 스크립트는 CDP 주입 흔적으로 볼 수 있는 프레임(빈 URL, eval, debugger/pptr 스킴)만 제거해
+벤더 트랩에 넘기고 나머지는 그대로 위임하므로 페이지 트랩의 동작은 보존됩니다. 주입 명령이
+실패하면 경고 로그만 남기고 스텔스 없이 계속하며, 로그인 판정 규칙이나 재시도 간격을 바꾸지
+않습니다. 주입 수명은 페이지 target 자체이며 탭 회전 때 이전 target에서는 remove 명령으로
+회수하고 새 target에 다시 주입합니다.
 
 로그인 DOM 드라이버는 현재 활성 패널의 요청한 방식과 유일한 입력칸·버튼을 확인해 이미 선택된 탭의
 재클릭을 생략합니다. 현재 입력칸의 연결·표시·입력 가능 상태와 빈 값을 boolean으로 확인하고
@@ -814,10 +826,15 @@ production sidecar의 `/readyz`는 브라우저 준비 상태뿐 아니라 공�
 고정 key `rail-waitlist:korail:provider-admission:v1`에는 계정 정보 없이 닫힌 이유·UTC 종료 시각·실제
 로그인 5xx 횟수를 저장합니다. Lua는 Redis `TIME`으로 읽고 원자적으로 가장 늦은 종료 시각을 보존하며,
 같은 시각에는 보호 이유를 우선합니다. 실제 로그인 5xx는 최대 세 단계 300→600→900초, 조회의 공식
-서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출
-제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 그대로 적용하며 기존의 더 긴 대기를 줄이지
+서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하되
+KORAIL 공통 대기(로그인·조회·예약 공유)의 연속 보호·레이트리밋 판정에는 6시간→12시간→24시간 상승 하한을
+적용합니다. 승격 단계는 고정 key `rail-waitlist:korail:protection-escalation:v1`(TTL 7일)에 영속돼 재시작을
+견디고, 새 공식 인증 성공만 리셋합니다(조회 성공은 리셋하지 않습니다). 호출
+제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 적용하며 기존의 더 긴 대기를 줄이지
 않습니다. 예전의 900초 하한은 사용하지 않습니다. 새 공식
-인증 성공은 횟수만 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
+인증 성공은 횟수와 승격 단계를 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
+철도 계정 연결 해제(DELETE)는 admission 대기·승격 단계·제출 마커를 함께 삭제해 새 크리덴셜 등록이
+이전 백오프에 막히지 않습니다(리셋 실패는 언링크를 되돌리지 않고 로그만 남깁니다).
 실제 갱신 뒤 hash TTL은 1일이며 읽기는 갱신하지 않습니다.
 
 저장된 계정의 `last_auth_status=authenticated`와 현재 keepalive 결과는 구분합니다. 그 상태의 계정이
@@ -950,38 +967,17 @@ actor만 이 owner를 직접 사용하고 역으로 조립 모듈을 참조하�
 runtime Callable alias 3개를 같은 객체로 복원하는 definition-free compatibility facade입니다. canonical·legacy·
 browser·reservation actor import 순서와 optional Pydoll backend의 지연 import 계약도 유지합니다.
 
-API의 provider session manager는 시작할 때 활성 계정을 예열하고 이후 10초마다 비밀값 없는 session telemetry를
-확인합니다. 같은 credential generation의 `READY` session이 마지막 공식 인증 확인 기준으로 재사용 가능하고
-갱신 임계값보다 많이 남았으면 외부 요청을 생략합니다. `COLD`·`STALE`, generation 불일치, sidecar 재시작으로
-session이 사라진 경우 또는 남은 재사용 시간이 임계값 이하인 경우에만 bounded prewarm을 시작합니다.
-KORAIL prewarm은 같은 auth lock 안에서 기존 session을 공식 same-origin 확인 요청으로 한 번 검증하고, 성공하면
-`last_verified`·`last_used`를 갱신합니다. 검증에 실패하거나 응답이 로그인 상태를 확정하지 못한 session은 먼저
-폐기한 뒤 같은 호출 안에서 새 로그인을 한 번 수행합니다. 즉 keepalive 불확실성 때문에 계정이 다음 주기까지
-미인증으로 남지 않습니다. 실패 backoff는 원인에 따라 나뉩니다. 운영사의 자격증명 판정인 `auth_required`는
-60초부터 최대 900초까지, 보호 응답은 1800초부터 최대 7200초까지 적용합니다. 코레일 탐지가 로그인 제출 간격으로
-차단하므로 보호 직후의 짧은 재시도를 피합니다(11월 1~2일 실측에서 보호 뒤 900초 재시도는 3회 중 2회 재차단,
-1800초 재시도는 2회 모두 통과). 반면 자격증명 확인에 도달하지도 못한
-어댑터·DB 실패는 5초부터 최대 60초까지만 기다려 어댑터가 살아나는 즉시 session이 복구됩니다. 저장된
-`auth_required` 상태는 같은 DB revision에서 운영사 판정 기준 최대 5회까지 복구를 시도하고, `provider_blocked`는
-횟수 제한 대신 보호 backoff 간격으로 계속 복구를 시도합니다. 어댑터 장애처럼 운영사에 닿지 못한 실패는 이
-복구 예산을 소비하지 않으며, 보호 응답과 취소는 session을 재사용하지 않고 fail-closed합니다.
+API의 provider session manager는 시작 시와 10초 주기마다 세션 상태를 확인합니다. 갱신 임계값 이하인 READY 세션,
+COLD·STALE 세션, 계정 세대 불일치, 그리고 KORAIL keepalive 기한이 된 세션은 예열 후보입니다. 관리자는 예열 직전에
+같은 운영사의 세션 수요를 조회하고, DB 상태 복구 정합성 처리 직전에도 같은 게이트를 지납니다. 자동 예약 감시와
+정책과 무관하게 `auth_required`로 인증 복구를 기다리는 감시가 수요이며, 수요가 없거나 조회할 수 없는 주기에는
+외부 호출도 상태 전이도 시작하지 않습니다. REQUIRED 요청은 이 게이트의 대상이 아닙니다.
 
-로컬 재사용 기한이 남았어도 코레일 서버는 유휴 로그인 세션을 먼저 만료시킵니다(11월 2일 약 1시간 반 미사용
-session의 `loginCheck`가 `logged_out`, 레츠코레일 로그인 안내는 10분 무입력 로그아웃). 그래서 session manager는
-KORAIL `READY` session의 마지막 공식 확인 경과(`last_verified_age_seconds`)가
-`KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초, 0이면 끔, 300~3600) 이상이고
-자동 예약 감시가 있으면 갱신 임계값과 별개로 같은 prewarm 경로를 호출합니다. 자동 예약 감시는
-`RESERVE_ONCE_BEFORE_PAYMENT` 정책의 KORAIL watch 중 `scheduled`·`watching`·`official_waitlist`·`seat_found`·
-`cooldown` 상태가 하나라도 있는지로 판단하며(`provider_account_management/session_keepalive.py`, keepalive가
-필요한 tick에만 `LIMIT 1` 조회), 조회 실패는 그 tick의 keepalive만 건너뜁니다. 이 경로의 auth actor는 자격증명을
-제출하지 않고 `loginCheck`만 호출해 양성이면 `last_verified`를 갱신하므로 재사용 기한이 계속 연장되고,
-로그아웃이거나 판독 불가면 위와 같이 session을 폐기한 뒤 아래 제출 간격 하한을 지키는 BACKGROUND 로그인으로
-넘어갑니다. manager는 마지막 공식 확인이 keepalive 간격 안에 있을 때만 이전 실패의 backoff를 지웁니다. 그래서
-keepalive가 실패해 snapshot이 여전히 `READY`로 보이거나 그 뒤 감시 조회가 실패해도 매 tick 재시도하지 않습니다.
-같은 revision에 보호 정지가 걸려 있어도 재사용 가능한 session이 정지를 먼저 풀기
-때문에 keepalive가 보호 backoff에 묶이지 않습니다. 성공한 keepalive는 기존 예열 성공과 같이 계정의
-`last_authenticated_at`을 갱신하고 인증 대기 watch 재개를 확인합니다. SRT는 재사용 prewarm이 `last_verified`를
-갱신하지 않으므로 이 keepalive 대상이 아닙니다.
+KORAIL 예열은 먼저 같은 세션의 공식 `loginCheck`를 실행합니다. 공식 양성은 검증 시각과 로컬 재사용 기한을 갱신합니다.
+만료·미확인 상태는 인증 성공으로 표시하지 않고 `not_checked`로 전이하며, 이전 성공 시각과 계정 보호 revision은 보존합니다.
+실제 BACKGROUND 로그인 제출이 관측된 보호 실패에만 별도 2h → 6h → 12h 계단을 적용합니다. API 관리자는 이 계단과
+다음 예열 시점을, 사이드카는 공통 보호와 제출 간격 하한을 관리합니다. 공식 성공으로 계단을 초기화하며, API 재시작 시
+DB 보호 정지만 복구해 첫 구간부터 다시 기다립니다. 자세한 운영 기준은 [운영 가이드](OPERATIONS.md)를 참고하세요.
 
 adapter 재시작이나 TTL 만료로 메모리 session이 없을 때 `dedicated_auto` 영속 profile은 로그인 화면으로 가기
 전에 공식 `loginCheck`를 한 번 호출합니다. 헤더는 이 응답으로 비동기 hydration되므로 cold start 직후의 즉시

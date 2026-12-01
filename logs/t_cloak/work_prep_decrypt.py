@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import sys
+
 from cryptography.fernet import Fernet
 
 
@@ -41,7 +42,10 @@ def main() -> int:
         json.dump(creds, fh)
     lid = creds["login_id"]
     masked = lid[0] + "*" * max(len(lid) - 2, 0) + (lid[-1] if lid else "")
-    print(f"CREDS masked_id={masked} len_id={len(lid)} len_pw={len(creds['password'])} method={creds['login_method']}")
+    print(
+        f"CREDS masked_id={masked} len_id={len(lid)} "
+        f"len_pw={len(creds['password'])} method={creds['login_method']}"
+    )
     return 0
 
 

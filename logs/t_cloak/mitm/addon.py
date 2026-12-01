@@ -84,7 +84,9 @@ def response(flow):
             "response_headers": sh,
             "deferred_in_request": req.headers.get(DEFERRED),
             "deferred_in_response": resp.headers.get(DEFERRED),
-            "request_post_data": _mask_body(req.get_text(strict=False) or "") if req.method == "POST" else None,
+            "request_post_data": (
+                _mask_body(req.get_text(strict=False) or "") if req.method == "POST" else None
+            ),
             "response_body_head": _mask_body(body or ""),
             "response_markers": markers,
         }

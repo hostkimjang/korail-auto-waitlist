@@ -23,7 +23,6 @@ import json
 import os
 import re
 import secrets
-import sys
 import time
 
 CREDS = os.environ.get("CLOAK_CREDS", "/secrets/creds.json")
@@ -137,7 +136,8 @@ def main() -> int:
               Object.defineProperty(e, 'stack', { get: () => { stackHits.push(1); return ''; } });
               console.log(e);
               out.console_stack_hits = stackHits.length;
-              out.dp_window_keys = Object.keys(window).filter(k => /^dp|dynapath/i.test(k)).slice(0, 20);
+              out.dp_window_keys = Object.keys(window)
+                  .filter(k => /^dp|dynapath/i.test(k)).slice(0, 20);
               return out;
             }"""
         )
@@ -148,7 +148,9 @@ def main() -> int:
         )
 
         page.click("button#memberNo")
-        page.wait_for_selector(".tabPage.active[role='tabpanel'] input#password", state="visible", timeout=20_000)
+        page.wait_for_selector(
+            ".tabPage.active[role='tabpanel'] input#password", state="visible", timeout=20_000
+        )
         panel = ".tabPage.active[role='tabpanel']"
         id_loc = page.locator(f"{panel} input#id[name='id']").first
         pw_loc = page.locator(f"{panel} input#password[name='password']").first
@@ -156,8 +158,10 @@ def main() -> int:
         page.keyboard.type(login_id, delay=110)
         pw_loc.click()
         page.keyboard.type(password, delay=90)
-        got_id = page.evaluate(f"() => document.querySelector(\"{panel} input#id[name='id']\").value.length")
-        got_pw = page.evaluate(f"() => document.querySelector(\"{panel} input#password\").value.length")
+        sel_id = f"{panel} input#id[name='id']"
+        sel_pw = f"{panel} input#password"
+        got_id = page.evaluate(f"() => document.querySelector(\"{sel_id}\").value.length")
+        got_pw = page.evaluate(f"() => document.querySelector(\"{sel_pw}\").value.length")
         log(f"INPUT lengths id={got_id}/{len(login_id)} pw={got_pw}/{len(password)}")
         if got_id != len(login_id) or got_pw != len(password):
             page.screenshot(path=f"{OUT_DIR}/{args.label}_input_mismatch.png")
@@ -208,7 +212,10 @@ def main() -> int:
                 "logout_visible": logout_visible,
             }
         )
-        log(f"RESULT outcome={outcome} url={page.url} markers={body_markers} logout={logout_visible}")
+        log(
+            f"RESULT outcome={outcome} url={page.url} "
+            f"markers={body_markers} logout={logout_visible}"
+        )
 
         bodies = []
         for resp in post_responses:
@@ -223,11 +230,16 @@ def main() -> int:
                     "response_deferred": mask_token(resp.headers.get(DEFERRED)),
                     "request_deferred": mask_token(resp.request.headers.get(DEFERRED)),
                     "request_post_data_head": re.sub(
-                        r"(password|pwd|passwd)=([^&]*)", r"\1=***", (resp.request.post_data or "")[:600],
+                        r"(password|pwd|passwd)=([^&]*)",
+                        r"\1=***",
+                        (resp.request.post_data or "")[:600],
                         flags=re.I,
                     ),
                     "body_head": re.sub(
-                        r"(password|pwd|passwd)['\"]?[:=]([^,&\"']*)", r"\1:***", text[:800], flags=re.I
+                        r"(password|pwd|passwd)['\"]?[:=]([^,&\"']*)",
+                        r"\1:***",
+                        text[:800],
+                        flags=re.I,
                     ),
                     "macro_err1": bool(MARKER_MACRO.search(text)),
                     "code_8002": bool(MARKER_8002.search(text)),
@@ -238,7 +250,7 @@ def main() -> int:
 
         if outcome == "captcha":
             rc = 3
-        elif outcome == "failure_markers" or body_markers["macro_err1"] or body_markers["code_8002"]:
+        elif outcome == "failure_markers" or any(body_markers.values()):
             rc = 1
         elif outcome == "redirected":
             rc = 0

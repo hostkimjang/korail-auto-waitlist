@@ -592,7 +592,9 @@ class PydollLoginDomDriver:
         status_text = length_text = code_text = "unavailable"
         try:
             body_read = tuple(
-                row for row in owner.diagnostics() if row.response_auth_outcome != "not_observed"
+                row
+                for row in (owner.diagnostics() if owner is not None else [])
+                if row.response_auth_outcome != "not_observed"
             )
             row = next(
                 (
@@ -631,6 +633,7 @@ class PydollLoginDomDriver:
             execute_command=self._execute_command,
             event_logger=self._event_logger,
         )
+
     def _log_submission_terminal(
         self,
         authenticated: bool,

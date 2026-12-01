@@ -202,6 +202,7 @@ class LoginRequestDiagnostic:
     response_dyna_path_result_code: str | None = None
     response_body_length: int | None = None
 
+
 @dataclass(frozen=True, slots=True)
 class _InitiatorDiagnostic:
     kind: LoginInitiatorKind = "unknown"

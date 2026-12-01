@@ -221,9 +221,9 @@ async def test_startup_prewarm_recovers_enabled_auth_required_account_and_watch(
         registry,
     )
 
-    assert verifier.prewarm_calls == [(Provider.KORAIL, 4), (Provider.SRT, 2)]
+    assert verifier.prewarm_calls == [(Provider.SRT, 2)]
     assert registry.completed
-    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    assert registry.outcome_for(Provider.KORAIL) == "not_checked"
     assert registry.outcome_for(Provider.SRT) == "authenticated"
     async with app.state.test_session_factory() as session:
         accounts = {
@@ -231,7 +231,7 @@ async def test_startup_prewarm_recovers_enabled_auth_required_account_and_watch(
             for account in (await session.scalars(select(RailProviderAccount))).all()
         }
         resumed_watch = await session.get(Watch, watch_id)
-        assert accounts[Provider.KORAIL].last_auth_status == "authenticated"
+        assert accounts[Provider.KORAIL].last_auth_status == "not_checked"
         assert accounts[Provider.SRT].last_auth_status == "authenticated"
         assert accounts[Provider.SRT].last_authenticated_at is not None
         assert resumed_watch is not None
@@ -241,21 +241,22 @@ async def test_startup_prewarm_recovers_enabled_auth_required_account_and_watch(
 @pytest.mark.parametrize(
     ("outcome", "registry_status", "expected_status"),
     [
-        (ProviderLoginVerificationOutcome.AUTH_REQUIRED, "auth_required", "authenticated"),
+        (ProviderLoginVerificationOutcome.AUTH_REQUIRED, "auth_required", "not_checked"),
         (
             ProviderLoginVerificationOutcome.PROVIDER_BLOCKED,
             "provider_blocked",
             "provider_blocked",
         ),
-        (ProviderLoginVerificationOutcome.FAILED, "failed", "authenticated"),
+        (ProviderLoginVerificationOutcome.FAILED, "failed", "not_checked"),
     ],
 )
-async def test_startup_prewarm_failure_preserves_last_success_record(
+async def test_startup_prewarm_failure_preserves_success_history_without_an_authenticated_session(
     app,
     outcome: ProviderLoginVerificationOutcome,
     registry_status: str,
     expected_status: str,
 ) -> None:
+    await _seed_watch(app)
     successful_at = datetime.now(UTC) - timedelta(hours=1)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -297,8 +298,10 @@ async def test_startup_prewarm_failure_preserves_last_success_record(
             select(RailProviderAccount).where(RailProviderAccount.provider == Provider.KORAIL)
         )
         assert account is not None
-        # A protection verdict demotes the stored status; other failures leave the last
-        # known status untouched. Every failure keeps the success record and revision.
+        # Under the merged contract a protection verdict demotes the stored status to
+        # provider_blocked (halt write), while any other failed verdict leaves no
+        # session evidence and the keepalive pre-check demotes it to not_checked.
+        # Every failure still keeps the success record and the fenced revision.
         assert account.last_auth_status == expected_status
         assert account.last_authenticated_at is not None
         assert account.last_authenticated_at.replace(tzinfo=UTC) == successful_at
@@ -324,6 +327,7 @@ class ConcurrentCredentialReplacementVerifier(StubRuntimeVerifier):
 
 
 async def test_startup_prewarm_success_does_not_persist_stale_credential_generation(app) -> None:
+    await _seed_watch(app)
     async with app.state.test_session_factory() as session:
         session.add(
             RailProviderAccount(
@@ -628,6 +632,7 @@ async def test_provider_blocked_observation_watch_resumes_with_an_immediate_due_
 
 
 async def test_blocked_srt_session_reverification_is_bounded_per_revision(app) -> None:
+    await _seed_watch(app, provider=Provider.SRT)
     first_revision_at = datetime.now(UTC) - timedelta(minutes=1)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -713,6 +718,7 @@ async def test_blocked_srt_session_reverification_is_bounded_per_revision(app) -
 
 
 async def test_failed_later_auth_recovery_is_not_repeated_until_new_revision(app) -> None:
+    await _seed_watch(app)
     first_revision_at = datetime.now(UTC) - timedelta(minutes=1)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -787,6 +793,7 @@ async def test_failed_later_auth_recovery_is_not_repeated_until_new_revision(app
 
 
 async def test_adapter_outage_does_not_consume_the_auth_recovery_budget(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
 
     verifier = StubRuntimeVerifier(
@@ -810,6 +817,7 @@ async def test_adapter_outage_does_not_consume_the_auth_recovery_budget(app) -> 
 
 
 async def test_local_failure_backoff_recovers_faster_than_a_provider_verdict(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
 
     verifier = StubRuntimeVerifier(
@@ -831,6 +839,7 @@ async def test_local_failure_backoff_recovers_faster_than_a_provider_verdict(app
 
 
 async def test_official_post_failure_waits_without_spending_credential_verdict_budget(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
     verifier = StubRuntimeVerifier(
         verifications={
@@ -886,6 +895,7 @@ async def test_official_post_failure_waits_without_spending_credential_verdict_b
 async def test_provider_deferral_preserves_outcome_submission_state_and_revision_budget(
     app, prior_failure
 ) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
     verifier = StubRuntimeVerifier(
         verifications={
@@ -1006,6 +1016,7 @@ def test_korail_submission_failure_does_not_change_srt_or_local_retry_policy() -
 
 
 async def test_auth_required_recovery_stops_after_the_bounded_attempt_budget(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
 
     verifier = StubRuntimeVerifier(
@@ -1031,6 +1042,7 @@ async def test_auth_required_recovery_stops_after_the_bounded_attempt_budget(app
 
 
 async def test_recovered_login_resumes_before_the_budget_is_exhausted(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="auth_required")
 
     verifier = StubRuntimeVerifier(
@@ -1062,6 +1074,7 @@ async def test_recovered_login_resumes_before_the_budget_is_exhausted(app) -> No
 
 
 async def test_blocked_revision_retries_after_each_protection_backoff(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="provider_blocked")
 
     verifier = StubRuntimeVerifier(
@@ -1102,6 +1115,7 @@ async def _tick(app, verifier, registry) -> int:
 
 
 async def test_authenticated_revision_paces_keepalive_after_protection_verdict(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1144,6 +1158,7 @@ async def test_authenticated_revision_paces_keepalive_after_protection_verdict(a
 
 @pytest.mark.parametrize("change", ["credential_generation", "auth_revision"])
 async def test_protection_halt_lifts_on_new_generation_or_revision(app, change: str) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1168,6 +1183,7 @@ async def test_protection_halt_lifts_on_new_generation_or_revision(app, change: 
 
 
 async def test_positive_sidecar_session_lifts_protection_halt(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1202,6 +1218,7 @@ async def test_positive_sidecar_session_lifts_protection_halt(app) -> None:
 async def test_non_protection_keepalive_failures_keep_retrying(
     app, outcome: ProviderLoginVerificationOutcome
 ) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: outcome},
@@ -1216,6 +1233,7 @@ async def test_non_protection_keepalive_failures_keep_retrying(
 
 
 async def test_authenticated_account_recovers_cold_sidecar_session(app) -> None:
+    await _seed_watch(app)
     now = datetime.now(UTC)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -1274,6 +1292,7 @@ async def test_authenticated_ready_session_refreshes_only_inside_window(
     remaining_seconds: float,
     expected_attempts: int,
 ) -> None:
+    await _seed_watch(app)
     now = datetime.now(UTC)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -1319,6 +1338,7 @@ async def test_authenticated_ready_session_refreshes_only_inside_window(
 async def test_failed_keepalive_waits_for_cooldown_before_retry(
     app,
 ) -> None:
+    await _seed_watch(app)
     now = datetime.now(UTC)
     async with app.state.test_session_factory() as session:
         session.add(
@@ -1452,11 +1472,9 @@ def test_keepalive_backoff_is_generation_scoped_exponential_and_capped() -> None
         now += expected_delay
 
     assert registry.begin_prewarm(Provider.KORAIL, 5, now=now - 1.0)
-    # KORAIL scores login submissions by spacing, so a persistent block settles at one
-    # login every two hours instead of several per hour. The first retry waits 30 minutes
-    # because 15-minute retries after a verdict were blocked again in operation.
+    # Only a background protection verdict advances this retry ladder.
     for failure_count, expected_delay in enumerate(
-        (1_800.0, 3_600.0, 7_200.0, 7_200.0),
+        (7_200.0, 21_600.0, 43_200.0, 43_200.0),
         start=1,
     ):
         registry.finish_prewarm(
@@ -1464,6 +1482,7 @@ def test_keepalive_backoff_is_generation_scoped_exponential_and_capped() -> None
             5,
             outcome="provider_blocked",
             now=now,
+            background_submission_blocked=True,
         )
         assert registry.prewarm_retry_state[Provider.KORAIL] == (
             5,
@@ -1471,6 +1490,17 @@ def test_keepalive_backoff_is_generation_scoped_exponential_and_capped() -> None
             now + expected_delay,
         )
         now += expected_delay
+
+    registry.finish_prewarm(Provider.KORAIL, 5, outcome="authenticated", now=now)
+    assert registry.prewarm_retry_state == {}
+    registry.finish_prewarm(
+        Provider.KORAIL,
+        5,
+        outcome="provider_blocked",
+        now=now,
+        background_submission_blocked=True,
+    )
+    assert registry.prewarm_retry_state[Provider.KORAIL] == (5, 1, now + 7_200.0)
 
 
 def test_local_failure_backoff_is_short_and_separately_capped() -> None:
@@ -1664,6 +1694,7 @@ async def _halt_row(app):
 
 
 async def test_keepalive_protection_verdict_persists_halt_across_restart(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1706,6 +1737,9 @@ async def test_keepalive_protection_verdict_demotes_status_and_closes_dispatch_g
     account as usable.
     """
     await _seed_account(app, auth_status="authenticated")
+    # Background logins only run while an auto-reservation demand exists (demand gate),
+    # so the incident scenario needs a watch to reach the keepalive verdict at all.
+    await _seed_watch(app)
     last_authenticated_at = datetime.now(UTC) - timedelta(hours=2)
     async with app.state.test_session_factory() as session:
         account = await session.scalar(
@@ -1749,6 +1783,7 @@ async def test_keepalive_protection_verdict_demotes_status_and_closes_dispatch_g
 
 
 async def test_halted_keepalive_retry_success_lifts_halt_and_resumes_watch(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1801,6 +1836,7 @@ async def test_halted_keepalive_retry_success_lifts_halt_and_resumes_watch(app) 
 
 
 async def test_official_positive_session_clears_persisted_halt(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -1845,18 +1881,16 @@ async def test_official_positive_session_clears_persisted_halt(app) -> None:
         credential_generation="9",
         remaining_seconds=1_500.0,
     )
-    # The demoted row recovers through the reusable-session path: the positive session
-    # is persisted as a fresh authenticated record, which clears the halt pair.
     assert await _tick(app, verifier, restarted) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
     assert restarted.outcome_for(Provider.KORAIL) == "authenticated"
 
     after = await _halt_row(app)
     assert after is not None
     assert after.protection_halt_credential_version is None
     assert after.protection_halt_revision_micros is None
-    # The authenticated write is newer authentication evidence, so it rotates the row
-    # revision and expires the fence it clears.
-    assert after.updated_at != before.updated_at
+    # Restoring a not-checked row with official evidence records a new auth revision.
+    assert after.updated_at > before.updated_at
     assert after.last_auth_status == "authenticated"
     async with app.state.test_session_factory() as session:
         watch = await session.get(Watch, watch_id)
@@ -1865,6 +1899,7 @@ async def test_official_positive_session_clears_persisted_halt(app) -> None:
 
 
 async def test_persisted_halt_expires_when_row_revision_rotates(app) -> None:
+    await _seed_watch(app)
     await _seed_account(app, auth_status="authenticated")
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
@@ -2031,7 +2066,9 @@ async def test_idle_korail_session_is_probed_only_for_auto_reservation_demand(
 
     assert await _tick(app, verifier, registry) == expected_attempts
     assert verifier.prewarm_calls == ([(Provider.KORAIL, 9)] if expected_attempts else [])
-    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    assert registry.outcome_for(Provider.KORAIL) == (
+        "authenticated" if expected_attempts or last_verified_age_seconds < 600 else "not_checked"
+    )
     # A positive probe resets last_verified, so the next tick leaves the session alone.
     assert await _tick(app, verifier, registry) == 0
     assert len(verifier.prewarm_calls) == expected_attempts
@@ -2056,6 +2093,310 @@ async def test_srt_session_is_never_probed_by_the_korail_keepalive(app) -> None:
 
     assert await _tick(app, verifier, registry) == 0
     assert verifier.prewarm_calls == []
+
+
+@pytest.mark.parametrize("path", ["refresh", "stale", "recovery"])
+async def test_background_prewarm_waits_for_demand_until_next_tick(app, path: str) -> None:
+    await _seed_account(app, auth_status="auth_required" if path == "recovery" else "authenticated")
+    snapshot = (
+        runtime_snapshot(
+            Provider.KORAIL,
+            credential_generation="9",
+            remaining_seconds=90.0,
+            last_verified_age_seconds=1_710.0,
+        )
+        if path == "refresh"
+        else _cold_snapshot(Provider.KORAIL)
+    )
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: snapshot})
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == []
+    assert not registry.prewarm_in_flight
+    await _seed_watch(app)
+    assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+
+
+@pytest.mark.parametrize("demand", [False, None, True])
+async def test_stale_session_recovery_waits_for_demand_before_consuming_recovery_budget(
+    app, monkeypatch, demand: bool | None
+) -> None:
+    # Review regression for t_7f4dcb8d: the recovery/restore path must pass the same
+    # demand gate as refresh before it consumes the revision budget or flips the stored
+    # status, and an offline reconcile never submits a login either way.
+    await _seed_account(app, auth_status="auth_required")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    async def reported_demand(_factory, _provider):
+        return demand
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == int(demand is True)
+    assert verifier.prewarm_calls == []
+    assert not registry.prewarm_in_flight
+    assert (Provider.KORAIL in registry.auth_revision_attempts) is (demand is True)
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == ("authenticated" if demand is True else "auth_required")
+    if demand is True:
+        assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+        return
+
+    # Without demand the gate holds; fresh demand reconciles on the next tick without login.
+    assert await _tick(app, verifier, registry) == 0
+    await _seed_watch(app)
+    assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == []
+    assert Provider.KORAIL in registry.auth_revision_attempts
+    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+
+async def test_adapter_evidence_reconciles_not_checked_account_without_demand(
+    app, monkeypatch
+) -> None:
+    # t_31836f42: a background prewarm or sidecar re-login can succeed while no watch
+    # exists. The generation-current READY snapshot is already-paid evidence, so the
+    # tick must promote last_auth_status instead of stranding "not_checked" — without
+    # any login submission and without spending the demand gate or recovery budget.
+    await _seed_account(app, auth_status="not_checked")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    demand_lookups = 0
+
+    async def reported_demand(_factory, _provider):
+        nonlocal demand_lookups
+        demand_lookups += 1
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == 1
+
+    assert demand_lookups == 0
+    assert verifier.prewarm_calls == []
+    assert Provider.KORAIL not in registry.auth_revision_attempts
+    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+
+async def test_generation_mismatch_evidence_still_pays_demand_gate(app, monkeypatch) -> None:
+    # The promotion exception is evidence-bound: an adapter session from another
+    # credential generation proves nothing for this account, so the demand gate keeps
+    # its old behaviour and the stored "not_checked" stays fail-closed.
+    await _seed_account(app, auth_status="not_checked")
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="8",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    demand_lookups = 0
+
+    async def reported_demand(_factory, _provider):
+        nonlocal demand_lookups
+        demand_lookups += 1
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == 0
+
+    assert demand_lookups == 1
+    assert verifier.prewarm_calls == []
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+
+
+async def test_evidence_loss_after_promotion_demotes_next_tick(app, monkeypatch) -> None:
+    # Ordering contract for t_31836f42: promotion on evidence and demotion on evidence
+    # loss are mutually exclusive inside one tick and stay fail-closed across ticks —
+    # once the adapter session is gone, the account returns to "not_checked" even
+    # without demand, exactly like before this change.
+    await _seed_account(app, auth_status="not_checked")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+        verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+        assert await _tick(app, verifier, registry) == 0
+
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+
+
+@pytest.mark.parametrize("path", ["refresh", "stale"])
+async def test_background_demand_lookup_error_skips_only_one_tick(app, monkeypatch, path: str):
+    await _seed_account(app, auth_status="authenticated")
+    await _seed_watch(app)
+    snapshot = (
+        runtime_snapshot(
+            Provider.KORAIL,
+            credential_generation="9",
+            remaining_seconds=90.0,
+            last_verified_age_seconds=1_710.0,
+        )
+        if path == "refresh"
+        else _cold_snapshot(Provider.KORAIL)
+    )
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: snapshot})
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    async def unavailable(_factory, _provider):
+        return None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", unavailable)
+        assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == []
+    assert await _tick(app, verifier, registry) == 1
+
+
+async def test_background_protection_escalates_only_for_submission_and_resets_on_success(app):
+    await _seed_account(app, auth_status="authenticated")
+    await _seed_watch(app)
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    blocked = ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
+    submitted = ProviderLoginVerification(blocked, background_submission_blocked=True)
+    verifier.verifications[Provider.KORAIL] = ProviderLoginVerification(blocked)
+    assert await _tick(app, verifier, registry) == 1
+    assert 1790 < registry.login_wait(Provider.KORAIL, asyncio.get_running_loop().time())[1] <= 1800
+    verifier.verifications[Provider.KORAIL] = submitted
+    for delay in (7200, 21600, 43200, 43200):
+        _clear_backoff(registry)
+        assert await _tick(app, verifier, registry) == 1
+        wait = registry.login_wait(Provider.KORAIL, asyncio.get_running_loop().time())[1]
+        assert wait is not None and delay - 10 < wait <= delay
+        assert await _tick(app, verifier, registry) == 0
+    restarted = ProviderRuntimePrewarmRegistry(completed=True)
+    assert await _tick(app, verifier, restarted) == 0
+    wait = restarted.login_wait(Provider.KORAIL, asyncio.get_running_loop().time())[1]
+    assert wait is not None and 7190 < wait <= 7200
+
+    _clear_backoff(registry)
+    verifier.verifications.clear()
+    assert await _tick(app, verifier, registry) == 1
+    assert registry.login_wait(Provider.KORAIL, asyncio.get_running_loop().time()) == (False, None)
+    verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+    verifier.verifications[Provider.KORAIL] = submitted
+    assert await _tick(app, verifier, registry) == 1
+    wait = registry.login_wait(Provider.KORAIL, asyncio.get_running_loop().time())[1]
+    assert wait is not None and 7190 < wait <= 7200
+
+
+@pytest.mark.parametrize("missing_evidence", ["expired", "unprobed", "overdue"])
+async def test_unconfirmed_session_does_not_report_authenticated(app, client, missing_evidence):
+    await _seed_account(app, auth_status="authenticated")
+    last_success = datetime.now(UTC) - timedelta(hours=1)
+    async with app.state.test_session_factory() as session:
+        row = await session.scalar(select(RailProviderAccount))
+        assert row is not None
+        row.last_authenticated_at = last_success
+        await session.commit()
+    snapshot = {
+        "expired": _cold_snapshot(Provider.KORAIL),
+        "unprobed": runtime_snapshot(
+            Provider.KORAIL, credential_generation="9", last_verified_age_seconds=None
+        ),
+        "overdue": _idle_ready_snapshot(1_200.0),
+    }[missing_evidence]
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: snapshot})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=900)
+    registry.outcomes[Provider.KORAIL] = "authenticated"
+    app.state.provider_login_verifier = verifier
+    app.state.provider_runtime_prewarm_registry = registry
+
+    assert await _tick(app, verifier, registry) == 0
+    assert not verifier.prewarm_calls
+    accounts = (await client.get("/api/v1/provider-accounts")).json()
+    assert accounts[0]["last_auth_status"] == "not_checked"
+    assert (
+        datetime.fromisoformat(accounts[0]["last_authenticated_at"]).replace(tzinfo=UTC)
+        == last_success
+    )
+    runtime = (await client.get("/api/v1/provider-runtime-status")).json()
+    assert runtime[0]["prewarm_outcome"] == "not_checked"
+    assert runtime[0]["locally_reusable"] is (missing_evidence != "expired")
+    registry.outcomes[Provider.KORAIL] = "authenticated"  # Snapshot aged before the next tick.
+    runtime = (await client.get("/api/v1/provider-runtime-status")).json()
+    assert runtime[0]["prewarm_outcome"] == "not_checked"
+
+    await _seed_watch(app)
+    verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+    assert await _tick(app, verifier, registry) == 1
+    assert (await client.get("/api/v1/provider-accounts")).json()[0]["last_auth_status"] == (
+        "authenticated"
+    )
 
 
 async def test_failed_keepalive_probe_keeps_its_backoff_while_session_reads_ready(app) -> None:
@@ -2116,31 +2457,24 @@ async def test_failed_watch_lookup_keeps_the_failed_probe_backoff(
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
 
 
-async def test_keepalive_on_a_halted_revision_clears_the_halt_and_probes(app) -> None:
+async def test_overdue_locally_reusable_session_does_not_clear_protection_halt(app) -> None:
     await _seed_account(app, auth_status="authenticated")
+    await _seed_watch(app)
     verifier = StubRuntimeVerifier(
         outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
         snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
     )
     assert await _tick(app, verifier, ProviderRuntimePrewarmRegistry(completed=True)) == 1
-    halted = await _halt_row(app)
-    assert halted is not None and halted.protection_halt_credential_version == 9
-
-    await _seed_watch(app)
-    verifier.outcomes[Provider.KORAIL] = ProviderLoginVerificationOutcome.AUTHENTICATED
+    verifier.outcomes.clear()
     verifier.snapshots[Provider.KORAIL] = _idle_ready_snapshot(1_200.0)
     restarted = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=900)
 
-    # The demoted row recovers through the reusable-session path: the positive session
-    # lifts the halt and the stored demotion immediately, and on the following tick the
-    # due keepalive probe runs like for any authenticated account — it is not parked
-    # behind the protection backoff the halt had started.
-    assert await _tick(app, verifier, restarted) == 1
+    # An old local READY state does not undo a more recent protection verdict.
+    assert await _tick(app, verifier, restarted) == 0
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
-    assert restarted.outcome_for(Provider.KORAIL) == "authenticated"
+    assert restarted.login_wait(Provider.KORAIL, asyncio.get_running_loop().time())[0]
+    _clear_backoff(restarted)
     assert await _tick(app, verifier, restarted) == 1
-    assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
-    assert restarted.protection_halted_revisions == {}
     cleared = await _halt_row(app)
     assert cleared is not None and cleared.protection_halt_credential_version is None
     assert cleared.last_auth_status == "authenticated"

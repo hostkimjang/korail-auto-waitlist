@@ -229,9 +229,10 @@ class ProviderRuntimePrewarmRegistry:
     def halt_after_protection_verdict(self, revision: tuple[Provider, int, int]) -> None:
         """Fence a revision the provider answered with protection until a login succeeds."""
 
-        # The persisted status may still read authenticated. The fence keeps observation
-        # parked and makes every keepalive for this revision wait out the escalating
-        # protection backoff, including the first one after a restart.
+        # The halt write also demotes the persisted status to provider_blocked. The fence
+        # remains the durable authority across restarts: it keeps observation parked and
+        # makes every keepalive for this revision wait out the escalating protection
+        # backoff, including the first one after a restart.
         self.protection_halted_revisions[revision[0]] = revision
 
     def is_protection_halted(self, revision: tuple[Provider, int, int]) -> bool:
@@ -574,6 +575,11 @@ async def _restore_authenticated_account(
                 )
                 await session.commit()
                 outcome = "authenticated"
+                # The persisted authenticated write clears the durable halt pair, so the
+                # process-local fence and the protection retry clock are superseded too,
+                # exactly as a successful prewarm's finish_prewarm would drop them.
+                registry.clear_protection_halt(provider)
+                registry.prewarm_retry_state.pop(provider, None)
     except asyncio.CancelledError:
         raise
     except Exception:  # noqa: BLE001 -- database/provider details stay redacted.

@@ -86,9 +86,11 @@ class RailProviderAccount(Base):
     # A keepalive login answered by provider automation protection fences exactly one
     # account revision: the credential generation plus the microsecond identity of
     # updated_at at verdict time. While both match this row, automatic keepalive logins
-    # stay halted and observation stays deferred, even across an API restart. The auth
-    # status keeps its existing meaning, and a newer authentication write expires the
-    # halt simply by rotating updated_at.
+    # stay halted and observation stays deferred, even across an API restart. The halt
+    # write also demotes last_auth_status to provider_blocked in the same statement so
+    # stored-status consumers see the block, while last_authenticated_at keeps the last
+    # successful authentication record. A newer authentication write expires the halt
+    # simply by rotating updated_at.
     protection_halt_credential_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     protection_halt_revision_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -355,6 +355,16 @@ async def record_provider_protection_halt(
     halt a re-authenticated account, and the halt survives an API restart instead of
     the process spending one fresh login attempt per restart. The core update keeps
     the column-level updated_at onupdate from rotating the revision it fences.
+
+    The same statement demotes ``last_auth_status`` to ``provider_blocked`` so every
+    consumer that reads the account row — the reservation dispatch gate, watch read
+    models, and operator queries — sees the block immediately. Before this demotion a
+    keepalive protection verdict only wrote the halt pair, and the row kept reading
+    ``authenticated`` for days while logins failed, so any consumer that trusts the
+    stored status sees a blocked account as still authenticated. The demotion stays
+    revision-stable: ``updated_at`` is pinned exactly like the halt pair, so it never
+    expires the fence it records. The last successful ``last_authenticated_at``
+    timestamp is retained, and the next authenticated write restores the status.
     """
     _require_supported_provider(provider)
     expected_updated_at = await session.scalar(
@@ -378,6 +388,9 @@ async def record_provider_protection_halt(
         .values(
             protection_halt_credential_version=expected_credential_version,
             protection_halt_revision_micros=expected_revision_micros,
+            # The protection verdict is the freshest authentication evidence for this
+            # generation, so the stored status must agree with the fence (see docstring).
+            last_auth_status="provider_blocked",
             # The halt binds to this revision, so updated_at must stay. An explicit
             # SET value overrides the column onupdate hook for this statement.
             updated_at=expected_updated_at,

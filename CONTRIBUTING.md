@@ -54,6 +54,7 @@ API 개발과 전체 실행 방법은 [apps/api/README.md](apps/api/README.md)�
 사용자가 화면에서 최신 배포를 받았는지 확인할 수 있도록, 사용자에게 보이는 변경을 배포할 때는 버전을 함께 올립니다.
 
 1. `apps/web/src/shared/lib/appRelease.ts`의 `APP_RELEASE`에서 `version`과 KST 기준 배포 날짜 `releasedOn`을 갱신합니다.
+   `apps/api/pyproject.toml`과 `apps/api/uv.lock`의 API 패키지 버전도 맞춥니다. `/openapi.json`의 `info.version`은 설치된 패키지 버전을 사용합니다.
 2. `CHANGELOG.md` 맨 위에 `## 1.1.0 — 2026-09-19 (토)` 형식으로 항목을 추가하고, 무엇이 달라졌는지 사용자 관점으로 적습니다. 항목 끝에는 `적용할 때:` 줄로 `.env` 새 항목·DB migration 여부와 다시 만들어야 하는 범위를 적어, 서버를 업데이트하는 사람이 할 일을 알 수 있게 합니다. Git 설치와 로컬 패키지 설치에서 할 일이 다르면 둘 다 적습니다. 이 파일에서 `## `로 시작하는 줄은 릴리스 제목만 쓸 수 있습니다.
 3. `cd apps/web` 후 `npm test`로 두 기록이 일치하는지 확인합니다. 버전·날짜·요일이 어긋나면 `tests/appRelease.test.ts`가 실패합니다.
 4. 커밋한 뒤 로컬 패키지로 설치한 관리형 설치에는 `bash scripts/update-local-install.sh --path <설치 폴더>`로 반영합니다. 스크립트는 커밋한 내용만 사용합니다. Git 설치는 [Git으로 새 버전 받아 재가동하기](docs/OPERATIONS.md#git으로-새-버전-받아-재가동하기)를 따릅니다.

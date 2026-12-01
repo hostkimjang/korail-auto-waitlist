@@ -570,7 +570,7 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 일부러 넣지 않습니다. 어느 경로를 쓰든 아래의 필드별 1회 재입력과 제출 제한은 그대로입니다.
 
 입력 이벤트 계약은 격리 테스트에서 확인했습니다. 정리 전 운영에서 인증에 성공한 사례는
-[업데이트 노트](../CHANGELOG.md)에 따로 기록했습니다. 이 사례는 보호 응답이 재발하지 않는다는 뜻이
+[1.5.4 업데이트 노트](../CHANGELOG.md)에 따로 기록했습니다. 이 사례는 보호 응답이 재발하지 않는다는 뜻이
 아니며, 진단 정리 커밋의 실제 로그인 검증도 아닙니다. 설정을 변경했다면
 `docker compose -f compose.yml --profile experimental-rail config --quiet`로 검증하고, 승인된 운영 절차에
 따라 반영합니다.
@@ -738,6 +738,7 @@ worker, API와 두 sidecar에는 5분의 `stop_grace_period`가 적용됩니다.
 - API의 `/healthz`, `/readyz`가 정상인지
 - 최근 로그에 반복되는 오류가 없는지
 - 브라우저에서 새로고침한 화면 아래 푸터의 릴리스 버전·업데이트 날짜가 [업데이트 노트](../CHANGELOG.md) 맨 위 항목과 같은지
+- API 서버의 `/openapi.json` 응답에서 `info.version`이 배포한 API 패키지 버전과 같은지
 
 푸터 버전은 웹 이미지를 다시 만든 시점의 값입니다. 재배포 뒤에도 이전 버전이 보이면 먼저 새로고침해 보고, 그래도 같으면 `web` 서비스가 새 이미지로 재생성됐는지 확인합니다. 설치형 PWA는 navigation을 network-first로 처리하므로 온라인 상태에서 다시 열면 새 버전을 받습니다.
 

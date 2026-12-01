@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, time, timedelta, timezone
+from importlib.metadata import version
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -169,6 +170,12 @@ async def test_verified_auto_reservation_start_enqueues_one_immediate_watch_task
     assert first.json()["status"] == "scheduled"
     assert second.status_code == 200
     assert enqueued == [watch_id]
+
+
+async def test_openapi_reports_installed_api_release(client):
+    response = await client.get("/openapi.json")
+    assert response.status_code == 200
+    assert response.json()["info"]["version"] == version("rail-waitlist-api")
 
 
 async def test_health_and_safe_provider_contract(client):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from importlib.metadata import version
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -119,7 +120,7 @@ def create_app(
     tago_client: TagoClient | None = None,
 ) -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title=settings.app_name, version=version("rail-waitlist-api"), lifespan=lifespan)
 
     @app.exception_handler(MaintenanceClosed)
     async def maintenance_closed(request: Request, error: MaintenanceClosed) -> Response:

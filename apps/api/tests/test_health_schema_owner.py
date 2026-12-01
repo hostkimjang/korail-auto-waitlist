@@ -214,6 +214,8 @@ def test_health_owner_move_does_not_change_openapi() -> None:
     original = production_app.openapi()
     schema = {
         **original,
+        # Use the original fingerprint version; the release test checks the reported value.
+        "info": {**original["info"], "version": "0.1.0"},
         "paths": {
             name: value
             for name, value in original["paths"].items()

@@ -10636,6 +10636,7 @@ def test_korail_reservation_dialog_policy_is_a_stdlib_only_leaf() -> None:
                 ("collections.abc", 0),
                 ("contextlib", 0),
                 ("dataclasses", 0),
+                ("importlib.metadata", 0),
                 ("typing", 0),
                 ("fastapi", 0),
                 ("fastapi.exception_handlers", 0),

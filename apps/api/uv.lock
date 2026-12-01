@@ -1692,7 +1692,7 @@ wheels = [
 
 [[package]]
 name = "rail-waitlist-api"
-version = "0.1.0"
+version = "1.5.4"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

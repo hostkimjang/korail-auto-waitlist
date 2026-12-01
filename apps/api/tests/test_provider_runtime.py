@@ -2087,6 +2087,126 @@ async def test_stale_session_recovery_waits_for_demand_before_consuming_recovery
         assert account.last_auth_status == "authenticated"
 
 
+async def test_adapter_evidence_reconciles_not_checked_account_without_demand(
+    app, monkeypatch
+) -> None:
+    # t_31836f42: a background prewarm or sidecar re-login can succeed while no watch
+    # exists. The generation-current READY snapshot is already-paid evidence, so the
+    # tick must promote last_auth_status instead of stranding "not_checked" — without
+    # any login submission and without spending the demand gate or recovery budget.
+    await _seed_account(app, auth_status="not_checked")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    demand_lookups = 0
+
+    async def reported_demand(_factory, _provider):
+        nonlocal demand_lookups
+        demand_lookups += 1
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == 1
+
+    assert demand_lookups == 0
+    assert verifier.prewarm_calls == []
+    assert Provider.KORAIL not in registry.auth_revision_attempts
+    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+
+async def test_generation_mismatch_evidence_still_pays_demand_gate(app, monkeypatch) -> None:
+    # The promotion exception is evidence-bound: an adapter session from another
+    # credential generation proves nothing for this account, so the demand gate keeps
+    # its old behaviour and the stored "not_checked" stays fail-closed.
+    await _seed_account(app, auth_status="not_checked")
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="8",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    demand_lookups = 0
+
+    async def reported_demand(_factory, _provider):
+        nonlocal demand_lookups
+        demand_lookups += 1
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", reported_demand)
+        assert await _tick(app, verifier, registry) == 0
+
+    assert demand_lookups == 1
+    assert verifier.prewarm_calls == []
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+
+
+async def test_evidence_loss_after_promotion_demotes_next_tick(app, monkeypatch) -> None:
+    # Ordering contract for t_31836f42: promotion on evidence and demotion on evidence
+    # loss are mutually exclusive inside one tick and stay fail-closed across ticks —
+    # once the adapter session is gone, the account returns to "not_checked" even
+    # without demand, exactly like before this change.
+    await _seed_account(app, auth_status="not_checked")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(hours=1)
+        await session.commit()
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            Provider.KORAIL: runtime_snapshot(
+                Provider.KORAIL,
+                credential_generation="9",
+                remaining_seconds=1_500.0,
+                last_verified_age_seconds=3.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+        verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+        assert await _tick(app, verifier, registry) == 0
+
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+
+
 @pytest.mark.parametrize("path", ["refresh", "stale"])
 async def test_background_demand_lookup_error_skips_only_one_tick(app, monkeypatch, path: str):
     await _seed_account(app, auth_status="authenticated")

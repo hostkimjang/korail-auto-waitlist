@@ -709,7 +709,17 @@ async def recover_provider_sessions_once(
             # Path B (recovery/restore) crosses the same demand gate as refresh before it
             # spends the revision budget or flips the stored status; a demand-less restore
             # would still reconcile the account and retire the immediate-retry allowance.
-            keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+            # Exception (t_31836f42): while the stored status is "not_checked" only, a
+            # generation-current READY adapter snapshot is already-paid evidence (a
+            # boot/keepalive prewarm or the sidecar's own re-login succeeded while no
+            # watch existed). Reconciling it spends no submission and no budget, and
+            # skipping it would strand last_auth_status=not_checked and surface a false
+            # "unverified" reading in UI and inspections. Recoverable statuses keep the
+            # full demand gate (t_7f4dcb8d budget contract).
+            if current_evidence and account_runtime.auth_status == "not_checked":
+                keepalive_demand = True
+            else:
+                keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
             if keepalive_demand is not True:
                 continue
             restored = await _restore_locally_reusable_session(

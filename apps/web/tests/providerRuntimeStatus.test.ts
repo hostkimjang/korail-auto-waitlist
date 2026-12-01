@@ -5,6 +5,8 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
+  isRuntimeLocalReuseWindowOpen,
+  isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
 } from "../src/features/settings/providerRuntimeStatus";
 
@@ -53,6 +55,29 @@ describe("provider runtime status presentation", () => {
       label: "계정 연결 후 확인",
       tone: "warning",
     });
+  });
+
+  it("keeps the open local reuse window readable when only the verification verdict is stale", () => {
+    // 12-01 incident: demand-gated keepalive lets the official-evidence age pass the
+    // keepalive interval while the same adapter session stays READY and reusable. The
+    // card must not claim the open reuse window as unusable in that state.
+    const staleVerdict: ProviderRuntimeStatus = {
+      ...readyRuntime,
+      lastVerifiedAgeSeconds: 310,
+      localReuseRemainingSeconds: 1400,
+      prewarmOutcome: "not_checked",
+    };
+    expect(providerRuntimeStatusPresentation(staleVerdict, 1))
+      .toEqual({ label: "세션 재확인 필요", tone: "warning" });
+    expect(isRuntimeReusableForCredential(staleVerdict, 1)).toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, 1)).toBe(true);
+    expect(formatRuntimeLocalReuseWindow(staleVerdict.localReuseRemainingSeconds, true))
+      .toBe("약 23분 남음");
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, protectionHalted: true }, 1))
+      .toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, credentialGeneration: "2" }, 1))
+      .toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, null)).toBe(false);
   });
 
   it("rounds verification age and the local reuse window for people", () => {

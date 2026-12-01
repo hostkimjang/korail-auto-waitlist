@@ -72,6 +72,20 @@ describe("rail provider account settings", () => {
       expect(card.queryByText("재사용 가능")).toBeNull();
       expect(card.getByText(/서버 로컬 재사용 창: 사용 불가/)).toBeTruthy();
 
+      rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+        ...runtime,
+        state: "ready",
+        locallyReusable: true,
+        lastVerifiedAgeSeconds: 310,
+        localReuseRemainingSeconds: 1400,
+        prewarmOutcome: "not_checked",
+      }]} />);
+      // 12-01 incident regression: a stale verification verdict keeps the recheck label
+      // but the still-open local reuse window must stay truthfully readable.
+      expect(card.getByText("세션 재확인 필요")).toBeTruthy();
+      expect(card.getByText(/서버 로컬 재사용 창: 약 23분 남음/)).toBeTruthy();
+      expect(card.queryByText(/서버 로컬 재사용 창: 사용 불가/)).toBeNull();
+
       rerender(<ProviderAccountSettings
         {...props}
         runtimeStatuses={[{

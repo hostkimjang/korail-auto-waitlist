@@ -5,9 +5,11 @@ logins while a manual keyboard login succeeds from the same profile. These tests
 record every ``Input.dispatchKeyEvent``/``Input.dispatchMouseEvent`` command the
 humanized owner sends through a fake clock and seeded random source, and assert
 the physical-signature contract: per-character keydown(char)/keyup pairs with a
-real hold, 70~220ms jittered gaps, Shift bracketing, a curved 3~5-point cursor
-path with hover before the login click, and the before/after difference against
-the batched vendor typing path.
+real hold, 70~220ms jittered gaps, Shift bracketing, a dense ambient pointer
+drift onto each field before its keystrokes, a dense curved cursor path with
+hover before the login click (card t_4b23d091: pointermove density close to the
+pydoll humanize baseline measured in t_0252daec), and the before/after
+difference against the batched vendor typing path.
 """
 
 from __future__ import annotations
@@ -31,9 +33,19 @@ from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
 )
 
 BUTTON_BOUNDS = {"x": 400.0, "y": 300.0, "width": 160.0, "height": 48.0}
+FIELD_BOUNDS = {"x": 300.0, "y": 210.0, "width": 280.0, "height": 44.0}
+PW_BOUNDS = {"x": 300.0, "y": 262.0, "width": 280.0, "height": 44.0}
 CENTER_X = BUTTON_BOUNDS["x"] + BUTTON_BOUNDS["width"] / 2
 CENTER_Y = BUTTON_BOUNDS["y"] + BUTTON_BOUNDS["height"] / 2
 EPSILON = 1e-9
+# Card t_4b23d091: each pointer transition dispatches 22~30-odd mouseMoved
+# events so a full login stream lands near the 81-move pydoll humanize baseline
+# measured in t_0252daec (the vendor gate's per-element input counter grew with
+# that density). A step stays in a human-paced 7~60ms band per move.
+POINTER_PATH_POINTS_MIN = 22
+POINTER_PATH_POINTS_MAX = 32
+STEP_GAP_MIN_SECONDS = 0.007
+STEP_GAP_MAX_SECONDS = 0.06
 # Card t_f1dcf1fe: login tab activation (visibility re-read + Page.bringToFront)
 # is tab traffic that belongs to the activation contract, not to the input
 # signature; these tests subtract it instead of pretending it is absent.
@@ -141,7 +153,14 @@ async def test_typing_emits_keydown_char_keyup_pairs_and_no_batched_insertion() 
     assert all(params.get("unmodifiedText") == params.get("text") for params in key_downs)
     # The browser synthesizes the char/input event from keyDown.text; no separate
     # text-insertion or value-assignment command may be mixed into the sequence.
-    assert {method for method, _, _ in recorder.events} == {DISPATCH_KEY_EVENT_METHOD}
+    # The only other traffic on the stage is the card t_4b23d091 ambient drift —
+    # raw mouseMoved only, never a press/release that would click the field.
+    assert {method for method, _, _ in recorder.events} == {
+        DISPATCH_KEY_EVENT_METHOD,
+        MOUSE_EVENT_METHOD,
+    }
+    mouse_types = [str(params["type"]) for params, _ in recorder.mouse()]
+    assert set(mouse_types) == {"mouseMoved"}
     assert element.focus.await_count == 3
 
 
@@ -290,7 +309,7 @@ async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -
     presses = [params for params, _ in mouse if params["type"] == "mousePressed"]
     releases = [params for params, _ in mouse if params["type"] == "mouseReleased"]
     assert len(presses) == len(releases) == 1
-    assert 3 <= len(moves) <= 5
+    assert POINTER_PATH_POINTS_MIN <= len(moves) <= POINTER_PATH_POINTS_MAX
     assert mouse[-1][0]["type"] == "mouseReleased"
 
     # The cursor path is not a straight line: some triple of moved points has a
@@ -308,9 +327,14 @@ async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -
     ]
     assert max(areas) >= 1.0
 
-    # The whole path spans 100~300ms and ends on the button center.
+    # The whole path spans roughly 350~650ms (jittered steps included) and ends
+    # on the button center, one human-paced hop at a time.
     path_seconds = moves[-1][1] - moves[0][1]
-    assert 0.100 - EPSILON <= path_seconds <= 0.300 + EPSILON
+    assert 0.25 - EPSILON <= path_seconds <= 0.78 + EPSILON
+    step_gaps = [later[1] - earlier[1] for earlier, later in zip(moves, moves[1:])]
+    assert all(
+        STEP_GAP_MIN_SECONDS - EPSILON <= gap <= STEP_GAP_MAX_SECONDS + EPSILON for gap in step_gaps
+    )
     press_params, press_at = mouse[-2]
     assert press_params["type"] == "mousePressed"
     assert (press_params["x"], press_params["y"]) == points[-1]
@@ -360,11 +384,149 @@ async def test_click_requires_visible_bounds_and_fails_closed() -> None:
     assert recorder.events == []
 
 
+def curve_area(points: list[tuple[float, float]]) -> float:
+    """Largest triangle area over moved points (0 for a straight line)."""
+
+    return max(
+        abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+        for a, b, c in (
+            (points[i], points[j], points[k])
+            for i in range(len(points))
+            for j in range(i + 1, len(points))
+            for k in range(j + 1, len(points))
+        )
+    )
+
+
+def ambient_moves(recorder: EventRecorder) -> list[tuple[dict[str, object], float]]:
+    """mouseMoved events dispatched before the first key event of the stage."""
+
+    keyed = recorder.keyed()
+    first_key_at = keyed[0][1] if keyed else math.inf
+    return [
+        (params, at)
+        for params, at in recorder.mouse()
+        if params["type"] == "mouseMoved" and at <= first_key_at
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", list(range(6)))
+async def test_typing_starts_with_a_dense_ambient_drift_resting_in_the_field(
+    seed: int,
+) -> None:
+    """Card t_4b23d091: the pointer drifts onto the field before the first key.
+
+    t_0252daec measured that the vendor gate's per-element input counter grew
+    with the pydoll humanize stream's ~81 pointermoves, while our raw-CDP path
+    only moved 4~5 times. Typing therefore opens with a dense curved drift of
+    22~32 raw mouseMoved events that parks the cursor inside the field box —
+    focus and the value pipeline stay on the existing key-event path (no click,
+    no JS value write).
+    """
+
+    owner, recorder, _ = make_owner(seed + 21)
+    await owner.type_text(clickable(FIELD_BOUNDS), "ab")
+
+    moves = ambient_moves(recorder)
+    assert POINTER_PATH_POINTS_MIN <= len(moves) <= POINTER_PATH_POINTS_MAX
+    assert {str(params["type"]) for params, _ in recorder.mouse()} == {"mouseMoved"}
+
+    points = [(float(params["x"]), float(params["y"])) for params, _ in moves]
+    rest_x, rest_y = points[-1]
+    assert (
+        FIELD_BOUNDS["x"] + FIELD_BOUNDS["width"] * 0.25
+        <= rest_x
+        <= FIELD_BOUNDS["x"] + FIELD_BOUNDS["width"] * 0.75
+    )
+    assert (
+        FIELD_BOUNDS["y"] + FIELD_BOUNDS["height"] * 0.25
+        <= rest_y
+        <= FIELD_BOUNDS["y"] + FIELD_BOUNDS["height"] * 0.75
+    )
+    assert curve_area(points) >= 1.0
+
+    step_gaps = [later[1] - earlier[1] for earlier, later in zip(moves, moves[1:])]
+    assert all(
+        STEP_GAP_MIN_SECONDS - EPSILON <= gap <= STEP_GAP_MAX_SECONDS + EPSILON for gap in step_gaps
+    )
+    # The drift precedes the keys; the keystroke contract itself is untouched.
+    assert len(recorder.keyed()) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["zero_bounds", "raising_bounds"])
+async def test_ambient_drift_is_fail_soft_and_never_changes_the_typing_contract(
+    broken: str,
+) -> None:
+    """A field whose bounds cannot be read must type exactly as before, silently.
+
+    The pointer drift is decoration for the vendor gate's input counter; losing
+    it must never fail or reorder the keystrokes that carry the credential —
+    value attestation upstream remains the only input gate.
+    """
+
+    owner, recorder, _ = make_owner(7)
+    if broken == "zero_bounds":
+        field = SimpleNamespace(
+            focus=AsyncMock(),
+            get_bounds_using_js=AsyncMock(
+                return_value={"x": 10.0, "y": 10.0, "width": 0.0, "height": 30.0}
+            ),
+        )
+    else:
+        field = SimpleNamespace(
+            focus=AsyncMock(),
+            get_bounds_using_js=AsyncMock(side_effect=RuntimeError("detached")),
+        )
+
+    await owner.type_text(field, "ab")
+
+    assert recorder.mouse() == []
+    assert [(str(params["type"]), params.get("text")) for params, _ in recorder.keyed()] == [
+        ("keyDown", "a"),
+        ("keyUp", None),
+        ("keyDown", "b"),
+        ("keyUp", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_click_path_continues_from_the_ambient_rest_position() -> None:
+    owner, recorder, _ = make_owner(31)
+    await owner.type_text(clickable(FIELD_BOUNDS), "ab")
+    last_ambient = ambient_moves(recorder)[-1][0]
+    recorder.events.clear()
+
+    await owner.move_and_click(clickable())
+
+    moves = [params for params, _ in recorder.mouse() if params["type"] == "mouseMoved"]
+    assert (moves[0]["x"], moves[0]["y"]) == (last_ambient["x"], last_ambient["y"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", list(range(4)))
+async def test_full_login_stream_reaches_the_human_pointermove_baseline(seed: int) -> None:
+    """Two field drifts plus the click path land near the 81-move pydoll baseline."""
+
+    owner, recorder, _ = make_owner(seed + 41)
+    await owner.type_text(clickable(FIELD_BOUNDS), "jjang777")
+    await owner.type_text(clickable(PW_BOUNDS), "Test41p!Pw")
+    await owner.move_and_click(clickable())
+
+    moves = [params for params, _ in recorder.mouse() if params["type"] == "mouseMoved"]
+    assert 60 <= len(moves) <= POINTER_PATH_POINTS_MAX * 3
+
+
 def test_timing_ranges_must_be_ordered() -> None:
     with pytest.raises(ValueError):
         HumanizedLoginInputTiming(char_gap_min_seconds=0.3, char_gap_max_seconds=0.2)
     with pytest.raises(ValueError):
         HumanizedLoginInputTiming(click_path_points_min=5, click_path_points_max=2)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(ambient_path_points_min=9, ambient_path_points_max=4)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(path_step_jitter_min_ratio=1.3, path_step_jitter_max_ratio=0.7)
 
 
 def typed_control(attestation_values: list[bool]) -> SimpleNamespace:
@@ -373,6 +535,7 @@ def typed_control(attestation_values: list[bool]) -> SimpleNamespace:
             side_effect=[{"result": {"result": {"value": value}}} for value in attestation_values]
         ),
         focus=AsyncMock(),
+        get_bounds_using_js=AsyncMock(return_value=dict(FIELD_BOUNDS)),
     )
 
 
@@ -487,7 +650,8 @@ async def test_humanized_session_types_each_credential_as_key_events(
         for command in tab.commands
         if command["method"] == MOUSE_EVENT_METHOD
     ]
-    assert mouse_events.count("mouseMoved") in {3, 4, 5}
+    # Two ambient field drifts plus the dense click path (card t_4b23d091).
+    assert 60 <= mouse_events.count("mouseMoved") <= POINTER_PATH_POINTS_MAX * 3
     assert mouse_events[-2:] == ["mousePressed", "mouseReleased"]
     # No batched text insertion command reached the page at all. The only other
     # traffic is the t_f1dcf1fe activation envelope (visibility re-read +

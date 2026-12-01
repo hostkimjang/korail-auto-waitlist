@@ -1557,7 +1557,9 @@ pydoll은 CDP error 응답을 예외로 던지지 않고 그대로 반환하므�
 한 번 읽어 `KORAIL login protection response stage=... trigger=... response_auth_outcome=...
 login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
 `KORAIL login session probe response outcome=... login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·
-`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다.
+`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다. 최상위 `dynaPathResultCode`는 ASCII 숫자 1~4자리(선택적 `-` 부호)인 문자열이나 같은 범위의
+정수만 `response_dyna_path_result_code`에 남기며, 그 밖의 값은 `<unrecognized>`로 바꿉니다. `-8002`가 서버 응답에 담겼는지 확인하기 위한 진단이며, 길이(`response_body_length`)는 디코딩한 본문의
+바이트 수입니다. 본문 원문·헤더·요청 ID 값은 남기지 않습니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.

@@ -1483,8 +1483,15 @@ async def test_completed_response_body_is_reduced_to_one_closed_outcome(
     assert len(commands) == 1
     row = owner.diagnostics()[0]
     assert row.response_auth_outcome == expected
-    # Only KORAIL's closed error code survives; every other response value stays private.
+    # Only KORAIL's closed error code and closed DynaPath result code survive (t_808380fb);
+    # every other response value stays private.
     assert row.response_err_codes == (("macro_err1",) if expected == "protection" else ())
+    assert row.response_dyna_path_result_code == (
+        LOGIN_ERR_CODE_UNRECOGNIZED if expected == "protection" else None
+    )
+    assert row.response_body_length == (
+        None if expected == "unavailable" else len(body.encode("utf-8"))
+    )
     assert owner.authentication_verification_mode() == "standard"
     retained = json.dumps(asdict(row)) + repr(vars(owner))
     for private_value in (

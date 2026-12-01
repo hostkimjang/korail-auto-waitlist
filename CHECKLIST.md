@@ -4,6 +4,16 @@
 
 ## 현재 우선순위
 
+- [x] DynaPath 응답 결과코드 값 보존(t_808380fb): 팝업의 `CODE : -8002`가 채증된 어댑터 로그 어디에도
+  응답 필드 값으로 남아 있지 않아 서버 산출 여부를 검증할 수 없었다. 로그인 보호 판정에서 이미 받은 응답
+  본문의 최상위 `dynaPathResultCode` 값을 닫힌 토큰으로 보존해 진단 필드 `response_dyna_path_result_code`와
+  디코딩 본문 길이 `response_body_length`를 `requests=[…]` JSON에 남기고, 전용 1줄
+  `KORAIL login dynapath response evidence stage=... http_status=... response_body_length=...
+  dyna_path_result_code=...`(필드 부재는 `absent`, 본문 미읽기는 `unavailable`)을 기록한다. 보존 로직 예외는
+  로그인 흐름과 보호 판정을 바꾸지 않는다. 관련 회귀 테스트 신규·기존 계약 갱신 통과
+- [ ] 재배포 뒤 운영 확인: 같은 보호 이벤트의 팝업과 응답을 대조해 `-8002`가 응답에 담겼는지 확인한다.
+  `absent`는 관측한 응답에 해당 필드가 없다는 뜻이며, `unavailable`은 미관측이다.
+
 - [x] 감시 중 `운행·예매 상태 관측 오류 · 재시도 예정`이 계속 남던 원인 수정: 11월 7일(토) 대전→서울 하루 KTX 계열
   107편이 결과 모델의 100편 상한에 걸려 replay 조회가 매번 `unexpected_backend_error`로 끝남(성공 조회 5,637건의
   최대 편수 97). 상한을 300편으로 올리고, 분류되지 않은 예외는 클래스 이름만 `error_type`으로 남김. 관련 회귀 테스트 통과

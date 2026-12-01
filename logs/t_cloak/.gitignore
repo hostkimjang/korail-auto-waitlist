@@ -1,0 +1,5 @@
+# local evidence & secrets — never commit
+work/
+cloakhome/
+out/
+*.log

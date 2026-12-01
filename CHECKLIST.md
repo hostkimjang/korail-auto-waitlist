@@ -134,8 +134,7 @@
 - [x] 과거 `authenticated` 계정의 실제 keepalive 보호 응답이 900초마다 로그인·검색 공통 대기를 다시
   열던 반복 경로 수정과 회귀 검증. 같은 auth revision의 자동 재제출은 멈추고 새 revision·공식 양성
   세션의 복구 및 일반 실패 재시도는 유지
-- [x] 좌석 상태 API가 로그인·검색 공통 대기와 남은 시간을 반영하는 회귀·배포 검증. v1.2.13의
-  배포 handler가 `cooldown/provider_access_restricted`와 남은 664초를 반환하고 실제 설치 소스 일치 확인
+
 
 최근 채팅의 결론과 근거, 개발 순서는 [이슈 분석·개발 계획](docs/DEVELOPMENT_PLAN.md)에 통합합니다.
 과거 배포·CI 성공과 현재 철도사 기능 복구를 구분하고, 아래 항목은 해당 근거가 있을 때만 완료합니다.
@@ -154,7 +153,7 @@
 - [x] 공개 번들의 로그인 bootstrap·submit 호출 위치와 비동기 initiator stack을 비밀값 없는 닫힌 진단으로
   연결하고, 실제 로그인 제출 역할을 단 한 번의 운영 표본에서 확인
 - [x] 공식 로그인 제출의 HTTP 200 JSON `macro_err1`을 보호 응답으로 분류하고
-  `provider_access_restricted` 공유 900초 대기와 외부 호출 경로 즉시 중지 확인
+  `provider_access_restricted` 공유 900초 대기와 외부 호출 경로 즉시 중단 확인 (공식 인증 결과 반영)
 - [x] 같은 서버·adapter 이미지·Xvfb·headed Chrome 151에서 컨트롤러만 Playwright로 바꾼 비교 2회를
   5분 이상 간격으로 수행. 입력 일치와 UI 클릭은 확인했지만 인증은 0회였고, 두 번째 표본의 공식 POST
   1건은 2xx·`other`로만 닫혀 DynaPath 로그인 역할을 배제하지 못함. 조회·예약 0회와 소유 자원 정리 뒤
@@ -884,7 +883,12 @@
   135건 모두 성공. 다음 주기 인증 확인 성공, 01:30까지 로그인 재제출 기록 없음
 - [x] 8080의 기존 미결제 종료 대기에서 새 공식 좌석 관측과 예매 시도 수 유지 확인. 동일한 과거 공식 좌석 관측으로
   1.5.2의 재예매 허용과 1.5.3의 승인 전 차단을 읽기 전용으로 대조. 자동 예매가 켜진 조건은 격리 worker 테스트에서
-  확인. 운영은 자동 예매 설정이 꺼진 상태에서 기존 대기와 관측 기록만 확인
+  먼저 확인. 운영 배포 직후에는 자동 예매가 꺼진 상태에서 기존 대기와 관측 기록을 확인
+- [x] 11월 20일 01:47 KORAIL 자동 예매를 켠 8080에서 공식 확인에 따른 결제 대기 2건의 감시 복귀 확인. 기존 만료
+  건까지 3건에서 01:52까지 공식 좌석 관측 98건, 신규 예매·사용자 승인 0건. 기록된 공식 `LIMITED`에서도 승인 전
+  차단 확인. `dedicated_auto` 세션 유지와 첫 5분 KORAIL 좌석 조회 127건 성공
+- [ ] 자동 예매를 켠 운영 관찰 구간에는 만료 대기의 새 `AVAILABLE`·`LIMITED`가 없었음. 새 가용 전이는 격리
+  worker 테스트에서 확인
 - [x] 결제보류 종료 뒤 사용자 확인으로 공식 좌석을 즉시 다시 관측하고, 새 행동 가능 관측에서만 한 번 여는 자동 예매 재시작 계약
 - [x] 불확실·좌석 미확보 결과의 자동 반복 차단과 공식 확인·감시 복귀 외부 알림
 - [x] 결제 필요 상태의 bounded 공식 내역 재확인, 확정 결제 완료의 `COMPLETED` 전이·결제 안내 종료와 완료 알림의 과거 결제기한 제거, stale `payment_required` 화면의 `confirmed_paid` 긴급 결제 CTA 억제
@@ -1207,7 +1211,9 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 ## 운영 환경에서 확인할 항목
 
-- [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
+- [ ] 실제 운영 환경에서 DB 내의 세션 상태(status)가 강등(downgrade) 조건(예: inactivity, error) 충족 시, 의도한 상태로 정확히 변경되는지 확인.
+- [x] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
+
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
 - [ ] 재배포 뒤 실제 사용 기기의 브라우저와 설치형 PWA에서 푸터 릴리스 버전이 새 값으로 바뀌는지 확인
 - [x] Android PWA 설치와 Web Push 알림창 수신 확인
@@ -1340,8 +1346,6 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [x] 인증용 영속 profile과 읽기 검색 profile의 충돌을 수정하고 두 자동·수동 모드 회귀를 추가. 전체 재배포
   뒤 무인 자동 로그인 READY 상태를 유지하며 서울→부산 열차 16편을 7.4초에 공식 조회하고, 조회 Chrome
   종료 뒤 계정 세대 3의 인증 세션이 계속 재사용 가능한 것을 확인
-- [x] 격리 fullstack runner가 운영 `.env`의 `dedicated_auto`를 상속하지 않고 `ephemeral`을 강제하도록 수정.
-  KORAIL Chromium DOM·SRT fixture worker·DB 상태를 잇는 Playwright 여정 1건과 예약 시도 0건 확인
 - [ ] 현재 공식 내역·기존 계정 generation·정상 rearm 조건을 충족한 승인 대상만 1회 자동 예약과 공식
   결제 필요 상태까지 검증. 수동 브라우저의 빈 내역만으로 재제출 fence를 해제하지 않음
 - [ ] 2026년 9월 1일 고속철도 통합 이후의 SRT provider 정책 결정. 현재 SRTrain 2.6.7 조회는 수서→부산
@@ -1583,6 +1587,8 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   재현. OS의 빈 loopback 포트를 명시하고 Windows 관련 766건·strict mypy 172개 파일 및 Linux의
   점유 포트 회피 계약 검증 통과. 실제 Chromium 2개의 PID·포트·target 분리와 한쪽 종료 후 다른 쪽의
   CDP 응답 유지, 최종 프로세스·listener 정리 확인. CI 시간 초과와의 직접 인과관계는 미확정
+
+- [x] Kanban 카드 승인 근거 기록 규칙 적용 (t_ebccac67): 워커의 "승인 대기" 재차 block 방지를 위해 모든 승인 근거(예: 채팅 코멘트 번호 또는 @멘션)를 Kanban 카드 코멘트로 남겨야 함.
 
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지

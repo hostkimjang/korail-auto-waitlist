@@ -24,8 +24,13 @@ from rail_waitlist.models import (
     ReservationAttempt,
     Watch,
     WatchCandidate,
+    WatchTransitionHistory,
 )
-from rail_waitlist.provider_account_management.application import update_provider_auth_status
+from rail_waitlist.provider_account_management.application import (
+    record_provider_protection_halt,
+    update_provider_auth_status,
+)
+from rail_waitlist.provider_account_management.models import auth_revision_micros
 from rail_waitlist.provider_call_context import current_request_id
 from rail_waitlist.reservation_confirmation import (
     ReservationConfirmationDiagnosticCode,
@@ -1934,3 +1939,138 @@ async def test_admission_defer_preserves_existing_unknown_attempts(app) -> None:
         assert {attempt.id for attempt in attempts} == old_ids
         assert len(attempts) == 4
         assert all(attempt.outcome == ReservationOutcome.UNKNOWN for attempt in attempts)
+
+
+async def _persist_halted_korail_target(factory):
+    """보호 정지가 영속화된 KORAIL 계정 + SEAT_FOUND 워치를 만들고 target을 반환한다."""
+    departure_at = datetime.now(UTC) + timedelta(days=1)
+    async with factory() as session:
+        account = RailProviderAccount(
+            provider=Provider.KORAIL,
+            credentials_ciphertext=secret_box.encrypt_dict(
+                {
+                    "login_method": "membership_number",
+                    "login_id": "test-account",
+                    "password": "gate-password",
+                }
+            ),
+            enabled=True,
+            credential_version=1,
+            last_auth_status="authenticated",
+            last_authenticated_at=datetime.now(UTC),
+        )
+        watch = Watch(
+            provider=Provider.KORAIL,
+            origin="대전",
+            origin_node_id="NAT011668",
+            destination="서울",
+            destination_node_id="NAT010000",
+            travel_date=departure_at.date(),
+            time_from=time(8),
+            time_to=time(12),
+            passenger_count=1,
+            mode="official",
+            reservation_policy=ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT,
+            status=WatchStatus.SEAT_FOUND,
+            dedupe_key="execution-protection-halt",
+        )
+        candidate = WatchCandidate(
+            train_number="00055",
+            departure_at=departure_at,
+            arrival_at=departure_at + timedelta(hours=1),
+            seat_class=SeatClass.STANDARD,
+            priority=1,
+            state="seat_found",
+        )
+        watch.candidates.append(candidate)
+        session.add_all([account, watch])
+        await session.commit()
+        revision_micros = auth_revision_micros(account.updated_at)
+        recorded = await record_provider_protection_halt(
+            session,
+            Provider.KORAIL,
+            expected_credential_version=1,
+            expected_revision_micros=revision_micros,
+        )
+        assert recorded is True
+        await session.commit()
+        target = ReservationExecutionTarget(
+            watch_id=watch.id,
+            candidate_id=candidate.id,
+            provider=watch.provider,
+            origin=watch.origin,
+            destination=watch.destination,
+            origin_node_id=watch.origin_node_id or "",
+            destination_node_id=watch.destination_node_id or "",
+            train_number=candidate.train_number,
+            departure_at=candidate.departure_at,
+            arrival_at=candidate.arrival_at,
+            seat_class=candidate.seat_class,
+            passenger_count=watch.passenger_count,
+            reservation_episode_key="availability:protection-halt",
+        )
+    return target
+
+
+class NeverDispatchingKorailAdapter:
+    calls = 0
+
+    async def reserve_once(self, _request) -> ReservationResult:
+        self.calls += 1
+        raise AssertionError("protection-halted provider must not receive a reservation")
+
+
+async def test_protection_halt_parks_watch_before_reservation_dispatch(app) -> None:
+    """보호 정지 중 제출: provider I/O·attempt 청구 없이 AUTH_REQUIRED로 파킹한다."""
+    adapter = NeverDispatchingKorailAdapter()
+    target = await _persist_halted_korail_target(app.state.test_session_factory)
+
+    factory = app.state.test_session_factory
+    await execute_reservation(adapter, target, dependencies=dependencies(factory))
+
+    assert adapter.calls == 0
+    async with app.state.test_session_factory() as session:
+        watch = await session.get(Watch, target.watch_id)
+        candidate = await session.get(WatchCandidate, target.candidate_id)
+        attempt = await session.scalar(select(ReservationAttempt))
+        assert watch is not None
+        assert watch.status is WatchStatus.AUTH_REQUIRED
+        assert watch.next_check_at is None
+        assert candidate is not None and candidate.state == "seat_found"
+        assert attempt is None
+        reasons = list(
+            (
+                await session.scalars(
+                    select(WatchTransitionHistory.reason).where(
+                        WatchTransitionHistory.watch_id == target.watch_id
+                    )
+                )
+            ).all()
+        )
+        assert "provider_protection_halted_before_reservation" in reasons
+
+
+async def test_reservation_dispatches_again_after_the_protection_halt_clears(app) -> None:
+    """보호 해제(검증 로그인) 후 재개: 같은 파킹 경로가 통과해야 예약이 다시 나간다."""
+    target = await _persist_halted_korail_target(app.state.test_session_factory)
+    await execute_reservation(
+        NeverDispatchingKorailAdapter(),
+        target,
+        dependencies=dependencies(app.state.test_session_factory),
+    )
+    async with app.state.test_session_factory() as session:
+        await update_provider_auth_status(session, Provider.KORAIL, "authenticated")
+        watch = await session.get(Watch, target.watch_id)
+        assert watch is not None
+        # 검증 로그인이 AUTH_REQUIRED 워치를 재시작하면 관측이 다시 좌석을 찾아 SEAT_FOUND가 된다.
+        watch.status = WatchStatus.SEAT_FOUND
+        await session.commit()
+
+    adapter = ClaimInspectingAdapter(app.state.test_session_factory)
+    factory = app.state.test_session_factory
+    await execute_reservation(adapter, target, dependencies=dependencies(factory))
+
+    assert adapter.calls == 1
+    async with app.state.test_session_factory() as session:
+        attempt = await session.scalar(select(ReservationAttempt))
+        assert attempt is not None

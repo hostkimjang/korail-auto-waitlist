@@ -33,10 +33,9 @@ from .application import should_enqueue_after_policy_update, should_enqueue_afte
 from .cancel_application import WatchCancellationInProgress
 from .cancel_runtime import cancel_watch as cancel_watch_runtime
 from .command_runtime import create_watch, update_watch
-from .create_application import (
-    WatchCreateForbidden,
-    WatchCreateValidationError,
-    WatchRegistrationEvidenceExpired,
+from .create_http_errors import (
+    WATCH_CREATE_HTTP_ERRORS,
+    watch_create_http_exception,
 )
 from .lookup_application import WatchLookupNotFound
 from .lookup_application import find_watch as find_watch_application
@@ -44,7 +43,6 @@ from .models import ReservationAttempt, Watch, WatchCandidate
 from .read_model import watch_read, watch_reads
 from .schemas import (
     ManualReservationRearmRequest,
-    RegistrationEvidenceConflictDetail,
     WatchCreate,
     WatchRead,
     WatchUpdate,
@@ -131,16 +129,10 @@ async def _create_watch_or_http_error(
 ) -> Watch:
     try:
         return await create_watch(session, data, idempotency_key)
-    except WatchCreateForbidden as error:
-        raise HTTPException(403, str(error)) from None
-    except (WatchCreateValidationError, WatchCommandValidationError) as error:
+    except WATCH_CREATE_HTTP_ERRORS as error:
+        raise watch_create_http_exception(error) from None
+    except WatchCommandValidationError as error:
         raise HTTPException(422, str(error)) from None
-    except WatchRegistrationEvidenceExpired as error:
-        conflict = RegistrationEvidenceConflictDetail(
-            reason="expired",
-            message=str(error),
-        )
-        raise HTTPException(status_code=409, detail=conflict.model_dump()) from None
     except WatchCommandConflict as error:
         raise HTTPException(409, str(error)) from None
 

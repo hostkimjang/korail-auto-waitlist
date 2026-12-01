@@ -11,6 +11,7 @@ from ..idempotency.application import (
 )
 from ..outbox import add_outbox_event
 from ..policy import build_watch_dedupe_key
+from ..provider_account_management.protection_gate import provider_protection_halted
 from ..provider_registry.application import get_timetable_provider
 from .create_application import WatchCreateDependencies
 from .create_application import create_watch as create_watch_application
@@ -37,6 +38,7 @@ def watch_create_dependencies() -> WatchCreateDependencies:
         get_idempotent_resource=get_idempotent_resource,
         ensure_focused_observation_capacity=ensure_focused_observation_capacity,
         experimental_rail_enabled=_experimental_rail_enabled,
+        provider_protection_halted=provider_protection_halted,
         validate_channel_ids=validate_channel_ids,
         build_watch_dedupe_key=build_watch_dedupe_key,
         official_booking_url_for_provider=lambda provider: get_timetable_provider(

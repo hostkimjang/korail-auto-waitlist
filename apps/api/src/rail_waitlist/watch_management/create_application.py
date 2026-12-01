@@ -27,6 +27,23 @@ class WatchRegistrationEvidenceExpired(RuntimeError):
     """The selected timetable evidence expired before the watch was created."""
 
 
+class WatchCreateProviderProtectionHalted(RuntimeError):
+    """The provider answered protection; new reservations stay fail-closed.
+
+    The server-side counterpart of the web protection gate: the persisted protection
+    halt keeps observation and login attempts parked, so a watch created now would
+    only queue provider traffic for a provider that just refused automation. The
+    message is user-facing (the HTTP 409 conflict detail repeats it verbatim), like
+    the other registration-evidence conflict message.
+    """
+
+    def __init__(self, provider: Provider) -> None:
+        super().__init__(
+            "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요."
+        )
+        self.provider = provider
+
+
 class RequestHash(Protocol):
     def __call__(self, value: object) -> str: ...
 
@@ -108,12 +125,17 @@ class Clock(Protocol):
     def __call__(self) -> datetime: ...
 
 
+class ProviderProtectionHalted(Protocol):
+    async def __call__(self, session: AsyncSession, provider: Provider) -> bool: ...
+
+
 @dataclass(frozen=True, slots=True)
 class WatchCreateDependencies:
     request_hash: RequestHash
     get_idempotent_resource: GetIdempotentResource
     ensure_focused_observation_capacity: EnsureFocusedObservationCapacity
     experimental_rail_enabled: ExperimentalRailEnabled
+    provider_protection_halted: ProviderProtectionHalted
     validate_channel_ids: ValidateChannelIds
     build_watch_dedupe_key: BuildWatchDedupeKey
     official_booking_url_for_provider: OfficialBookingUrlForProvider
@@ -144,6 +166,15 @@ async def create_watch(
 
     if data.mode == "experimental" and not dependencies.experimental_rail_enabled():
         raise WatchCreateForbidden("experimental rail mode is disabled")
+
+    if data.provider in {
+        Provider.KORAIL,
+        Provider.SRT,
+    } and await dependencies.provider_protection_halted(session, data.provider):
+        # Fail-closed before any watch bookkeeping: the provider just answered
+        # automation with protection, so starting a new reservation now would only
+        # queue provider traffic the halt exists to prevent.
+        raise WatchCreateProviderProtectionHalted(data.provider)
 
     await dependencies.validate_channel_ids(session, data.notification_channel_ids)
 

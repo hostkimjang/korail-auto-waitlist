@@ -37,10 +37,7 @@ from rail_waitlist.korail_sidecar.pydoll import dynpath_install_forensics as dyn
 from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as page_forensics
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
-from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
-    install_stack_trace_stealth,
-    stack_stealth_probe_source,
-)
+from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import stack_stealth_probe_source
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import (
     LoginRequestDiagnostic,
@@ -800,30 +797,19 @@ async def test_macro_response_is_promoted_to_provider_protection(
 
 
 @pytest.mark.asyncio
-async def test_protected_login_with_stack_stealth_installed_stops_at_one_submission(
+async def test_protected_login_with_diagnostics_stops_at_one_submission(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Explicit regression contract on top of the CDP stack stealth (t_58223c04 review item 3).
-
-    With the sanitizer installed on the tab, a protected login response must keep the
-    whole safety chain intact: exactly one submission (no retry in the driver), the
-    same ``BrowserProtectionDetected`` promotion — the signal the runtime uses to stop
-    automatic requests, hold the cooldown and point the user to the official app or
-    website. Those runtime halt/cooldown/notification legs are pinned by
-    ``test_provider_runtime.py`` and ``test_korail_provider_cooldown.py``, and this
-    commit touches none of those files.
-    """
+    """Diagnostics cannot change the protection verdict or introduce a retry."""
 
     session, tab, submit = prepare_observed_login(monkeypatch)
-    monkeypatch.delenv("KORAIL_BROWSER_CDP_STEALTH", raising=False)
+    monkeypatch.setenv("KORAIL_BROWSER_LOGIN_DIAG", "true")
     monkeypatch.setattr(
         session,
         "_probe_official_authenticated_session",
         AsyncMock(return_value=False),
     )
-    tab.response_bodies[""] = {"result": {"identifier": "stealth-fixture"}}
-    assert await install_stack_trace_stealth(tab) == "stealth-fixture"
     caplog.set_level("INFO")
 
     async def submitted() -> None:
@@ -864,7 +850,7 @@ async def test_protected_login_with_stack_stealth_installed_stops_at_one_submiss
         for command in tab.command_calls
         if command.get("method") == "Page.addScriptToEvaluateOnNewDocument"
     ]
-    assert len(add_scripts) == 1
+    assert not add_scripts
     assert (
         "KORAIL login protection response stage=login_response trigger=marker_macro_err1 "
         "response_auth_outcome=protection login_err_codes=('macro_err1',)"

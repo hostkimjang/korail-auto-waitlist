@@ -713,9 +713,7 @@ class PydollLoginDomDriver:
                     max(1, self._timeout_ms // 1000),
                 ),
             )
-        # The probe evaluates the sanitizer source itself first, so even a document
-        # whose Document-start injection was missed gets the accessor installed here,
-        # before any form interaction or DynaPath submission stack is serialized.
+        # Current-document diagnostics remain opt-in across navigation.
         await self._diag_stack_stealth("after_login_navigate")
         # Card t_b439f1cc ①: was the dp.helper wrapper installed at all on this
         # login page (window.dp + native-or-wrapped open/send/fetch)? One line,

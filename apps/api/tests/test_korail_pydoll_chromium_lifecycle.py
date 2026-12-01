@@ -521,6 +521,35 @@ async def test_start_failure_or_cancellation_closes_owned_browser(
         assert events[-2:] == ["browser:stop", "browser:close"]
 
 
+@pytest.mark.parametrize("legacy", [None, "false", "true", "invalid"])
+@pytest.mark.parametrize("diag", [False, True])
+@pytest.mark.asyncio
+async def test_retired_document_start_switch_does_not_register_scripts(
+    monkeypatch: pytest.MonkeyPatch, legacy: str | None, diag: bool
+) -> None:
+    if legacy is None:
+        monkeypatch.delenv("KORAIL_BROWSER_CDP_STEALTH", raising=False)
+    else:
+        monkeypatch.setenv("KORAIL_BROWSER_CDP_STEALTH", legacy)
+    monkeypatch.setenv("KORAIL_BROWSER_LOGIN_DIAG", str(diag).lower())
+    commands: list[tuple[str, object]] = []
+
+    class RecordingTab(_Tab):
+        async def _execute_command(self, command: dict[str, object]) -> object:
+            commands.append((self.name, command["method"]))
+            return {}
+
+    events: list[str] = []
+    browser = _Browser(events, RecordingTab("old", events))
+    browser.next_tab = RecordingTab("new", events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+    await lifecycle.replace_tab()
+    await lifecycle.close()
+
+    assert commands == ([("old", "Runtime.evaluate"), ("new", "Runtime.evaluate")] if diag else [])
+
+
 @pytest.mark.asyncio
 async def test_replace_tab_rolls_back_failure_then_commits_before_retiring_old() -> None:
     events: list[str] = []

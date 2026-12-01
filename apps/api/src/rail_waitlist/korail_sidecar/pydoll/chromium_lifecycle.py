@@ -16,11 +16,7 @@ from typing import Any, Protocol, cast
 from ...file_logging import sanitize_log_text
 from ..browser_contracts import BrowserSourceUnavailable
 from ..chromium_launch import chromium_sandbox_arguments
-from .cdp_stealth import (
-    capture_stack_stealth_evidence,
-    install_stack_trace_stealth,
-    remove_stack_trace_stealth,
-)
+from .cdp_stealth import capture_stack_stealth_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -382,7 +378,6 @@ class PydollChromiumLifecycle:
         self._callback_id: int | None = None
         self._network_events_enabled_by_owner = False
         self._retired_tabs: list[_PydollTab] = []
-        self._stack_stealth_identifiers: dict[int, str] = {}
         self._close_task: asyncio.Task[None] | None = None
 
     @property
@@ -423,28 +418,14 @@ class PydollChromiumLifecycle:
     def network_events_enabled_by_owner(self, value: bool) -> None:
         self._network_events_enabled_by_owner = value
 
-    async def _install_stack_stealth(self, tab: _PydollTab) -> None:
-        """Track the Document-start sanitizer for one committed tab (fail-open)."""
-
-        identifier = await install_stack_trace_stealth(tab, event_logger=self._event_logger)
-        if identifier is not None:
-            self._stack_stealth_identifiers[id(tab)] = identifier
-        # Evidence-only with KORAIL_BROWSER_LOGIN_DIAG off; proves whether the
-        # document that was already loaded when pydoll attach completed received
-        # the sanitizer via the probe's immediate install (card t_79b108be). The
-        # lambda keeps the attribute access lazy so off-mode never touches it.
+    async def _observe_new_tab(self, tab: _PydollTab) -> None:
+        # Preserve the INFO marker used by operators; the env key is retired.
+        self._event_logger.info("KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH")
         await capture_stack_stealth_evidence(
             lambda command: tab._execute_command(command),
             stage="install_current_document",
             event_logger=self._event_logger,
         )
-
-    async def _collect_stack_stealth(self, tab: _PydollTab) -> None:
-        """Remove the sanitizer while the tab being retired can still answer CDP."""
-
-        identifier = self._stack_stealth_identifiers.pop(id(tab), None)
-        if identifier is not None:
-            await remove_stack_trace_stealth(tab, identifier, event_logger=self._event_logger)
 
     async def start(self) -> object:
         """Start Chromium and commit the first tab only after listener attachment succeeds."""
@@ -459,7 +440,7 @@ class PydollChromiumLifecycle:
             self._browser = browser
             await browser.__aenter__()
             tab = await browser.start()
-            await self._install_stack_stealth(tab)
+            await self._observe_new_tab(tab)
             callback_id: int | None = None
             enabled_by_owner = False
             if self._attach_listener_on_start:
@@ -493,7 +474,7 @@ class PydollChromiumLifecycle:
         enabled_by_owner = False
         try:
             new_tab = await browser.new_tab()
-            await self._install_stack_stealth(new_tab)
+            await self._observe_new_tab(new_tab)
             callback_id, enabled_by_owner = await self.attach_network_listener(new_tab)
         except BaseException:
             try:
@@ -581,7 +562,6 @@ class PydollChromiumLifecycle:
             self._callback_id = None
             self._network_events_enabled_by_owner = False
             self._retired_tabs.clear()
-            self._stack_stealth_identifiers.clear()
             self._phase = PydollChromiumPhase.CLOSED
         else:
             self._phase = PydollChromiumPhase.FAILED
@@ -592,7 +572,6 @@ class PydollChromiumLifecycle:
         callback_id: int | None,
         enabled_by_owner: bool,
     ) -> None:
-        await self._collect_stack_stealth(tab)
         await cleanup_pydoll_tab_listener(
             tab,
             callback_id,

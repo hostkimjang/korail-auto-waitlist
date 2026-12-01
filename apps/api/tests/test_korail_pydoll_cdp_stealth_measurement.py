@@ -20,9 +20,6 @@ from typing import Any
 
 import pytest
 
-from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import (
-    STACK_TRACE_STEALTH_SOURCE as STEALTH_SOURCE,
-)
 from rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle import (
     PydollChromiumLifecycle,
     configure_chromium_options,
@@ -150,15 +147,7 @@ async def test_cdp_login_phase_measurement(
     send_log = CdpSendLog()
     send_log.install(monkeypatch)
 
-    # This harness measures the PRE-FIX connection: the production lifecycle now
-    # installs the sanitizer on start(), so neutralize it here and re-install the
-    # production script explicitly in phase I for the before/after comparison.
-    import rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle as lifecycle_module
-
-    async def _no_stealth(tab: Any, *, event_logger: Any = None) -> None:
-        return None
-
-    monkeypatch.setattr(lifecycle_module, "install_stack_trace_stealth", _no_stealth)
+    monkeypatch.setenv("KORAIL_BROWSER_LOGIN_DIAG", "false")
 
     report: dict[str, Any] = {"phases": {}}
 
@@ -283,53 +272,6 @@ async def test_cdp_login_phase_measurement(
                 h_after["result"]["result"]["value"] - h_before["result"]["result"]["value"]
             )
 
-            # Phase I: Document-start stealth (addScriptToEvaluateOnNewDocument) +
-            # the same evaluate pattern again; measure sanitized frames.
-            send_log.set_phase("phase-i-stealth")
-            add = await tab._execute_command(
-                {
-                    "method": "Page.addScriptToEvaluateOnNewDocument",
-                    "params": {"source": STEALTH_SOURCE},
-                }
-            )
-            report["stealth_identifier"] = add.get("result", {}).get("identifier")
-            await tab.go_to(base_url, timeout=20)
-            await tab.execute_script(
-                "window.__dp.scriptSerial('dp-inside-2');"
-                " return JSON.stringify(window.__dp.calls[window.__dp.calls.length - 1]);",
-                return_by_value=True,
-            )
-            inside2 = await tab.execute_script(
-                "return JSON.stringify(window.__dp.calls[window.__dp.calls.length - 1]);",
-                return_by_value=True,
-            )
-            report["inside_stealthed_frames"] = json.loads(inside2["result"]["result"]["value"])
-            eval2 = await tab.execute_script(
-                "return JSON.stringify(window.__dp.calls.filter(function (c) {"
-                " return c.msg.indexOf('dp-eval-') === 0; }));",
-                return_by_value=True,
-            )
-            report["eval_calls_after_stealth"] = json.loads(eval2["result"]["result"]["value"])
-            await tab.execute_script(
-                "throw new Error('dp-eval-post-stealth');",
-                return_by_value=True,
-            )
-            eval3 = await tab.execute_script(
-                "return JSON.stringify(window.__dp.calls.filter(function (c) {"
-                " return c.msg.indexOf('dp-eval-') === 0; }).map(function (c) {"
-                " return { msg: c.msg,"
-                " files: c.frames.map(function (f) { return f.file; }) }; }));",
-                return_by_value=True,
-            )
-            report["eval_frames_after_stealth"] = json.loads(eval3["result"]["result"]["value"])
-            trap_state = await tab.execute_script(
-                "return JSON.stringify({ wrapped: !!Error.prepareStackTrace"
-                " && !!Error.prepareStackTrace.__railwaitWrapped,"
-                " descriptorKind: Object.getOwnPropertyDescriptor(Error,"
-                " 'prepareStackTrace').get ? 'accessor' : 'value' });",
-                return_by_value=True,
-            )
-            report["trap_state_after_stealth"] = json.loads(trap_state["result"]["result"]["value"])
             report["total"] = await _counts(tab)
             first_async = await tab.execute_script(
                 "return JSON.stringify(window.__dp.firstOf('dp-async-'));",
@@ -359,10 +301,3 @@ async def test_cdp_login_phase_measurement(
     before_files = [f["file"] for f in report["inside_call_frames"]["frames"]]
     assert before_files[0].startswith("http://127.0.0.1:"), before_files
     assert "" in before_files[1:], before_files
-    # After the Document-start stealth the same probe sees only real URLs.
-    after_files = [f["file"] for f in report["inside_stealthed_frames"]["frames"]]
-    assert after_files and all(f.startswith("http://127.0.0.1:") for f in after_files), after_files
-    assert report["trap_state_after_stealth"] == {"wrapped": True, "descriptorKind": "accessor"}
-    assert report["eval_frames_after_stealth"], report["eval_frames_after_stealth"]
-    for entry in report["eval_frames_after_stealth"]:
-        assert entry["files"] == [], entry

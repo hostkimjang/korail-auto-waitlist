@@ -12132,8 +12132,6 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         ("browser_contracts", 2, "BrowserSourceUnavailable", None),
         ("chromium_launch", 2, "chromium_sandbox_arguments", None),
         ("file_logging", 3, "sanitize_log_text", None),
-        ("cdp_stealth", 1, "install_stack_trace_stealth", None),
-        ("cdp_stealth", 1, "remove_stack_trace_stealth", None),
         ("cdp_stealth", 1, "capture_stack_stealth_evidence", None),
     }
 

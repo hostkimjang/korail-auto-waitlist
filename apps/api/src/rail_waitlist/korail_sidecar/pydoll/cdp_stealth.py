@@ -1,41 +1,8 @@
-"""Keep CDP traces out of the stack strings vendor page scripts serialize.
+"""Current-document login diagnostics; never register scripts for future documents.
 
-Measured on isolated Chromium with a mock page (card t_58223c04): the pydoll login
-path sends no ``Runtime.enable``/``Log.enable`` and the enabled Network/Debugger
-domains alone never fire ``Error.prepareStackTrace``. The only out-of-band signal
-that reaches a page-side fingerprinting trap (DynaPath keeps a persistent
-``Error.prepareStackTrace`` and post-processes the result string) is that a
-``Runtime.evaluate`` frame stays in the serialized stack as a frame with an empty
-script URL (or ``isEval()`` true) whenever any error serializes while our
-evaluate is on the stack. A human stack never contains such frames, so the vendor
-script can mark the session as automated.
-
-This module installs a Document-start script via
-``Page.addScriptToEvaluateOnNewDocument`` that interposes every later assignment
-to ``Error.prepareStackTrace`` (the vendor trap included) through an accessor and
-drops only CDP-injected frames before delegating. Vendor behaviour is preserved:
-the trap keeps running with the same call signature over the real frames.
-
-Retrieval contract: the injected script lives exactly as long as the page target
-it was added to. ``PydollChromiumLifecycle`` re-installs it on every tab it
-commits (start and rotation) and best-effort removes it via
-``Page.removeScriptToEvaluateOnNewDocument`` when a tab is retired; browser
-process exit is the final collector.
-
-Diagnosis mode (card t_79b108be): the deployed login still reported
-``trigger=marker_code_8002``/``macro_err1`` even with the sanitizer shipped, and
-the adapter log had no injection-success line at all (fail-open silence). With
-``KORAIL_BROWSER_LOGIN_DIAG=true`` (off by default, exact true/false only) every
-capture point evaluates the injected source itself first — an idempotent
-immediate install that also protects documents already loaded when the Document-
-start script was registered (pydoll attaches only to pages whose load completed,
-so ``addScriptToEvaluateOnNewDocument`` alone never covers the current document) —
-and then reports the installation flag, the trap-call counter, an owner tag for
-the current ``Error.prepareStackTrace`` (including whether our wrapper is what
-the vendor reads back) and up to three top-frame stack samples with the empty-
-URL/isEval markers. All output is page-visible state only: no secret value ever
-crosses this boundary. With the switch off, no probe command is sent and the
-login path is byte-for-byte the pre-diagnosis behaviour.
+The opt-in probe is not read-only: it runs its existing page instrumentation
+before collecting evidence. Its switch and timing are independent of the
+retired document-start hook.
 """
 
 from __future__ import annotations
@@ -44,17 +11,11 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from ..runtime import boolean_setting
 
 logger = logging.getLogger("rail_waitlist.korail_browser_adapter_service")
-
-# Operator kill switch (card t_58223c04 review scope item 2): the sanitizer is on
-# by default and one exact `KORAIL_BROWSER_CDP_STEALTH=false` disables it for every
-# tab on the next adapter start. Disabling only reverts the session to the pre-fix
-# fingerprint behaviour; no protection-response logic changes either way.
-STACK_STEALTH_ENV: Final[str] = "KORAIL_BROWSER_CDP_STEALTH"
 
 # Login diagnosis switch (card t_79b108be): evidence-only probes at the login
 # checkpoints below. Off by default so production traffic never sees a probe.
@@ -63,12 +24,6 @@ LOGIN_DIAG_ENV: Final[str] = "KORAIL_BROWSER_LOGIN_DIAG"
 # A probe is evidence, never a blocker: the CDP round trip is bounded so a wedged
 # renderer cannot extend the login critical path.
 STEALTH_PROBE_TIMEOUT_SECONDS: Final[float] = 2.0
-
-
-def stack_stealth_enabled() -> bool:
-    """Read the operator switch at install time; exact true/false only, on by default."""
-
-    return boolean_setting(STACK_STEALTH_ENV, True)
 
 
 def login_diag_enabled() -> bool:
@@ -192,22 +147,6 @@ def stack_stealth_probe_source() -> str:
     return STACK_TRACE_STEALTH_SOURCE + "\n" + STEALTH_PROBE_TAIL
 
 
-class StealthCommandTab(Protocol):
-    async def _execute_command(self, command: dict[str, object]) -> object: ...
-
-
-def parse_stealth_identifier(response: object) -> str | None:
-    """Extract the Page.addScriptToEvaluateOnNewDocument identifier or fail closed."""
-
-    if not isinstance(response, Mapping):
-        return None
-    result = response.get("result")
-    if not isinstance(result, Mapping):
-        return None
-    identifier = result.get("identifier")
-    return identifier if isinstance(identifier, str) and identifier else None
-
-
 def parse_stealth_probe_payload(response: object) -> Mapping[str, Any] | None:
     """Extract the probe's JSON evidence object or fail closed."""
 
@@ -227,61 +166,6 @@ def parse_stealth_probe_payload(response: object) -> Mapping[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, Mapping) else None
-
-
-async def install_stack_trace_stealth(
-    tab: StealthCommandTab,
-    *,
-    event_logger: logging.Logger = logger,
-) -> str | None:
-    """Add the Document-start sanitizer; failure degrades stealth, never the session.
-
-    Login must keep working without the sanitizer (the detection outcome then just
-    reverts to the pre-fix behaviour), so any command failure is logged and yields
-    ``None`` instead of raising. A disabled ``KORAIL_BROWSER_CDP_STEALTH`` switch is
-    the deliberate, silent form of that same degradation. The success line exists
-    because the deployed adapter log had no injection evidence at all (card
-    t_79b108be): one short identifier-bearing line per committed tab, no secret.
-    """
-
-    if not stack_stealth_enabled():
-        event_logger.info("KORAIL CDP stack stealth disabled by %s", STACK_STEALTH_ENV)
-        return None
-    try:
-        response = await tab._execute_command(
-            {
-                "method": "Page.addScriptToEvaluateOnNewDocument",
-                "params": {"source": STACK_TRACE_STEALTH_SOURCE},
-            }
-        )
-    except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
-        event_logger.warning("KORAIL CDP stack stealth installation failed")
-        return None
-    identifier = parse_stealth_identifier(response)
-    if identifier is None:
-        event_logger.warning("KORAIL CDP stack stealth installation was not acknowledged")
-        return None
-    event_logger.info("KORAIL CDP stack stealth installed identifier=%s", identifier)
-    return identifier
-
-
-async def remove_stack_trace_stealth(
-    tab: StealthCommandTab,
-    identifier: str,
-    *,
-    event_logger: logging.Logger = logger,
-) -> None:
-    """Best-effort removal used when a tab is retired before the browser exits."""
-
-    try:
-        await tab._execute_command(
-            {
-                "method": "Page.removeScriptToEvaluateOnNewDocument",
-                "params": {"identifier": identifier},
-            }
-        )
-    except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
-        event_logger.warning("KORAIL CDP stack stealth removal failed")
 
 
 async def capture_stack_stealth_evidence(

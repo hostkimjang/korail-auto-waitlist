@@ -94,10 +94,11 @@ _LOGIN_PAYLOAD_FIELD_SETS = frozenset(
     }
 )
 _LOGIN_PAYLOAD_KNOWN_FIELDS = _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec", "useKeySecFlg"}
-# KORAIL's own error code (for example ``macro_err1``) is a short closed token. Only the
-# top-level ``errCode`` value is retained; messages, identifiers and every other value stay
-# private. A present value of any other shape is recorded as a fixed placeholder.
+# Retain only bounded values from the two known top-level code fields, not other values.
 _LOGIN_ERR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+# The observed popup code is -8002. Do not admit arbitrary strings or long numeric IDs
+# from the result-code field while its full upstream value domain is not known.
+_DYNA_PATH_RESULT_CODE_PATTERN = re.compile(r"-?[0-9]{1,4}")
 LOGIN_ERR_CODE_UNRECOGNIZED = "<unrecognized>"
 
 
@@ -105,6 +106,15 @@ def sanitized_login_err_code(value: object) -> str:
     """Return a code-shaped provider error code or a fixed placeholder, never free text."""
 
     if isinstance(value, str) and _LOGIN_ERR_CODE_PATTERN.fullmatch(value):
+        return value
+    return LOGIN_ERR_CODE_UNRECOGNIZED
+
+
+def sanitized_dyna_path_result_code(value: object) -> str:
+    """Preserve short signed decimal codes, not arbitrary upstream strings."""
+    if type(value) is int and -9999 <= value <= 9999:
+        return str(value)
+    if isinstance(value, str) and _DYNA_PATH_RESULT_CODE_PATTERN.fullmatch(value):
         return value
     return LOGIN_ERR_CODE_UNRECOGNIZED
 
@@ -144,6 +154,9 @@ class LoginRequestDiagnostic:
     response_auth_outcome: LoginResponseAuthOutcome = "not_observed"
     response_schema_fields: tuple[str, ...] = ()
     response_err_codes: tuple[str, ...] = ()
+    # Diagnostic only: a missing code is distinct from a body that was not observed.
+    response_dyna_path_result_code: str | None = None
+    response_body_length: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,8 +377,8 @@ def _response_body_diagnostic(
     response: object,
     *,
     recognized_login_request: bool,
-) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], tuple[str, ...]]:
-    outcome, schema_fields, payload = _response_body_outcome(
+) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], tuple[str, ...], str | None, int | None]:
+    outcome, schema_fields, payload, body_length = _response_body_outcome(
         response, recognized_login_request=recognized_login_request
     )
     err_codes = (
@@ -373,58 +386,65 @@ def _response_body_diagnostic(
         if payload is not None and "errCode" in payload
         else ()
     )
-    return outcome, schema_fields, err_codes
+    dyna_path_code = None
+    try:
+        if payload is not None and "dynaPathResultCode" in payload:
+            dyna_path_code = sanitized_dyna_path_result_code(payload["dynaPathResultCode"])
+    except Exception:  # noqa: BLE001 -- evidence collection must not change the verdict.
+        dyna_path_code = "<unavailable>"
+    return outcome, schema_fields, err_codes, dyna_path_code, body_length
 
 
 def _response_body_outcome(
     response: object,
     *,
     recognized_login_request: bool,
-) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], Mapping[str, object] | None]:
+) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], Mapping[str, object] | None, int | None]:
     try:
         envelope = response if isinstance(response, Mapping) else None
         result = envelope.get("result") if envelope is not None else None
         if not isinstance(result, Mapping):
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         raw = result.get("body")
         encoded = result.get("base64Encoded")
         if not isinstance(raw, str) or not isinstance(encoded, bool):
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         if len(raw) > _BODY_LIMIT * 4 // 3 + 4:
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         body = base64.b64decode(raw, validate=True) if encoded else raw.encode("utf-8")
         if len(body) > _BODY_LIMIT:
-            return "unavailable", (), None
+            return "unavailable", (), None, None
+        body_length = len(body)
         payload = _load_bounded_json(body.decode("utf-8"))
         if not isinstance(payload, Mapping):
-            return "not_login_result", (), None
+            return "not_login_result", (), None, body_length
         schema_fields = _response_schema_fields(payload)
         if payload.get("errCode") == "macro_err1":
-            return "protection", schema_fields, payload
+            return "protection", schema_fields, payload, body_length
         login_shape = recognized_login_request or any(
             key in payload for key in ("hc14100En", "S_PASSCHG_YN", "s_chkauth_yn", "intgFlg")
         )
         result_code = payload.get("strResult")
         if not login_shape or not isinstance(result_code, str):
-            return "not_login_result", schema_fields, payload
+            return "not_login_result", schema_fields, payload, body_length
         if result_code != "SUCC":
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         message_code = payload.get("h_msg_cd")
         if message_code not in {"IRZ000001", ""}:
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         if payload.get("S_PASSCHG_YN") == "Y":
-            return "challenge", schema_fields, payload
+            return "challenge", schema_fields, payload, body_length
         profile = payload.get("hc14100En")
         if not isinstance(profile, Mapping):
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         if profile.get("strNotiTpCd") in {"MC", "MS", "MM"}:
-            return "challenge", schema_fields, payload
+            return "challenge", schema_fields, payload, body_length
         customer_number = profile.get("strCustNo")
         if isinstance(customer_number, str) and 0 < len(customer_number) <= 256:
-            return "accepted", schema_fields, payload
-        return "rejected", schema_fields, payload
+            return "accepted", schema_fields, payload, body_length
+        return "rejected", schema_fields, payload, body_length
     except Exception:  # noqa: BLE001 -- provider-controlled diagnostics fail closed.
-        return "unavailable", (), None
+        return "unavailable", (), None, None
 
 
 def _path_family(url: str) -> LoginRequestPathFamily:
@@ -783,8 +803,16 @@ class PydollLoginSubmission:
             outcome: LoginResponseAuthOutcome = "unavailable"
             schema_fields: tuple[str, ...] = ()
             err_codes: tuple[str, ...] = ()
+            dyna_path_code: str | None = None
+            response_body_length: int | None = None
         else:
-            outcome, schema_fields, err_codes = _response_body_diagnostic(
+            (
+                outcome,
+                schema_fields,
+                err_codes,
+                dyna_path_code,
+                response_body_length,
+            ) = _response_body_diagnostic(
                 response,
                 recognized_login_request=(
                     diagnostic.request_role == "login_submission"
@@ -802,6 +830,8 @@ class PydollLoginSubmission:
             response_auth_outcome=outcome,
             response_schema_fields=schema_fields,
             response_err_codes=err_codes,
+            response_dyna_path_result_code=dyna_path_code,
+            response_body_length=response_body_length,
         )
         return outcome
 

@@ -1364,16 +1364,22 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 공식 CDN·제3자·빈 값/불명 범위만 기록합니다. 비동기 stack은 판정용 최대 64프레임과
 출력용 공개 좌표 최대 8개를 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
 텍스트·기타·불명만 분류합니다. 완료된 단일 HTTP 200 JSON은 최대 64 KiB를 메모리에서
-한 번 읽어 허용된 인증 결과와 `macro_err1`만 판정한 뒤 폐기합니다. 로그에는 최대 두 단계·
-32개의 필드 이름과 `accepted | rejected | challenge | protection | not_login_result | unavailable`
-중 하나만 남고 값·본문·header·requestId는 남지 않습니다. `macro_err1`은 `protection`으로
-변환해 `provider_access_restricted` 대기를 열며 인증 성공 근거로 사용하지 않습니다.
-응답 값 중에서는 최상위 `errCode`만 영숫자·`_.-` 32자 이내일 때 `response_err_codes`에 남기고, 다른 모양은
-`<unrecognized>`로 바꿉니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은 로그인 응답 본문을 닫기 전에
-한 번 읽어 `KORAIL login protection response stage=... trigger=... response_auth_outcome=...
-login_err_codes=('macro_err1',)`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
-`KORAIL login session probe response outcome=... login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·
-`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다.
+한 번 읽어 인증 결과와 `macro_err1`을 판정한 뒤 폐기합니다. 기존 진단에는 최대 두 단계·32개의 필드 이름과
+`accepted | rejected | challenge | protection | not_login_result | unavailable` 중 하나를 남깁니다.
+`macro_err1`은 `protection`으로 변환해 `provider_access_restricted` 대기를 열며 인증 성공 근거로
+사용하지 않습니다. 응답 값 중 최상위 `errCode`는 영숫자·`_.-` 32자 이내일 때 `response_err_codes`에
+남깁니다. 최상위 `dynaPathResultCode`는 ASCII 숫자 1~4자리(선택적 `-` 부호)인 문자열이나 같은 범위의
+정수만 `response_dyna_path_result_code`에 남깁니다. 그 밖의 값은 `<unrecognized>`로 바꿉니다.
+`-8002`가 서버 응답에 담겼는지 확인하기 위한 진단이며, 길이(`response_body_length`)는 디코딩한 본문의
+바이트 수입니다. 본문 원문·헤더·요청 ID 값은 남기지 않습니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은
+로그인 응답 본문을 닫기 전에 한 번 읽어 `KORAIL login protection response stage=... trigger=...
+response_auth_outcome=... login_err_codes=('macro_err1',)`을 남기고, 곧바로 별도 1줄로
+`KORAIL login dynapath response evidence stage=... http_status=... response_body_length=...
+dyna_path_result_code=...`를 남깁니다. 필드가 없으면 `absent`, 본문을 읽지 못했거나 결과코드를 수집하지
+못했으면 `unavailable`을 기록합니다. 진단 실패는 보호 판정과 로그인 흐름을 바꾸지 않습니다. 세션
+재사용 `loginCheck` 응답에 `errCode`가 있으면 `KORAIL login session probe response outcome=...
+login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·`errEngMsg` 같은 다른 값과 쿠키·token은 기록하지
+않습니다.
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.

@@ -33,7 +33,10 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
 )
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
-from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginResponseUnavailable
+from rail_waitlist.korail_sidecar.pydoll.login_submission import (
+    LoginRequestDiagnostic,
+    PydollLoginResponseUnavailable,
+)
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
     LoginSubmissionPurpose,
     login_submission_pacing,
@@ -698,26 +701,23 @@ async def test_macro_response_is_promoted_to_provider_protection(
     )
     caplog.set_level("INFO")
 
+    body = json.dumps(
+        {
+            "dynaPathResultCode": "-8002",
+            "errCode": "macro_err1",
+            "errEngMsg": "fixture-private-english",
+            "errMsg": "fixture-private-message",
+            "globalFlag": "fixture-private-flag",
+            "requestId": "fixture-private-request",
+        }
+    )
+
     async def submitted() -> None:
         url = "https://www.korail.com/fixture-protection-transport"
         tab.request(post_data=_login_post_data(), url=url, resource_type="Fetch")
         tab.response(200, url=url, resource_type="Fetch", mime="application/json")
         tab.finish()
-        tab.response_bodies["login"] = {
-            "result": {
-                "body": json.dumps(
-                    {
-                        "dynaPathResultCode": "fixture-private-result",
-                        "errCode": "macro_err1",
-                        "errEngMsg": "fixture-private-english",
-                        "errMsg": "fixture-private-message",
-                        "globalFlag": "fixture-private-flag",
-                        "requestId": "fixture-private-request",
-                    }
-                ),
-                "base64Encoded": False,
-            }
-        }
+        tab.response_bodies["login"] = {"result": {"body": body, "base64Encoded": False}}
 
     submit.side_effect = submitted
     ticks = iter((0.0, 0.0, 2.0))
@@ -739,8 +739,11 @@ async def test_macro_response_is_promoted_to_provider_protection(
     assert rows[0]["payload_role"] == "login_submission"
     assert rows[0]["request_payload_shape"] == "exact_login"
     assert rows[0]["response_auth_outcome"] == "protection"
-    # The closed error code is the only response value that may be logged.
+    # The closed error code and the closed DynaPath result code are the only response
+    # values that may be logged (t_808380fb: needed to verify -8002 server provenance).
     assert rows[0]["response_err_codes"] == ["macro_err1"]
+    assert rows[0]["response_dyna_path_result_code"] == "-8002"
+    assert rows[0]["response_body_length"] == len(body.encode("utf-8"))
     assert (
         "KORAIL login protection response stage=login_response trigger=marker_macro_err1 "
         "response_auth_outcome=protection login_err_codes=('macro_err1',)"
@@ -753,8 +756,17 @@ async def test_macro_response_is_promoted_to_provider_protection(
         "globalFlag",
         "requestId",
     ]
+    evidence = next(
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login dynapath response evidence" in row.getMessage()
+    )
+    assert (
+        "stage=login_response http_status=200 "
+        f"response_body_length={len(body.encode('utf-8'))} "
+        "dyna_path_result_code=-8002"
+    ) in evidence
     for private_value in (
-        "fixture-private-result",
         "fixture-private-english",
         "fixture-private-message",
         "fixture-private-flag",
@@ -808,7 +820,100 @@ async def test_page_marker_protection_still_records_login_response_error_code(
         f"trigger={captured.value.trigger} response_auth_outcome=protection "
         "login_err_codes=('macro_err1',)"
     ) in caplog.text
+    evidence = next(
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login dynapath response evidence" in row.getMessage()
+    )
+    assert "dyna_path_result_code=absent" in evidence
+    assert "http_status=200" in evidence
     assert "fixture-private-message" not in caplog.text
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_sink", [False, True], ids=["collector", "logger"])
+async def test_dynapath_evidence_failure_keeps_the_protection_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failing_sink: bool,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    monkeypatch.setattr(
+        session,
+        "_probe_official_authenticated_session",
+        AsyncMock(return_value=False),
+    )
+    monkeypatch.setattr(
+        session,
+        "_snapshot",
+        AsyncMock(
+            return_value=PydollPageSnapshot(
+                "macro_err1", (), url="https://www.korail.com/ticket/login"
+            )
+        ),
+    )
+    session._login_driver._sleep = AsyncMock()
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/ebizweb/common/loginProcess"
+        tab.request(post_data=_login_post_data(), url=url)
+        tab.response(200, url=url, mime="application/json")
+        tab.finish()
+        tab.response_bodies["login"] = {
+            "result": {
+                "body": json.dumps({"errCode": "macro_err1"}),
+                "base64Encoded": False,
+            }
+        }
+        owner = session._login_driver._submission
+        assert owner is not None
+        if failing_sink:
+            logger = session._login_driver._event_logger
+            warn = logger.warning
+
+            def flaky_warning(msg: str, *args: object) -> None:
+                if msg.startswith("KORAIL login dynapath response evidence"):
+                    raise RuntimeError("fixture evidence logger failure")
+                warn(msg, *args)
+
+            monkeypatch.setattr(logger, "warning", flaky_warning)
+        else:
+            real_diagnostics = owner.diagnostics
+            failed = False
+
+            def flaky_diagnostics() -> tuple[LoginRequestDiagnostic, ...]:
+                nonlocal failed
+                if not failed:
+                    failed = True
+                    raise RuntimeError("fixture evidence collector failure")
+                return real_diagnostics()
+
+            monkeypatch.setattr(owner, "diagnostics", flaky_diagnostics)
+
+    submit.side_effect = submitted
+    with pytest.raises(BrowserProtectionDetected) as captured:
+        await session.ensure_authenticated(_credential())
+
+    assert captured.value.stage == "authenticate"
+    evidence = [
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login dynapath response evidence" in row.getMessage()
+    ]
+    if failing_sink:
+        assert evidence == []
+    else:
+        assert evidence == [
+            "KORAIL login dynapath response evidence stage=authenticate http_status=unavailable "
+            "response_body_length=unavailable dyna_path_result_code=unavailable"
+        ]
+    assert (
+        "KORAIL login protection response stage=authenticate "
+        f"trigger={captured.value.trigger} response_auth_outcome=protection "
+        "login_err_codes=('macro_err1',)"
+    ) in caplog.text
     assert tab.callbacks == {}
 
 

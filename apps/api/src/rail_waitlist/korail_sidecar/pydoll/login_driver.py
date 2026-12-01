@@ -238,6 +238,9 @@ class PydollLoginDomDriver:
         A page marker can raise before the completed login body is ever read, which left
         KORAIL's exact ``errCode`` unrecorded. This reads only the already received body
         through CDP, sends no provider request, and never changes the protection verdict.
+
+        A separate evidence line records whether this response carried the popup code;
+        collection or logging failures must not replace the protection verdict.
         """
 
         outcome: str = "unavailable"
@@ -259,6 +262,39 @@ class PydollLoginDomDriver:
             outcome,
             owner.observed_err_codes(),
         )
+        status_text = length_text = code_text = "unavailable"
+        try:
+            body_read = tuple(
+                row for row in owner.diagnostics() if row.response_auth_outcome != "not_observed"
+            )
+            row = next(
+                (
+                    candidate
+                    for candidate in body_read
+                    if candidate.response_dyna_path_result_code is not None
+                ),
+                body_read[0] if body_read else None,
+            )
+            if row is not None:
+                if type(row.status) is int:
+                    status_text = str(row.status)
+                if type(row.response_body_length) is int:
+                    length_text = str(row.response_body_length)
+                    # Only a parsed body can establish that the field is absent.
+                    code_text = "absent"
+                if row.response_dyna_path_result_code is not None:
+                    code_text = row.response_dyna_path_result_code
+        except Exception:  # noqa: BLE001 -- evidence logging never changes the verdict.
+            status_text = length_text = code_text = "unavailable"
+        with _contextlib.suppress(Exception):  # The diagnostic sink cannot mask protection.
+            self._event_logger.warning(
+                "KORAIL login dynapath response evidence stage=%s http_status=%s "
+                "response_body_length=%s dyna_path_result_code=%s",
+                error.stage,
+                status_text,
+                length_text,
+                code_text if code_text != "<unavailable>" else "unavailable",
+            )
 
     def _log_submission_terminal(
         self,

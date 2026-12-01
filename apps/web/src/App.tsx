@@ -124,8 +124,11 @@ export function App(): ReactElement {
   } = useProviderAccountSettings({
     authenticated: auth.authenticated,
     demo: auth.demo,
-    runtimePollingEnabled: activeView === "settings"
-      && settingsActiveSection === "rail-accounts",
+    // The new-wait fail-closed policy decides from the live protection hold, so the
+    // runtime status must stay fresh while that screen is open too. The hidden-tab
+    // pause / resume-refresh contract lives inside the hook.
+    runtimePollingEnabled: activeView === "new"
+      || (activeView === "settings" && settingsActiveSection === "rail-accounts"),
     pushToast: setToast,
   });
   const automaticReservation = useAutomaticReservationAvailability({
@@ -311,7 +314,7 @@ export function App(): ReactElement {
         </>}
       >
         {activeView === "home" && <HomePage watches={activeWatches} paymentWatches={paymentWatches} watchRefreshState={watchRefreshState} onRefreshWatches={requestWatchesRefresh} onCreate={() => navigate("new")} onViewReservations={() => navigate("reservations")} onOpenRailAccounts={() => navigate("settings", "rail-accounts")} onPause={pauseWatch} onResume={resumeWatch} onCancel={async (watchId) => { await cancelWatchItem(watchId); }} onChangeReservationPolicy={changeWatchReservationPolicy} onManualReservationRearm={rearmReservation} reservationPolicyUpdatingIds={reservationPolicyUpdatingIds} watchMutationPendingIds={watchMutationPendingIds} onToast={setToast} renderSeatFoundAction={renderHomeSeatFoundAction} />}
-        {activeView === "new" && <NewWaitPage demo={auth.demo} watches={watches} providerAccounts={providerAccounts} automaticReservation={automaticReservation} onComplete={completeWizard} onCancelWatch={cancelWatchItem} onCancel={() => navigate("home")} officialHandoffComponent={OfficialHandoff} />}
+        {activeView === "new" && <NewWaitPage demo={auth.demo} watches={watches} providerAccounts={providerAccounts} automaticReservation={automaticReservation} providerRuntimeStatuses={providerRuntimeStatuses} onComplete={completeWizard} onCancelWatch={cancelWatchItem} onCancel={() => navigate("home")} officialHandoffComponent={OfficialHandoff} />}
         {activeView === "reservations" && <ReservationsPage watches={reservationWatches} onCreate={() => navigate("new")} onDelete={deleteWatchRecord} />}
         {activeView === "settings" && <SettingsPage channels={channels} demo={auth.demo} browserPushState={browserPushState} providerAccounts={providerAccounts} providerRuntimeStatuses={providerRuntimeStatuses} providerRuntimeStatusLoadState={providerRuntimeStatusLoadState} providerAccountsLoading={providerAccountsLoading} pendingProviderAccount={pendingProviderAccount} uiPreferences={uiPreferences} savingUiPreferences={savingUiPreferences} onSaveUiPreferences={saveUiPreferences} onSaveChannel={saveChannel} onToggleChannel={toggleChannel} onTestChannel={testChannel} onConnectWebPush={connectWebPushChannel} onSaveProviderAccount={saveRailProviderAccount} onDeleteProviderAccount={removeRailProviderAccount} onSectionChange={onSettingsSectionChange} onLogout={signOut} initialSection={settingsInitialSection} />}
       </AppShell>

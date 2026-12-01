@@ -224,4 +224,52 @@ describe("rail provider account settings", () => {
     expect(card.getByText(/KORAIL이 자동 로그인을 막아 이 운영사의 좌석 관측을 잠시 멈췄습니다/)).toBeTruthy();
     expect(card.getByText(/약 28분 뒤 다시 로그인을 시도합니다/)).toBeTruthy();
   });
+
+  it("prioritizes a protection hold over the stored login success in the account header", () => {
+    const account = {
+      provider: "KORAIL" as const,
+      configured: true,
+      enabled: true,
+      loginMethod: "membership_number" as const,
+      maskedLoginId: "ra***er",
+      credentialVersion: 1,
+      lastAuthStatus: "authenticated" as const,
+      lastAuthenticatedAt: "2026-10-01T10:00:00+09:00",
+      updatedAt: "2026-10-01T10:00:00+09:00",
+    };
+    const held: ProviderRuntimeStatus = {
+      provider: "KORAIL",
+      state: "cold",
+      credentialGeneration: null,
+      createdAgeSeconds: null,
+      lastVerifiedAgeSeconds: null,
+      lastUsedAgeSeconds: null,
+      localReuseRemainingSeconds: null,
+      locallyReusable: false,
+      prewarmOutcome: null,
+      protectionHalted: true,
+      nextLoginAttemptSeconds: 900,
+    };
+    const props = { accounts: [account], onSave: vi.fn(), onDelete: vi.fn() };
+    const { rerender } = render(<ProviderAccountSettings {...props} runtimeStatuses={[held]} />);
+    const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    const headerStatus = card.getByText("운영사 보호 대기 · 로그인 확인 보류");
+    expect(headerStatus.classList.contains("is-warning")).toBe(true);
+    expect(card.queryByText("마지막 확인: 로그인 성공")).toBeNull();
+
+    // A reusable session of the current account wins, so the stored login
+    // success is shown again exactly like the runtime presentation contract.
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+      ...held,
+      state: "ready",
+      credentialGeneration: "1",
+      locallyReusable: true,
+      lastVerifiedAgeSeconds: 5,
+      localReuseRemainingSeconds: 120,
+      prewarmOutcome: "authenticated",
+    }]} />);
+    const restored = card.getByText("마지막 확인: 로그인 성공");
+    expect(restored.classList.contains("is-empty")).toBe(true);
+    expect(card.queryByText("운영사 보호 대기 · 로그인 확인 보류")).toBeNull();
+  });
 });

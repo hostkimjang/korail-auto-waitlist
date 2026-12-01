@@ -73,6 +73,7 @@ export function isRuntimeLocalReuseWindowOpen(
     && status.credentialGeneration === String(currentCredentialVersion);
 }
 
+
 function formatRoundedDuration(seconds: number): string {
   if (seconds < 60) return "1분 이내";
   const minutes = Math.round(seconds / 60);

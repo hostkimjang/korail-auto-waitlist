@@ -6,6 +6,7 @@ import { ReservationPolicyControl } from "../src/features/new-wait/ReservationPo
 import {
   canReserveAutomatically,
   defaultReservationPolicy,
+  registrationPolicyForProtection,
 } from "../src/features/new-wait/reservationPolicy";
 
 const configuredKorail = {
@@ -22,6 +23,20 @@ const configuredKorail = {
 
 const reservationOn = { KORAIL: true, SRT: true } as const;
 
+const protectionHeldRuntime = {
+  provider: "KORAIL" as const,
+  state: "cold" as const,
+  credentialGeneration: null,
+  createdAgeSeconds: null,
+  lastVerifiedAgeSeconds: null,
+  lastUsedAgeSeconds: null,
+  localReuseRemainingSeconds: null,
+  locallyReusable: false,
+  prewarmOutcome: null,
+  protectionHalted: true,
+  nextLoginAttemptSeconds: 900,
+};
+
 describe("reservation policy control", () => {
   it("defaults an authenticated selected provider to per-episode automatic reservation", () => {
     expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn)).toBe(true);
@@ -33,6 +48,64 @@ describe("reservation policy control", () => {
       [{ ...configuredKorail, lastAuthStatus: "auth_required" }],
       reservationOn,
     )).toBe("notify_only");
+  });
+
+  it("fails closed to notify-only while a protection hold outranks the stored login success", () => {
+    expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [protectionHeldRuntime]))
+      .toBe(false);
+    expect(defaultReservationPolicy(["KORAIL"], [configuredKorail], reservationOn, [protectionHeldRuntime]))
+      .toBe("notify_only");
+    // A reusable session of the current credential generation wins over the hold.
+    expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [
+      { ...protectionHeldRuntime, state: "ready", credentialGeneration: "1", locallyReusable: true },
+    ])).toBe(true);
+    // Unknown runtime status (no observation) never blocks.
+    expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [])).toBe(true);
+  });
+
+  it("downgrades an in-flight registration to notify-only only while a hold is observed", () => {
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [protectionHeldRuntime],
+    )).toBe("notify_only");
+    // A reusable session of the current credential generation keeps the chosen policy.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment",
+      ["KORAIL"],
+      [configuredKorail],
+      [{ ...protectionHeldRuntime, state: "ready", credentialGeneration: "1", locallyReusable: true }],
+    )).toBe("reserve_once_before_payment");
+    // A hold on a provider outside the registration's selection leaves the policy alone.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment",
+      ["KORAIL"],
+      [configuredKorail],
+      [{ ...protectionHeldRuntime, provider: "SRT" as const }],
+    )).toBe("reserve_once_before_payment");
+    // Unknown runtime status (no observation) never blocks.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [],
+    )).toBe("reserve_once_before_payment");
+    // The guard only downgrades; notify-only never upgrades back.
+    expect(registrationPolicyForProtection("notify_only", ["KORAIL"], [configuredKorail], [])).toBe(
+      "notify_only",
+    );
+  });
+
+  it("names the protection hold instead of asking to sign in when a hold is active", () => {
+    render(<ReservationPolicyControl
+      value="notify_only"
+      selectedProviders={["KORAIL"]}
+      accounts={[configuredKorail]}
+      automaticReservation={reservationOn}
+      runtimeStatuses={[protectionHeldRuntime]}
+      onChange={vi.fn()}
+    />);
+
+    const automaticButton = screen.getByRole("button", { name: /자동 예매/ });
+    if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
+    expect(automaticButton.disabled).toBe(true);
+    expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
+    expect(screen.queryByText(/계정 로그인을 확인/)).toBeNull();
   });
 
   it("defaults to notifications while the installation switch is off or unknown", () => {

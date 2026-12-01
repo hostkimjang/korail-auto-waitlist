@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,6 +12,7 @@ import {
 
 import type { ProviderAccount, RailProvider } from "../../api/providerAccounts";
 import type { AutomaticReservationAvailability } from "../../api/providerCapabilities";
+import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
 import { fetchStations } from "../../api/stations";
 import {
   fetchTimetables,
@@ -33,6 +34,7 @@ import { ReservationPolicyControl } from "./ReservationPolicyControl";
 import {
   canReserveAutomatically,
   defaultReservationPolicy,
+  registrationPolicyForProtection,
 } from "./reservationPolicy";
 import { ServerSeatStatusPanel } from "./ServerSeatStatusPanel";
 import { summarizeServerSeatStatus } from "./serverSeatStatusSummary";
@@ -149,6 +151,8 @@ export interface NewWaitPageProps {
   providerAccounts?: readonly ProviderAccount[];
   /** `null` while unknown; a new wait then defaults to notifications only. */
   automaticReservation?: AutomaticReservationAvailability | null;
+  /** Live runtime statuses used to fail closed while an operator protection hold lasts. */
+  providerRuntimeStatuses?: readonly ProviderRuntimeStatus[];
   onComplete: SeatWatchRegistrationCompletion;
   onCancelWatch?: SeatWatchCancellation;
   onCancel: () => void;
@@ -160,6 +164,7 @@ export function NewWaitPage({
   watches = [],
   providerAccounts = [],
   automaticReservation = null,
+  providerRuntimeStatuses = [],
   onComplete,
   onCancelWatch = async () => undefined,
   onCancel,
@@ -171,6 +176,7 @@ export function NewWaitPage({
     demo,
     providerAccounts,
     automaticReservation,
+    providerRuntimeStatuses,
     demoOriginNodeId: demo ? demoNodeId("서울") : null,
     demoDestinationNodeId: demo ? demoNodeId("부산") : null,
     now: new Date(),
@@ -213,7 +219,7 @@ export function NewWaitPage({
   useEffect(() => {
     const reservationPolicy = demo
       ? "notify_only"
-      : defaultReservationPolicy(form.providers, providerAccounts, automaticReservation);
+      : defaultReservationPolicy(form.providers, providerAccounts, automaticReservation, providerRuntimeStatuses);
     setForm((value) => {
       const selectedPolicyUnavailable = value.reservationPolicy === "reserve_once_before_payment"
         && reservationPolicy === "notify_only";
@@ -224,7 +230,7 @@ export function NewWaitPage({
         ? value
         : { ...value, reservationPolicy };
     });
-  }, [automaticReservation, demo, form.providers, providerAccounts]);
+  }, [automaticReservation, demo, form.providers, providerAccounts, providerRuntimeStatuses]);
 
   const swapStations = (): void => setForm(swapNewWaitStations);
   const setTravelDate = (date: string): void => setForm((value) => (
@@ -238,9 +244,36 @@ export function NewWaitPage({
       demo,
       providerAccounts,
       automaticReservation,
+      providerRuntimeStatuses,
       reservationPolicyManuallySelected: reservationPolicyManuallySelectedRef.current,
     })
   ));
+  // Fail-closed at the registration boundary: while an operator protection hold
+  // is observed, both the first registration and an evidence-recovery resubmission
+  // send `notify_only`. The ref lets the resubmission path (whose snapshot was
+  // captured at click time) still see a hold that arrived mid-request.
+  const protectionInputsRef = useRef({
+    accounts: providerAccounts,
+    statuses: providerRuntimeStatuses,
+  });
+  useLayoutEffect(() => {
+    protectionInputsRef.current = {
+      accounts: providerAccounts,
+      statuses: providerRuntimeStatuses,
+    };
+  }, [providerAccounts, providerRuntimeStatuses]);
+  const completeWithProtectionGuard = useCallback<SeatWatchRegistrationCompletion>(async (args) => {
+    const { accounts, statuses } = protectionInputsRef.current;
+    const reservationPolicy = registrationPolicyForProtection(
+      args.form.reservationPolicy,
+      args.form.providers,
+      accounts,
+      statuses,
+    );
+    return onComplete(reservationPolicy === args.form.reservationPolicy
+      ? args
+      : { ...args, form: { ...args.form, reservationPolicy } });
+  }, [onComplete]);
   const {
     registrationStateForSeat,
     chooseTrainSeat,
@@ -250,7 +283,7 @@ export function NewWaitPage({
     form,
     trains,
     watches,
-    onComplete,
+    onComplete: completeWithProtectionGuard,
     onCancelWatch,
     refreshProviderSeatStatus,
   });
@@ -348,6 +381,7 @@ export function NewWaitPage({
               selectedProviders={form.providers}
               accounts={providerAccounts}
               automaticReservation={automaticReservation}
+              runtimeStatuses={providerRuntimeStatuses}
               onChange={(reservationPolicy) => {
                 reservationPolicyManuallySelectedRef.current = true;
                 setForm((value) => ({ ...value, reservationPolicy }));
@@ -412,7 +446,7 @@ export function NewWaitPage({
                   automaticReservationEnabled={
                     !demo
                     && form.reservationPolicy === "reserve_once_before_payment"
-                    && canReserveAutomatically([train.provider], providerAccounts, automaticReservation)
+                    && canReserveAutomatically([train.provider], providerAccounts, automaticReservation, providerRuntimeStatuses)
                   }
                 />;
               })}

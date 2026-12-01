@@ -1,7 +1,7 @@
 # t_cf69fafb — CloakBrowser(C++ 스텔스 Chromium) KORAIL 로그인 A/B 채증 리포트
 
 - 실행자: Korail-API (maint-korail-api) / 2026-12-01(KST)
-- 제품 코드·Compose·운영 배포 변경 없음. 철도 계정 로그인 사용: **1/2회** (r1 1회, 잔여 1회 미사용).
+- 제품 코드·Compose·운영 배포 변경 없음. 철도 계정 로그인 사용: **2/2회** (r1 15:24, r2 15:42 — 모두 성공으로 종료, 예산 소진·추가 시도 없음).
 - 하네스: 같은 디렉터리(`logs/t_cloak/`), 커밋 a40f9ba + 본 커밋의 readiness 수정.
 - r1 실행(KST 15:23:31~15:24:20)은 키 저장(claim_poll 15:21) 직후 maint-korail-api 세션이 수행했고, 15:31 claim된 본 run이 증거 파일(harness_r1.json, mitm_r1.jsonl, 스크린샷, run_r1.log)을 독립 재판독해 이 리포트에 인용한다. 근거 파일 sha256은 §5에 고정.
 
@@ -39,12 +39,12 @@
 
 ## 4. 비교표 (4열 — 리드 지시 12-01 15:31 반영)
 
-| 항목 | ① pydoll 구밀도 (배포 어댑터) | ② pydoll 신밀도 (t_4b23d091 overlay) | ③ CloakBrowser (본 실험 r1) | ④ 사람 세션 |
+| 항목 | ① pydoll 구밀도 (배포 어댑터) | ② pydoll 신밀도 (t_4b23d091 overlay) | ③ CloakBrowser (본 실험 r1·r2) | ④ 사람 세션 |
 |---|---|---|---|---|
-| 관측 시각(KST) | 12-01 11:08:10 (prewarm background) | 12-01 12:54~12:58 (attempt3, 격리 하네스) | 12-01 15:23:31~15:24:20 (격리 하네스 headful) | 미확인 — 보존 채증 0건(어댑터 로테이션 로그 foreground 로그인 없음) |
-| 근거 파일 | 배포 `logs/korail-browser-adapter/current.log.1` L24630~24633 | `logs/t_4b23d091-live/run_live_153_attempt3.log` L53~55, L62 | `logs/t_cloak/out/{run_r1.log, harness_r1.json, mitm_r1.jsonl}` | — |
+| 관측 시각(KST) | 12-01 11:08:10 (prewarm background) | 12-01 12:54~12:58 (attempt3, 격리 하네스) | r1 15:23:31~15:24:20 / r2 15:41:36~15:42:13 (격리 하네스 headful, 2회 모두 성공) | 미확인 — 보존 채증 0건(어댑터 로테이션 로그 foreground 로그인 없음) |
+| 근거 파일 | 배포 `logs/korail-browser-adapter/current.log.1` L24630~24633 | `logs/t_4b23d091-live/run_live_153_attempt3.log` L53~55, L62 | `logs/t_cloak/out/{harness_r1.json, mitm_r1.jsonl, harness_r2.json, mitm_r2.jsonl}` + `work/run_r{1,2}.log` | — |
 | login POST 식별 | `request_role=login_submission` (L24633 requests[1]) | requests 3건 `initiator_handle_login=true` | mitm [57] `POST /dynaPath/<2-segment>?_s=<token>` (URL 레벨 DynaPath rewrite 활성), form: UserId/selInputFlg/hidMemberFlg/txtDv/encUserId/keyname/useKeySec/encUserPwd | 미확인 |
-| 요청 `x-dynapath-deferred` | `missing` (L24633) | `missing` (전 3건) | **부재** — 요청 헤더 19개 중 없음(원문 §5), 98개 전 flow에서 헤더명 출현 0 | 미확인 |
+| 요청 `x-dynapath-deferred` | `missing` (L24633) | `missing` (전 3건) | **부재** — r1/r2 양 런에서 요청 헤더 중 없음(원문 §5), 98개 전 flow ×2에서 헤더명 출현 0 | 미확인 |
 | 응답 `x-dynapath-deferred` | `missing` (L24633) | `missing` (전 3건) | **부재** — 응답 헤더 4개: connection/content-type/date/transfer-encoding | 미확인 |
 | 매크로/마커 | `login_err_codes=('macro_err1',)`, `trigger=marker_code_8002` (L24630~24632) | `macro_err1_lines=0`, `marker_8002_lines=0` (L62) | 없음 — 응답 본문 `strResult="SUCC"`, `h_msg_txt="로그인 성공."`, addon 스캔 `macro_err1=False, code_8002=False` | 미확인 |
 | 최종 결과 | `failure_layer=server_rejection`, `response_auth_outcome=protection` | `outcome=authenticated` | `outcome=redirected` → `/ticket/main`, 로그아웃 버튼 관측(`logout=True`) | 미확인 |
@@ -54,7 +54,7 @@
 - ③ mitm 원문에서 `bundle…js` 응답 본문에 `macro_err1` 문자열이 포함(mitm [9])되지만 이는 SPA 번들 내 에러 문자열 정의이며, 로그인 POST 응답 본문 스캔은 False(§5). 판정에 사용해야 할 스캔은 POST 응답 기준.
 - 41P 아티팩트 항목 수(t_0252daec closure probe)는 CloakBrowser 런에서 미채증 — 해당 probe는 pydoll+patched 로더 전용이고 cloakbrowser 실행 1회 예산과 양립 불가. **미확인**으로 남긴다.
 
-## 5. 실행 기록 (r1)
+## 5. 실행 기록 (r1, r2)
 
 - 명령: `bash logs/t_cloak/run_cloak_login.sh r1` → `RUN_RC=0`, `HARNESS_RC=0` (work/run_r1.log 발췌)
 - 타임라인(run_r1.log 원문, KST): 15:23:31 LAUNCH(headful humanize=True proxy=mitm) → 15:23:45 GOTO/FORM → 15:24:10 PROBE `webdriver=False chrome=True plugins=5 console_stack_hits=0 dp_keys=['dpCnf','dp']` → 15:24:16 INPUT id=10/10 pw=14/14 → 15:24:18 SUBMIT → 15:24:19 RESULT `outcome=redirected url=/ticket/main markers={'macro_err1': False, 'code_8002': False} logout=True`. elapsed 48.5s.
@@ -65,28 +65,31 @@
   - 전수 검사: `deferred_in_request`/`deferred_in_response` null 98/98, JSONL 원문에서 `x-dynapath-deferred` 문자열 출현 0건.
 - 스크린샷( gitignored out/에 보존, 미첨부 — 계정번호/회원으로딩 화면): `r1_pre_submit.png`(sha256 68e871e4…), `r1_after_submit.png`(sha256 3efe7ffd…).
 - 증거 무결성 sha256: `mitm_r1.jsonl` 3599b634…, `harness_r1.json` ea79acb6….
+- r2(원인 확인용 2회차, 리드 지시대로 -8002 미발생 시에도 반복 재시도 금지 범위 안에서 1회만 수행): `bash logs/t_cloak/run_cloak_login.sh r2` → `RUN_RC=0`, `HARNESS_RC=0`. 타임라인(work/run_r2.log 원문, KST): 15:41:38 GOTO → 15:42:03 PROBE `webdriver=False chrome=True plugins=5 console_stack_hits=0 dp_keys=['dpCnf','dp']` → 15:42:09 INPUT id=10/10 pw=14/14 → 15:42:11 SUBMIT → 15:42:13 RESULT `outcome=redirected url=/ticket/main markers={'macro_err1': False, 'code_8002': False} logout=True`. elapsed 37.1s. mitm 98 flow 전수에서 deferred 출현 0, 로그인 POST 응답 `strResult="SUCC"`. 스크린샷은 r1과 바이트 동일(cmp 확인 — 동일한 로그인 성공 화면).
+- 증거 무결성 sha256(r2): `mitm_r2.jsonl` 5d75264b…, `harness_r2.json` 30a6729c….
 - 스크립트 수정(본 커밋): mitm readiness 판정을 `docker logs | grep`에서 `docker exec … socket.create_connection` 프로브로 교체(이미지 배너 문구 차이로 기존 판정이 타임아웃되던 것 실측 수정). `bash -n` 통과.
-- 로그인 사용 횟수: **1회**(r1의 성공 POST 1건). 2회차(원인 확인용)는 성공 채증이 완결되어 소모하지 않음.
+- 로그인 사용 횟수: **2회**(r1 15:24 + r2 15:42, 카드 예산 2회 소진). -8002 미발생으로 추가 재시도 없음.
 
 ## 6. 판정
 
-1. **`x-dynapath-deferred` 장식 가설: 기각 방향.** 3개 암(①실패 ②성공 ③성공) 전부에서 요청 헤더가 부재한데 결과는 갈린다. 즉 서버 거부의 필요조건은 deferred 헤더 부재가 아니며(②③이 missing+성공), CloakBrowser는 pydoll과 동일하게 deferred 헤더 없이 로그인 POST를 전송했다(성공함에도 장식 없음 — dp.helper가 URL rewrite(`POST /dynaPath/…?_s=…`)와 페이지 내 설치(`window.dp`)는 수행했으나 요청 헤더 주입은 정적 RE(t_51af8011) 기대와 달리 어떤 암에서도 관측되지 않았다).
+1. **`x-dynapath-deferred` 장식 가설: 기각 방향.** 4개 관측(①실패 ②성공 ③r1·r2 성공) 전부에서 요청 헤더가 부재한데 결과는 갈린다. 즉 서버 거부의 필요조건은 deferred 헤더 부재가 아니며(②③이 missing+성공), CloakBrowser는 pydoll과 동일하게 deferred 헤더 없이 로그인 POST를 전송했다(성공함에도 장식 없음 — dp.helper가 URL rewrite(`POST /dynaPath/…?_s=…`)와 페이지 내 설치(`window.dp`)는 수행했으나 요청 헤더 주입은 정적 RE(t_51af8011) 기대와 달리 어떤 암에서도 관측되지 않았다).
 2. **실패/성공의 실제 분별 변수는 입력 밀도.** ①(구밀도, CDP+스텔스) 실패 ↔ ②(신밀도, 동일 드라이버) 성공 — t_4b23d091이 단일 변수로 확증. CloakBrowser(③)은 신밀도급 humanize로 성공.
 3. **CDP 누수 가설은 본 A/B로 검증 불가(미결).** ①vs③은 드라이버와 밀도가 동시에 달라 교란되고, 밀도를 고정한 ①vs② 비교는 CDP 접속 조건이 동일해 CloakBrowser가 개입할 여지가 없다. CloakBrowser 쪽 CDP 무누수 정황은 약한 대리 측정만 확보(navigator.webdriver=False, console_stack 훅 0건) — 벤더의 isAutomatedWithCDP 계열 주장급 검증(BrowserScan/CreepJS 재채증)은 본 런에서 미실시(**미확인**).
-4. **운영 이식 가치: 현재 없음(저).** 근거: (a) 운영 결함(macro_err1/-8002)은 밀도 수정(커밋 9a04c42)으로 해소 방향이고 deferred 대비 이식이 필요하지 않으며, (b) CloakBrowser는 이 카드 동기 결함에 대해 관측된 이점 없음(1회 관측), (c) 이식 비용/리스크: 무료 키 동시 1세션·v158 pro 채널 정책 모호성·ARM64/x64 편차·운영 Chrome 157 대비 mayor 1 위·CAPTCHA 미해결(벤더 명시).
+4. **운영 이식 가치: 현재 없음(저).** 근거: (a) 운영 결함(macro_err1/-8002)은 밀도 수정(커밋 9a04c42)으로 해소 방향이고 deferred 대비 이식이 필요하지 않으며, (b) CloakBrowser는 이 카드 동기 결함에 대해 관측된 이점 없음(2회 관측 모두 성공이지만 deferred 헤더는 성공 시에도 부재 — ②와 구분되는 지점 없음), (c) 이식 비용/리스크: 무료 키 동시 1세션·v158 pro 채널 정책 모호성·ARM64/x64 편차·운영 Chrome 157 대비 mayor 1 위·CAPTCHA 미해결(벤더 명시).
 5. **유지 제안:** pydoll+밀도 상향 유지. CloakBrowser는 "밀도를 충분히 올려도 macro_err1/-8002가 재발할 경우의 예비 후보"로만 카드 기록을 남긴다(그때는 신밀도 pydoll vs CloakBrowser 단일 변수 A/B로 재개).
 
 ## 7. 한계·리스크
 
 - TLS MITM 대체 경로(한계 3번). 브라우저 내장 채증은 CDP 왕복을 유발하므로 보조 증거.
-- CloakBrowser은 CAPTCHA를 해결하지 않음(벤더 명시). CAPTCHA 발생 시 1회 채증 후 중단. (r1에서는 미발생)
+- CloakBrowser은 CAPTCHA를 해결하지 않음(벤더 명시). CAPTCHA 발생 시 1회 채증 후 중단. (r1·r2에서 미발생)
 - 무료 키 동시 1세션: 실험 중 다른 세션 띄우면 실패.
 - 배포본과 워크트리 코드 계보 상이(HEAD 0ea79b2 vs 배포 2583ca3). 인용 로그는 배포본 기준이며 하네스는 제품 코드를 불러오지 않아 영향 없음. 인용한 배포 로그는 15:05 로테이션으로 `current.log → current.log.1`에 보존되어 있음(구 REPORT 초안의 L24632-24633 인용은 로테이션 후에도 같은 번호로 유효함을 재확인).
-- ③은 단 1회 관측 — 성공률·CAPTCHA 발생률 통계 주장 불가.
+- ③은 단 2회 관측(r1·r2) — 성공률·CAPTCHA 발생률 통계 주장 불가.
 - 41P 아티팩트 항목 수 채증은 미수행(§4 비고).
 - r1 실행 주체와 검증 주체가 다른 run(§5 상단) — 증거는 무결성 해시로 고정해 인계.
+- 후속 반영 예정(리드 12-01 15:50 지시): 23:15 크론 `korail-cooldown-expiry-prewarm`의 운영 경로 신밀도 authenticated 확정 채증이 나오면 §4 비교표에 '운영 경로 신밀도 실측' 셀로 추가한다. 본 카드는 그 전에도 리뷰 가능(§4 ②셀은 이미 격리 하네스 실측으로 완결).
 
 ## 8. 비밀값·예산 준수
 
-- 비밀번호·쿠키·토큰 원문: stdout/커밋물/카드 코멘트 미포함(마스킹 규칙 자동화). 회원번호는 `1********0`, 회원을 이름/고객번호는 원본 보존(gitignored)·리포트 마스킹. 라이선스 키(`cb_5f6…`, 0600, gitignored cloakhome/license.key) 원문 출력 없음.
-- 철도 계정 로그인: 카드 예산 2회 이내 — **1회 사용, 잔여 1**. -8002 미발생으로 재시도 없음.
+- 비밀번호·쿠키·토큰 원문: stdout/커밋물/카드 코멘트 미포함(마스킹 규칙 자동화). 회원번호는 `1********0`, 회원 이름/고객번호는 원본 보존(gitignored)·리포트 마스킹. 라이선스 키(`cb_5f6…`, 0600, gitignored cloakhome/license.key) 원문 출력 없음.
+- 철도 계정 로그인: 카드 예산 2회 이내 — **2회 소진(r1·r2), 잔여 0**. -8002 미발생으로 재시도 없음.

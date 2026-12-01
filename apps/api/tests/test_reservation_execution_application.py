@@ -42,8 +42,8 @@ from rail_waitlist.reservations.contracts import ReservedSeat
 from rail_waitlist.reservations.execution_application import (
     ReservationExecutionDependencies,
     ReservationExecutionTarget,
+    _locked_account_claim_query,
     _locked_attempt_query,
-    _locked_authenticated_credential_version_query,
     _locked_candidate_query,
     _locked_provider_account_credential_version_query,
     _locked_watch_query,
@@ -164,9 +164,7 @@ def _postgresql_sql(query) -> str:
 
 
 def test_reservation_transactions_keep_explicit_postgresql_row_locks() -> None:
-    account_claim_sql = _postgresql_sql(
-        _locked_authenticated_credential_version_query(Provider.SRT)
-    )
+    account_claim_sql = _postgresql_sql(_locked_account_claim_query(Provider.SRT))
     account_result_sql = _postgresql_sql(
         _locked_provider_account_credential_version_query(Provider.SRT)
     )
@@ -2047,7 +2045,17 @@ async def test_protection_halt_parks_watch_before_reservation_dispatch(app) -> N
                 )
             ).all()
         )
+        account = await session.scalar(
+            select(RailProviderAccount).where(RailProviderAccount.provider == watch.provider)
+        )
+        # The halt write demoted the stored status in the same statement, so this row
+        # is exactly the state a real protection verdict leaves behind.
+        assert account is not None
+        assert account.last_auth_status == "provider_blocked"
+        # The protection gate is evaluated before the generic authentication gate: a
+        # halt demoted to provider_blocked must still report the protection reason.
         assert "provider_protection_halted_before_reservation" in reasons
+        assert "provider_account_not_authenticated_before_reservation" not in reasons
 
 
 async def test_reservation_dispatches_again_after_the_protection_halt_clears(app) -> None:

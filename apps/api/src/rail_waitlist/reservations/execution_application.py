@@ -328,20 +328,24 @@ def _post_request_auth_signal(
     return None
 
 
-def _locked_authenticated_credential_version_query(provider: Provider):
+def _locked_account_claim_query(provider: Provider):
     # The protection-halt columns ride along on this same locked read so the
-    # submission gate stays a single query against the account row.
+    # submission gate stays a single query against the account row. The status is
+    # selected, not filtered: the halt write demotes last_auth_status to
+    # provider_blocked in the same statement that records the fence, so filtering
+    # on 'authenticated' here would hide the halt pair behind a halt and mislabel
+    # the protection block as a plain missing-authentication failure.
     return (
         select(
             RailProviderAccount.credential_version,
             RailProviderAccount.updated_at,
+            RailProviderAccount.last_auth_status,
             RailProviderAccount.protection_halt_credential_version,
             RailProviderAccount.protection_halt_revision_micros,
         )
         .where(
             RailProviderAccount.provider == provider,
             RailProviderAccount.enabled.is_(True),
-            RailProviderAccount.last_auth_status == "authenticated",
         )
         .with_for_update()
     )
@@ -750,18 +754,17 @@ async def execute_reservation(
             if target.provider in EXTERNAL_RESERVATION_PROVIDERS:
                 # Keep the global account -> watch -> candidate lock order.
                 locked_account = (
-                    await session.execute(
-                        _locked_authenticated_credential_version_query(target.provider)
-                    )
+                    await session.execute(_locked_account_claim_query(target.provider))
                 ).first()
                 if locked_account is not None:
-                    provider_credential_version = locked_account.credential_version
                     provider_protection_halted = protection_halt_is_active(
                         credential_version=locked_account.credential_version,
                         updated_at=locked_account.updated_at,
                         halt_credential_version=(locked_account.protection_halt_credential_version),
                         halt_revision_micros=locked_account.protection_halt_revision_micros,
                     )
+                    if locked_account.last_auth_status == "authenticated":
+                        provider_credential_version = locked_account.credential_version
             watch = await session.scalar(_locked_watch_query(target.watch_id))
             candidate = await session.scalar(_locked_candidate_query(target.candidate_id))
             if (
@@ -807,6 +810,24 @@ async def execute_reservation(
                     watch.next_check_at = None
                 await session.commit()
                 return
+            if provider_protection_halted:
+                # The provider answered this generation with automation protection. Park
+                # the watch instead of dispatching: the provider session manager owns the
+                # escalating retry clock, and a verified login (or an official positive
+                # session that clears the halt) resumes this watch through auth recovery.
+                # No attempt is claimed, so no provider command may have been observed.
+                # This gate precedes the authentication gate because the halt write
+                # demotes last_auth_status to provider_blocked in the same statement, so
+                # a halted account is also always past the generic authentication check.
+                await dependencies.apply_watch_transition(
+                    session,
+                    watch,
+                    WatchStatus.AUTH_REQUIRED,
+                    reason="provider_protection_halted_before_reservation",
+                )
+                watch.next_check_at = None
+                await session.commit()
+                return
             if (
                 watch.provider in EXTERNAL_RESERVATION_PROVIDERS
                 and provider_credential_version is None
@@ -816,22 +837,6 @@ async def execute_reservation(
                     watch,
                     WatchStatus.AUTH_REQUIRED,
                     reason="provider_account_not_authenticated_before_reservation",
-                )
-                watch.next_check_at = None
-                await session.commit()
-                return
-            if provider_protection_halted:
-                # The provider answered this authenticated generation with automation
-                # protection. Park the watch instead of dispatching: the provider session
-                # manager owns the escalating retry clock, and a verified login (or an
-                # official positive session that clears the halt) resumes this watch
-                # through auth recovery. No attempt is claimed, so no provider command
-                # may have been observed.
-                await dependencies.apply_watch_transition(
-                    session,
-                    watch,
-                    WatchStatus.AUTH_REQUIRED,
-                    reason="provider_protection_halted_before_reservation",
                 )
                 watch.next_check_at = None
                 await session.commit()

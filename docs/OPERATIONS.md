@@ -481,6 +481,17 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
   namespace를 만들지 못해 Chrome 기동이 실패하는 환경에서만 켭니다. 격리 브라우저 테스트는 별도
   `KORAIL_BROWSER_TEST_DISABLE_SANDBOX`를 사용합니다.
 
+### KORAIL 로그인 설정
+
+| 환경변수 | 필수 여부와 형식 | 미설정 시 기본값 | 용도 |
+| --- | --- | --- | --- |
+| `KORAIL_BROWSER_INPUT_HUMANIZED` | 선택, `true` 또는 `false` | `true` | Pydoll 로그인 입력 경로를 선택합니다. `false`는 라이브러리 입력 경로로 되돌리는 설정입니다. |
+| `KORAIL_BROWSER_LOGIN_DIAG` | 선택, `true` 또는 `false` | `false` | 현재 로그인 문서에서 추가 진단을 실행합니다. |
+
+정리 전 운영 어댑터에서 확인한 값은 둘 다 `true`였습니다. 이 값은 제품 기본값과 구분하며, 이번 정리로
+운영 설정을 변경하지 않았습니다. 어댑터는 앞뒤 공백과 대소문자를 정리한 뒤 값을 읽으며, `true`나 `false`로
+해석할 수 없으면 기동에 실패합니다.
+
 ### 역 카탈로그 전수 점검
 
 KORAIL 공개 역 안내와 TAGO 전체 도시·역 목록의 현재 차이를 읽기 전용으로 확인할 수 있습니다. 이 명령은
@@ -554,33 +565,15 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 전체 서비스를 운영 스크립트로 다시 빌드·생성합니다. 기존예약 선택, 다중 대화상자, 제목·본문·버튼 구조를
 확인할 수 없는 대화상자에는 이 설정을 적용하지 않습니다.
 
-`KORAIL_BROWSER_INPUT_HUMANIZED`(기본 `true`)는 pydoll 엔진의 로그인에서 회원번호·비밀번호 입력과
-로그인 버튼 클릭을 라이브러리 humanize 대신 raw CDP 이벤트로 인간의 특징을 다시 만들어 전송할지를
-정하는 sidecar 전역값입니다. 켜 두면 문자당 70~220ms 랜덤 간격의 키 입력, 문자별 짧은 키 누름 유지,
-대문자·Shift 기호의 물리적 Shift 입력, 그리고 전이마다 22~32포인트의 조밀한 곡선 마우스 경로가
-추가됩니다 — 필드 입력 전에는 앰비언트 드리프트로 포인터를 필드 안에 정차시키고(클릭 없음), 로그인
-버튼 클릭 직전에는 같은 밀도의 경로와 hover가 따라갑니다. 전체 로그인 흐름의 `mouseMoved`는 대략
-60~96회로, t_0252daec 하네스가 실측한 pydoll humanize 휴먼 스트림(74~81회)과 같은 밀도이고 같은
-41P 아티팩트 길이(214항)를 재현합니다(t_4b23d091 A/B 채증). 수동 로그인은 성공하고 CDP 합성 로그인은
-`marker_code_8002`로 차단되는 현상에서 입력
-이벤트 서명을 분리하기 위한 변경이며, 실제 운영사 판정(8002 해제 여부)은 배포 후 운영 확인 전입니다.
-이벤트 순서·간격 계약은 mock CDP 수신 계약 pytest로 고정했고 철도 계정에는 손을 대지 않았습니다.
-라이브러리 humanize 경로로 되돌릴 때만 정확한 `false`를 지정하고, 값이 `true`·`false`가 아니면
-사이드카는 시작 오류로 fail-closed합니다. 값을 바꾼 뒤 비밀값을 출력하지 않는
-`docker compose -f compose.yml --profile experimental-rail config --quiet`를 통과시키고 현재
-프로필의 전체 서비스를 다시 빌드·생성합니다.
+`KORAIL_BROWSER_INPUT_HUMANIZED`는 Pydoll 어댑터 전체의 로그인 입력 경로를 선택하는 설정입니다. 기본값은
+`true`이며, 라이브러리 입력 경로로 되돌릴 때만 `false`를 사용합니다. 기본 경로는 자격증명 입력에 오타를
+일부러 넣지 않습니다. 어느 경로를 쓰든 아래의 필드별 1회 재입력과 제출 제한은 그대로입니다.
 
-`false`가 되살리는 라이브러리 경로는 문자마다 약 2%로 오타를 스스로 심고 백스페이스로 고치는
-`_type_text_humanized`를 사용합니다. 오타 주입 확률은 pydoll 모듈 상수라 인스턴스 설정으로 끌 수
-없고, 라이브러리 내부(상수)를 monkeypatch하는 것보다 이 값의 기본 `true`(우리 층 humanize — 오타
-주입 없음, 키 누름 시간·간격·커서 경로 서명만 인간의 것과 같게)가 자격증명 필드에 오타 주입을 넣지
-않는 가장 단순한 방법입니다. 운영사 판정 실험처럼 부득이 `false`로 되돌릴 때는, 이 오타 복구 경로에서 키
-이벤트가 유실된 것이 2026-12-01 03:44 배포(4a2f5b3)의 `login_input_mismatch`/`fresh_value_length=9`
-(회원번호 10자리 중 1자 유실) 실측과 일치한다는 점을 전제로, 아래의 필드별 1회 재입력 계약이 뒤에
-붙습니다. 사람이 회원번호를 치다 오타를 내고 지우는 것은 눈으로 확인한 뒤 제출하는 외부 사건이지만,
-매크로가 스스로 심은 오타를 자동 복구하는 사이에는 제출 전 눈 확인 단계가 없고 그 복구 자체가 유실
-위험을 가진다는 점이 다릅니다. 같은 서명 실험을 오타 주입 없이 계속하려면 필드별 1회 재입력 계약을
-유지한 채 이 값을 `true`로 되돌립니다.
+입력 이벤트 계약은 격리 테스트에서 확인했습니다. 정리 전 운영에서 인증에 성공한 사례는
+[업데이트 노트](../CHANGELOG.md)에 따로 기록했습니다. 이 사례는 보호 응답이 재발하지 않는다는 뜻이
+아니며, 진단 정리 커밋의 실제 로그인 검증도 아닙니다. 설정을 변경했다면
+`docker compose -f compose.yml --profile experimental-rail config --quiet`로 검증하고, 승인된 운영 절차에
+따라 반영합니다.
 
 로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
 비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출
@@ -1039,12 +1032,9 @@ KORAIL 세션이 만료되었거나 최근 공식 확인 근거가 없으면 관
 `provider_blocked`)는 수요 게이트를 그대로 지키고, 근거가 사라지면 이전처럼 수요 없이도 `not_checked`로
 fail-closed 복귀한다. DB만 읽는 점검은 별도의 어댑터 조회 없이 이 승격 이후 상태를 본다.
 
-CDP 스텔스처럼 자동화 신호를 평범한 사용자 브라우저 수준으로 유지하는 브라우저 행동의 허용 경계는
-[안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)를 따릅니다. 사용자와 같은 수준의 신호·지문 유지는
-허용되고, 과잉 반복과 평판 소진 패턴은 허용 토글이 켜져 있어도 금지 대상입니다.
-`KORAIL_BROWSER_CDP_STEALTH`(CDP 스텔스)는 안전 원칙의 사용자 승인 문구가 확정된 뒤에만 배포하며, 롤백은
-`.env`에서 이 값을 `false`로 되돌린 뒤 기존 절차로 adapter를 재생성합니다. 배포 전 게이트는
-[체크리스트의 운영 환경 확인 항목](../CHECKLIST.md#운영-환경에서-확인할-항목)에 있습니다.
+자동 요청의 중단 기준은 [안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)을 따릅니다. 입력 설정과
+진단 여부에 관계없이 보호 응답이 오면 요청을 중단하고 정해진 대기 시간(cooldown)을 지킵니다. 다시 확인할
+필요가 있으면 공식 앱이나 홈페이지를 이용하세요.
 
 ## 알림 채널
 
@@ -1373,39 +1363,21 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 브라우저 언어를 추가하고, Pydoll 내장 humanize로 로그인 키 간격과 마우스 경로를 사람 입력 범위에
 가깝게 맞춥니다. 외부 입력 흉내 도구나 다른 브라우저 엔진으로는 탐색하지 않습니다.
 
-같은 증상 계열의 조사(t_58223c04)에서 DynaPath 지문이 `Error.prepareStackTrace` 스택 직렬화를
-읽는 것을 확인하고, Pydoll이 관리하는 모든 탭에 Document-start 정화 스크립트를 기본 주입합니다.
-정화는 CDP evaluate가 남기는 빈 스크립트 URL 프레임 같은 주입 흔적만 제거하고 페이지 자체 트랩은
-그대로 동작시킵니다. 로그인 경로는 실측 결과 `Runtime.enable`·`Log.enable`을 보내지 않으므로
-개발자도구 열림과의 공통점이라 지목된 도메인 활성화 자체는 건드리지 않습니다. 주입 실패는
-`KORAIL CDP stack stealth installation failed`(또는 `was not acknowledged`) 경고로만 남고
-로그인 계속 여부와 보호 판정 규칙은 이전과 같습니다. 성공한 탭마다
-`KORAIL CDP stack stealth installed identifier=<n>` 정보 로그를 한 줄 남깁니다(t_79b108be — 배포본에서
-주입 성공/실패 흔적이 로그에 전혀 없어 fail-open 침묵과 미실행을 구분할 수 없었던 데 따른 것).
-스텔스 자체의 실로그인 효과(8002/macro_err1
-회피 여부)는 배포 후 실로그인 확인으로만 확정합니다.
-운영 스위치와 롤백: `KORAIL_BROWSER_CDP_STEALTH`(기본 `true`, 정확한 `true`/`false`만 — 다른 값은
-어댑터 기동을 명시적으로 실패시킨다). 끄는 절차는 `.env`에 `KORAIL_BROWSER_CDP_STEALTH=false` 기록 → 브라우저 어댑터만
-재생성(`docker compose up -d korail-browser-adapter`; compose 값 보간은 `restart`에서 다시 읽히지 않으므로
-`up -d`가 필요하다) → 어댑터 로그에
-`KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH` 확인 순서입니다. 주입 실패 경고
-(`installation failed`/`was not acknowledged`)는 스위치와 무관한 fail-open이며 어느 쪽이든 보호 판정 규칙은
-동일합니다. 잔여 위험(known_risks, 미해결로 기록): 정화 래퍼 자체는 `Function.prototype.toString`으로
-구분될 수 있고 `window.__railwaitStealthInstalled` 표시가 남으며, 페이지 내부 `eval` 출처 스택까지
-프레임이 제거될 수 있습니다. 이 스텔스는 오판별 신호 정리일 뿐이며 보호 응답 대응(중단·쿨다운·공식
-채널 안내)과 그 정책은 그대로 적용됩니다.
-로그인 진단 모드(`KORAIL_BROWSER_LOGIN_DIAG`, 기본 `false`, 정확한 `true`/`false`만 — 다른 값은
-어댑터 기동 실패): 배포본에서도 macro_err1이 남는 원인을 가리기 위해, `true`일 때만 ① Document-start
-주입 직후(현재 문서 기준) ② 로그인 본 페이지 이동 직후 ③ 로그인 페이지 이동 직후(이 지점의 채증
-evaluate가 스텔스 소스를 한 번 더 evaluate하므로, 문서-시작 주입이 새 내비게이션에만 적용돼
-로그인 문서를 놓친 경우에도 접근자가 즉시 설치됩니다) ④ 제출 직전 ⑤ 거부 시점에
-`KORAIL LOGIN DIAG stack-stealth stage=<단계> <JSON>` 정보 로그를 남깁니다. JSON은 설치 플래그,
-벤더 트랩 호출 카운터(`Error.prepareStackTrace` 래퍼가 세는 값), 현재 `Error.prepareStackTrace`의
-소유 식별자(래퍼가 벤더 함수를 감싼 것인지 등), 스택 상단 5프레임 샘플(빈 URL/isEval 표기 포함)이며
-비밀값은 들어가지 않습니다. 켜는 절차는 `.env`에 `KORAIL_BROWSER_LOGIN_DIAG=true` 기록 → 어댑터만
-재생성(`up -d`) → 실로그인 1회 채증 → 반드시 `false`로 되돌리고 다시 재생성입니다. 기본 `false`에서는
-채증용 evaluate 명령을 하나도 보내지 않으므로 로그인 경로가 기존과 동일합니다. 채증 evaluate 자체가
-CDP 프레임을 잠시 만들므로 진단 중 채증 지점의 스택 샘플에만 영향을 줍니다.
+- **제거 — `KORAIL_BROWSER_CDP_STEALTH`:** Compose와 `.env.example`에서 빠졌습니다. 기존 `.env`나
+  프로세스 환경에 남은 값은 무시합니다. 이 키를 바꿔도 경고나 기동 오류가 나지 않으며 동작도 바뀌지 않습니다.
+- **고정 — 문서 시작 등록 비활성:** Pydoll은 문서 시작 스크립트를 등록하거나 회수하지 않으며 탭별 등록
+  식별자도 추적하지 않습니다. 기존 비활성 INFO 문구는 예전 로그와 같은 기준으로 검색할 수 있도록 남겼습니다.
+  이 기록은 폐기한 환경변수를 읽었다는 뜻이 아닙니다.
+- **유지 — 현재 문서 로그인 진단:** `KORAIL_BROWSER_LOGIN_DIAG`는 로그 표시만 바꾸는 설정이 아닙니다.
+  켜면 새 탭이나 로그인 페이지 이동 후, 제출 직전과 제출 실패 등에서 현재 문서에 진단용 코드를 실행하고
+  `KORAIL LOGIN DIAG stack-stealth` INFO를 남깁니다. 기본값 `false`에서는 이 추가 진단을 실행하지 않지만,
+  별도의 페이지 환경·설치 프로브와 기존 포렌식은 유지합니다. 진단 결과를 인증이나 보호 해제의 근거로 쓰지 않습니다.
+
+문제를 조사할 때는 기존 마스킹 로그와 격리 테스트부터 확인합니다. 추가 진단은 리드가 승인한 범위에서만
+한시적으로 사용합니다. 설정을 바꾸기 전에 승인 범위를 확인하고, 변경 후에는
+`docker compose -f compose.yml --profile experimental-rail config --quiet`로 설정을 검증합니다. 환경변수
+변경은 승인된 절차에서 어댑터를 재생성해야 반영됩니다. 단순 재시작으로는 새 값을 읽지 않습니다. 추가 진단이
+끝나면 승인된 이전 설정으로 복원합니다. 진단을 위해 실제 로그인 제출을 반복하거나 대기 시간을 건너뛰지 않습니다.
 
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서
@@ -1472,10 +1444,9 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
-DynaPath 랩퍼 설치 상태 채증(카드 t_b439f1cc, 채증 전용 — 인증 판정·재시도 간격을 바꾸지 않음)은
-로그인 경로에서 두 로그를 남깁니다. 운영 A/B(12-01 03:31, 스텔스·진단 모두 꺼짐)에서도 로그인 POST의
-`x-dynapath-deferred`가 request·response 모두 `missing`이면 남은 갈림길은 ① 랩퍼가 우리 세션에 설치조차
-안 됨 또는 ② 설치됐으나 로그인 요청이 장식 조건을 통과하지 못함뿐이고, 이 두 로그가 그 분기를 가릅니다.
+DynaPath 설치 상태는 자산 저널과 설치 프로브에서 각각 확인합니다. 아래 두 기록은 로그인 문제를 조사할
+때만 사용하며 인증 판정이나 재시도 간격에는 영향을 주지 않습니다. `x-dynapath-deferred`가 없다는 사실만으로
+래퍼 설치 여부나 로그인 실패를 판단하지 않습니다.
 
 `KORAIL dynapath asset journal flow=... payload=...` — 두 로그인 내비게이션 동안만
 `Network.requestWillBeSent`를 수동적으로 청취하고 URL **경로**에 `dyna`가 포함된 요청(최대 24건, 도착
@@ -2455,6 +2426,13 @@ GitHub Actions에서는 Ubuntu에서 Bash 구문, `ops.sh config`, 운영 명령
 ### 전체 API pytest는 컨테이너 러너 기준 (make verify-api-container)
 
 API 전체 테스트 검증은 컨테이너 러너(`make verify-api-container`)를 기준으로 합니다. `apps/api/Dockerfile.test`는 검증 전용 이미지로, pytest의 `test`·`browser` extra 의존성과 `uv.lock`이 잠근 Playwright 1.55.0 Chromium 바이너리, Pydoll fixture용 Google Chrome stable을 이미지에 굽고, 컨테이너 안에서 `pytest -n auto --dist loadfile`로 전체 스위트를 돌립니다. 호스트에 uv나 Playwright 브라우저가 없어도 동작하며(호스트 의존 0), 컨테이너는 네트워크 없이(`--network none`) 띄우므로 fixture·mock만 사용하고 철도 실계정에 접촉하지 않습니다. 이 이미지는 검증 전용이고 배포 산출물이 아니며, 운영 런타임 이미지(`Dockerfile`)와 브라우저 사이드카(`Dockerfile.browser`) 레이어는 그대로입니다. ruff·format ratchet·mypy는 기존 호스트 `make verify-api` 경로를 유지합니다. 통합 브랜치와 워크트리 어디서나 저장소 루트 컨텍스트로 같은 이미지를 빌드합니다.
+
+유지보수 환경에서 `~/.hermes/scripts/korail-test-container.sh`를 쓸 때는 `--worktree` 뒤에 저장소 아래
+`.worktrees/`에 있는 작업 디렉터리의 절대 경로를 지정합니다. 해당 디렉터리의 API 소스·테스트와
+`compose.yml`·`.env.example`을 읽기 전용으로 마운트합니다. 선별 검증에는 `tests/…` 경로와 pytest 옵션을
+넘기고, 테스트 인자를 생략하면 전체 스위트를 실행합니다. 컨테이너에서 외부 네트워크나 철도 실계정을
+쓰지 않습니다. 로그인 설정은 [체크리스트의 선별 명령](../CHECKLIST.md#로그인-진단-정리-회귀-검증)으로
+확인할 수 있습니다.
 
 호스트 `make verify-api`의 pytest는 호스트에 설치된 uv와 Playwright 브라우저에 의존합니다. Chromium 바이너리가 없는 호스트에서는 브라우저 자동화·공지 조회 테스트군이 환경 이유로 실패·오류가 나므로, 호스트 실행 pytest는 부분 검증으로만 취급합니다. "전체 pytest 통과"를 보고하려면 컨테이너 러너 결과를 함께 확인합니다.
 

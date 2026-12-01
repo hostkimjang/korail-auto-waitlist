@@ -1251,16 +1251,32 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 상세한 공개 전 점검은 [공개 릴리스 체크리스트](docs/PUBLIC_RELEASE_CHECKLIST.md)에서 관리합니다.
 
+## 로그인 진단 정리 회귀 검증
+
+- [x] 환경변수 제거(t_9a0dacd9): 폐기한 문서 시작 스위치가 예시 설정과 Compose에 없으며, 환경에 남아
+  있어도 무시하는 계약을 확인했습니다.
+- [x] 문서 시작 등록 동작 비활성 고정(t_9a0dacd9): 탭 시작·교체·종료 때 등록·회수 명령을 보내지 않으며,
+  탭별 등록 식별자를 추적하지 않습니다.
+- [x] `KORAIL_BROWSER_INPUT_HUMANIZED`의 기본값과 입력 경로 복귀, `KORAIL_BROWSER_LOGIN_DIAG`의 기본값과
+  켜고 끌 때의 동작, 보호 응답 뒤 추가 제출 금지를 부모 작업의 격리 테스트에서 확인했습니다.
+  기존 페이지 환경·설치 프로브, 자산·탐색 저널, 헤더·응답 분류와 로그 마스킹은 유지했습니다.
+
+설정과 탭·입력 계약을 선별 검증하려면 저장소 루트에서 다음 명령을 사용합니다. 전체 검증은
+`make verify-api-container`를 사용합니다. 두 명령 모두 실제 철도 계정과 운영 서비스를 사용하지 않습니다.
+
+```bash
+~/.hermes/scripts/korail-test-container.sh --worktree "$PWD" \
+  tests/test_korail_pydoll_chromium_lifecycle.py \
+  tests/test_korail_pydoll_cdp_stealth_contract.py \
+  tests/test_korail_pydoll_login_driver.py \
+  tests/test_korail_pydoll_login_input_humanization.py \
+  tests/test_korail_sidecar_runtime.py -q
+```
+
 ## 운영 환경에서 확인할 항목
 
-- [ ] CDP 스텔스(`KORAIL_BROWSER_CDP_STEALTH`) 배포 전 게이트: [안전 원칙](docs/POLICY_AND_SAFETY.md#자동화와-보호-조치)의
-  사용자 승인 문구(사용자와 같은 수준의 브라우저 행동·스텔스는 허용, 금지 대상은 사용자 행동과 다른 과잉 반복)가
-  확정·병합된 번들만 배포한다. 롤백은 `.env`를 `false`로 되돌리는 것 1줄이며 절차는
-  [운영 안내의 철도 계정](docs/OPERATIONS.md#철도-계정) 참조
-- [ ] `KORAIL_BROWSER_INPUT_HUMANIZED=true` 배포 뒤 실제 로그인 제출이 휴먼화된 CDP 입력 경로(문자당 키
-  지터·Shift 물리 입력·곡선 마우스 경로)로 `marker_code_8002` 없이 통과하는지 확인. 이벤트 순서·간격은
-  mock CDP 계약 테스트로 고정됐지만 운영사 봇 판정 해제는 실로그인 채증 전이며, 회귀 시 같은 값의 `false`로
-  되돌릴 수 있음
+- [ ] 진단 정리 변경은 배포 대기: 리드가 승인된 배포를 마친 뒤 서비스 상태와 기존 보호·대기 정책을
+  확인합니다. 이 변경으로 실제 로그인을 검증하지 않았으며, 점검만을 위한 추가 로그인·좌석 요청은 보내지 않습니다.
 - [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
 - [ ] 재배포 뒤 실제 사용 기기의 브라우저와 설치형 PWA에서 푸터 릴리스 버전이 새 값으로 바뀌는지 확인
@@ -1649,22 +1665,9 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
   재현. OS의 빈 loopback 포트를 명시하고 Windows 관련 766건·strict mypy 172개 파일 및 Linux의
   점유 포트 회피 계약 검증 통과. 실제 Chromium 2개의 PID·포트·target 분리와 한쪽 종료 후 다른 쪽의
   CDP 응답 유지, 최종 프로세스·listener 정리 확인. CI 시간 초과와의 직접 인과관계는 미확정
-- [x] CDP 스텔스(t_58223c04): 격리 Chromium과 loopback mock의 `Error.prepareStackTrace` 트랩으로
-  발신 로그 대비 검증. 수정 전 연결은 evaluate 예외 직렬화 때 빈 스크립트 URL 프레임을 트랩에
-  남기고(발동), 수정 후 Document-start 정화 스크립트는 페이지 URL 프레임만 남깁니다(미발동). evaluate
-  예외 프레임 0건, 탭 회전 때 remove/re-add 회수, 로그인 경로 `Runtime.enable`·`Log.enable` 미발송
-  계약을 pytest(mock 전용, 철도 무접촉)로 고정. 컨테이너 전체 스위트와 ruff·mypy 통과
-- [x] CDP 스텔스 리뷰 보완(t_58223c04): `KORAIL_BROWSER_CDP_STEALTH`(기본 켬, `.env`에 `false` 기록 후
-  어댑터 재생성으로 무력화; compose가 어댑터 컨테이너로 값을 전달) 운영 스위치 + 롤백 절차(OPERATIONS)와
-  잔여 위험(래퍼 toString 지문·`__railwaitStealthInstalled` 표시·eval 프레임 과잉 제거) 기록,
-  보호 응답 시 단일 제출·승인 시그니처 유지 mock 회귀 계약 추가. POLICY 개정 문구('사용자와 같은
-  행동은 허용' 원칙)는 문서 카드 t_fb19d3ae 소관으로 이 브랜치는 POLICY_AND_SAFETY.md를 수정하지 않음
-- [x] 로그인 진단 모드(t_79b108be): 배포본(8a2006b)에서도 macro_err1이 남는 원인을 구분하기 위한
-  `KORAIL_BROWSER_LOGIN_DIAG`(기본 false, 어댑터 재생성으로 반영) 추가. 주입 성공 로그 1줄 상시화 +
-  진단 시 5개 지점(주입 직후/본 페이지·로그인 페이지 이동 후/제출 직전/거부 시)의 설치 여부와
-  트랩 카운터·스택 샘플·`prepareStackTrace` 소유 식별자 채증(mock 회귀에서 이동·채증 후 카운터 0
-  실측, 채증 evaluate가 즉시 설치를 겸해 문서-시작 주입 누락 경로도 교정). 실로그인 diag 채증
-  결과 해석과 배포 반영은 리드 진행 후 CHECKLIST 운영 확인 항목으로 남긴다
+- [x] 문서 시작 스크립트 등록과 후속 진단(t_58223c04, t_79b108be): 당시에는 격리 테스트로 검증했습니다.
+  이후 문서 시작 등록·회수 기능은 폐기했고, 선택형 진단은 현재 문서에만 적용합니다.
+  현행 설정과 계약은 [로그인 진단 정리 회귀 검증](#로그인-진단-정리-회귀-검증)을 참고하세요.
 - [x] 로그인 페이지 리로드 채증(t_fe9a7c4b): 배포본 prewarm-login의 `login_input_mismatch`/
   `page_load_failed` 반복(로그인 탭 준비 후 ~29초, marker 8002 없음, POST 없음) 원인을 구분할 채증으로
   `failure_layer=page_load_failed`일 때만 남는 `KORAIL login page load forensics` 로그 1줄 추가(채증 전용,

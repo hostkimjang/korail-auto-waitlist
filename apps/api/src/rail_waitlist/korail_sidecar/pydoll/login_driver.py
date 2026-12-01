@@ -589,15 +589,6 @@ class PydollLoginDomDriver:
             owner.observed_err_codes() if owner is not None else (),
             screenshot if screenshot is not None else "unavailable",
         )
-
-    async def _capture_current_login_page(self) -> str | None:
-        return await capture_login_protection_screenshot(
-            evaluate=lambda script: self._execute_script(
-                script, return_by_value=True, await_promise=True, timeout=2000
-            ),
-            execute_command=self._execute_command,
-            event_logger=self._event_logger,
-        )
         status_text = length_text = code_text = "unavailable"
         try:
             body_read = tuple(
@@ -632,6 +623,14 @@ class PydollLoginDomDriver:
                 code_text if code_text != "<unavailable>" else "unavailable",
             )
 
+    async def _capture_current_login_page(self) -> str | None:
+        return await capture_login_protection_screenshot(
+            evaluate=lambda script: self._execute_script(
+                script, return_by_value=True, await_promise=True, timeout=2000
+            ),
+            execute_command=self._execute_command,
+            event_logger=self._event_logger,
+        )
     def _log_submission_terminal(
         self,
         authenticated: bool,

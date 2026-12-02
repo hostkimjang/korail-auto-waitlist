@@ -32,6 +32,8 @@ export interface CreateInitialNewWaitFormOptions {
   automaticReservation: AutomaticReservationAvailability | null;
   /** Empty means "not observed yet" and never changes the default policy. */
   providerRuntimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
+  /** Observed holds whose release is unconfirmed; they keep blocking until re-observed. */
+  providerUnresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   demoOriginNodeId: string | null;
   demoDestinationNodeId: string | null;
   now: Date;
@@ -43,6 +45,8 @@ export interface ToggleNewWaitProviderOptions {
   automaticReservation: AutomaticReservationAvailability | null;
   /** Empty means "not observed yet" and never changes the default policy. */
   providerRuntimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
+  /** Observed holds whose release is unconfirmed; they keep blocking until re-observed. */
+  providerUnresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   reservationPolicyManuallySelected: boolean;
 }
 
@@ -138,6 +142,7 @@ export function createInitialNewWaitForm({
   providerAccounts,
   automaticReservation,
   providerRuntimeStatuses = [],
+  providerUnresolvedProtectionHolds = [],
   demoOriginNodeId,
   demoDestinationNodeId,
   now,
@@ -159,7 +164,13 @@ export function createInitialNewWaitForm({
     channels: ["web_push", "telegram"],
     reservationPolicy: demo
       ? "notify_only"
-      : defaultReservationPolicy(["KORAIL"], providerAccounts, automaticReservation, providerRuntimeStatuses),
+      : defaultReservationPolicy(
+        ["KORAIL"],
+        providerAccounts,
+        automaticReservation,
+        providerRuntimeStatuses,
+        providerUnresolvedProtectionHolds,
+      ),
   };
 }
 
@@ -209,6 +220,7 @@ export function toggleNewWaitProvider(
     providerAccounts,
     automaticReservation,
     providerRuntimeStatuses = [],
+    providerUnresolvedProtectionHolds = [],
     reservationPolicyManuallySelected,
   }: ToggleNewWaitProviderOptions,
 ): NewWaitForm {
@@ -217,7 +229,13 @@ export function toggleNewWaitProvider(
     : [...form.providers, provider];
   const defaultPolicy = demo
     ? "notify_only"
-    : defaultReservationPolicy(selected, providerAccounts, automaticReservation, providerRuntimeStatuses);
+    : defaultReservationPolicy(
+      selected,
+      providerAccounts,
+      automaticReservation,
+      providerRuntimeStatuses,
+      providerUnresolvedProtectionHolds,
+    );
   const reservationPolicy = reservationPolicyManuallySelected
     && !(form.reservationPolicy === "reserve_once_before_payment" && defaultPolicy === "notify_only")
     ? form.reservationPolicy

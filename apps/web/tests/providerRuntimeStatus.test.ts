@@ -5,10 +5,14 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
-  isRuntimeLocalReuseWindowOpen,
-  isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
 } from "../src/features/settings/providerRuntimeStatus";
+// The reuse verdicts are single-owner in the neutral guard module now; these
+// tests keep exercising them through the settings-facing scenario fixtures.
+import {
+  isRuntimeLocalReuseWindowOpen,
+  isRuntimeReusableForCredential,
+} from "../src/shared/lib/providerProtection";
 
 const readyRuntime: ProviderRuntimeStatus = {
   provider: "KORAIL",

@@ -37,6 +37,14 @@ const protectionHeldRuntime = {
   nextLoginAttemptSeconds: 900,
 };
 
+// 수요 소멸 fixture: the last pending watch work for this provider ended, so the
+// server schedules no automatic login retry (`next_login_attempt_seconds` absent)
+// while the hold stays until an explicit confirmation lifts it.
+const protectionHeldWithoutDemand = {
+  ...protectionHeldRuntime,
+  nextLoginAttemptSeconds: null,
+};
+
 describe("reservation policy control", () => {
   it("defaults an authenticated selected provider to per-episode automatic reservation", () => {
     expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn)).toBe(true);
@@ -55,38 +63,60 @@ describe("reservation policy control", () => {
       .toBe(false);
     expect(defaultReservationPolicy(["KORAIL"], [configuredKorail], reservationOn, [protectionHeldRuntime]))
       .toBe("notify_only");
-    // A reusable session of the current credential generation wins over the hold.
+    // Review #270 (관점2): the server keeps the halt until a login succeeds, so a
+    // same-generation READY session must not lift the hold here first — only an
+    // explicitly reported `protectionHalted=false` reading releases it.
     expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [
-      { ...protectionHeldRuntime, state: "ready", credentialGeneration: "1", locallyReusable: true },
-    ])).toBe(true);
-    // Unknown runtime status (no observation) never blocks.
+      {
+        ...protectionHeldRuntime,
+        state: "ready",
+        credentialGeneration: "1",
+        locallyReusable: true,
+        prewarmOutcome: "authenticated" as const,
+      },
+    ])).toBe(false);
+    // Unknown runtime status (never observed) never blocks.
     expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [])).toBe(true);
+  });
+
+  it("keeps an observed hold blocking while the release is unconfirmed", () => {
+    // A failed poll empties the status list; the ledger keeps the hold until a
+    // successful read confirms the release, so the gate must stay closed.
+    expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [], ["KORAIL"]))
+      .toBe(false);
+    expect(defaultReservationPolicy(["KORAIL"], [configuredKorail], reservationOn, [], ["KORAIL"]))
+      .toBe("notify_only");
+    // A first-time unobserved provider (empty ledger) stays optimistic.
+    expect(canReserveAutomatically(["KORAIL"], [configuredKorail], reservationOn, [], [])).toBe(true);
   });
 
   it("downgrades an in-flight registration to notify-only only while a hold is observed", () => {
     expect(registrationPolicyForProtection(
-      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [protectionHeldRuntime],
+      "reserve_once_before_payment", ["KORAIL"], [protectionHeldRuntime],
     )).toBe("notify_only");
-    // A reusable session of the current credential generation keeps the chosen policy.
+    // A reusable session of the current generation no longer outranks the hold
+    // (server-first release contract, review #270).
     expect(registrationPolicyForProtection(
       "reserve_once_before_payment",
       ["KORAIL"],
-      [configuredKorail],
       [{ ...protectionHeldRuntime, state: "ready", credentialGeneration: "1", locallyReusable: true }],
-    )).toBe("reserve_once_before_payment");
+    )).toBe("notify_only");
     // A hold on a provider outside the registration's selection leaves the policy alone.
     expect(registrationPolicyForProtection(
       "reserve_once_before_payment",
       ["KORAIL"],
-      [configuredKorail],
       [{ ...protectionHeldRuntime, provider: "SRT" as const }],
     )).toBe("reserve_once_before_payment");
+    // A hold whose release is unconfirmed (failed poll) downgrades resubmissions too.
+    expect(registrationPolicyForProtection(
+      "reserve_once_before_payment", ["KORAIL"], [], ["KORAIL"],
+    )).toBe("notify_only");
     // Unknown runtime status (no observation) never blocks.
     expect(registrationPolicyForProtection(
-      "reserve_once_before_payment", ["KORAIL"], [configuredKorail], [],
+      "reserve_once_before_payment", ["KORAIL"], [],
     )).toBe("reserve_once_before_payment");
     // The guard only downgrades; notify-only never upgrades back.
-    expect(registrationPolicyForProtection("notify_only", ["KORAIL"], [configuredKorail], [])).toBe(
+    expect(registrationPolicyForProtection("notify_only", ["KORAIL"], [])).toBe(
       "notify_only",
     );
   });
@@ -105,7 +135,49 @@ describe("reservation policy control", () => {
     if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
     expect(automaticButton.disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
+    // A scheduled retry exists in this fixture, so the retry note may say so…
+    expect(screen.getByText(/예약된 다음 로그인 시도가 있어 자동으로 다시 로그인하려 합니다/)).toBeTruthy();
+    // …but the release always comes from explicit confirmation, never a blind retry promise.
+    expect(screen.getByText(/명시적으로 확인한 뒤 이 옵션을 다시 고르세요/)).toBeTruthy();
     expect(screen.queryByText(/계정 로그인을 확인/)).toBeNull();
+  });
+
+  it("promises no automatic relogin when the hold has no scheduled demand left", () => {
+    render(<ReservationPolicyControl
+      value="notify_only"
+      selectedProviders={["KORAIL"]}
+      accounts={[configuredKorail]}
+      automaticReservation={reservationOn}
+      runtimeStatuses={[protectionHeldWithoutDemand]}
+      onChange={vi.fn()}
+    />);
+
+    const automaticButton = screen.getByRole("button", { name: /자동 예매/ });
+    if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
+    expect(automaticButton.disabled).toBe(true);
+    expect(screen.getByText(/서버에 예약된 자동 로그인 시도가 없어 자동 재로그인이 예약되지 않았습니다/)).toBeTruthy();
+    expect(screen.getByText(/로그인 확인 저장을 마쳐 명시적으로 확인한 뒤/)).toBeTruthy();
+    // The unconditional "서버가 잠시 뒤 자동으로 다시 로그인하며" promise is gone.
+    expect(screen.queryByText(/잠시 뒤 자동으로 다시 로그인/)).toBeNull();
+  });
+
+  it("keeps the option blocked from the unconfirmed-hold ledger while statuses are empty", () => {
+    render(<ReservationPolicyControl
+      value="notify_only"
+      selectedProviders={["KORAIL"]}
+      accounts={[configuredKorail]}
+      automaticReservation={reservationOn}
+      runtimeStatuses={[]}
+      unresolvedProtectionHolds={["KORAIL"]}
+      onChange={vi.fn()}
+    />);
+
+    const automaticButton = screen.getByRole("button", { name: /자동 예매/ });
+    if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
+    expect(automaticButton.disabled).toBe(true);
+    expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
+    // Statuses are gone with the failed poll, so no retry-schedule claim is made.
+    expect(screen.getByText(/자동 재로그인이 예약되지 않았습니다/)).toBeTruthy();
   });
 
   it("defaults to notifications while the installation switch is off or unknown", () => {

@@ -257,8 +257,9 @@ describe("rail provider account settings", () => {
     expect(headerStatus.classList.contains("is-warning")).toBe(true);
     expect(card.queryByText("마지막 확인: 로그인 성공")).toBeNull();
 
-    // A reusable session of the current account wins, so the stored login
-    // success is shown again exactly like the runtime presentation contract.
+    // Review #270 (관점2): a same-generation READY session no longer lifts the
+    // halt here first — the server keeps it until a login succeeds, so the
+    // header keeps the hold pending while the payload still reports the halt.
     rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
       ...held,
       state: "ready",
@@ -268,8 +269,66 @@ describe("rail provider account settings", () => {
       localReuseRemainingSeconds: 120,
       prewarmOutcome: "authenticated",
     }]} />);
+    expect(card.getByText("운영사 보호 대기 · 로그인 확인 보류")).toBeTruthy();
+    expect(card.queryByText("마지막 확인: 로그인 성공")).toBeNull();
+
+    // An explicit release reading (protectionHalted=false) restores the stored
+    // login success exactly like the runtime presentation contract.
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+      ...held,
+      state: "ready",
+      credentialGeneration: "1",
+      locallyReusable: true,
+      lastVerifiedAgeSeconds: 5,
+      localReuseRemainingSeconds: 120,
+      prewarmOutcome: "authenticated",
+      protectionHalted: false,
+      nextLoginAttemptSeconds: null,
+    }]} />);
     const restored = card.getByText("마지막 확인: 로그인 성공");
     expect(restored.classList.contains("is-empty")).toBe(true);
     expect(card.queryByText("운영사 보호 대기 · 로그인 확인 보류")).toBeNull();
+  });
+
+  it("keeps an observed hold pending in the header while the status poll is unavailable", () => {
+    const account = {
+      provider: "KORAIL" as const,
+      configured: true,
+      enabled: true,
+      loginMethod: "membership_number" as const,
+      maskedLoginId: "ra***er",
+      credentialVersion: 1,
+      lastAuthStatus: "authenticated" as const,
+      lastAuthenticatedAt: "2026-10-01T10:00:00+09:00",
+      updatedAt: "2026-10-01T10:00:00+09:00",
+    };
+    // Review #270 (관점3a): the poll failed after a halt was observed — the
+    // status list is empty, but the unconfirmed release must keep the badge
+    // pending and say so in the panel.
+    const { rerender } = render(<ProviderAccountSettings
+      accounts={[account]}
+      runtimeStatuses={[]}
+      runtimeStatusLoadState="unavailable"
+      unresolvedProtectionHolds={["KORAIL"]}
+      onSave={vi.fn()}
+      onDelete={vi.fn()}
+    />);
+    const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(card.getByText("운영사 보호 대기 · 로그인 확인 보류")).toBeTruthy();
+    expect(card.getByText(/관측된 운영사 보호 정지는 해제 확인 전까지 유지하며/)).toBeTruthy();
+    expect(card.queryByText(/다시 조회될 때까지 재사용 가능으로 판단하지 않습니다/)).toBeNull();
+
+    // Without an observed hold the generic unavailable wording stays unchanged.
+    rerender(<ProviderAccountSettings
+      accounts={[account]}
+      runtimeStatuses={[]}
+      runtimeStatusLoadState="unavailable"
+      unresolvedProtectionHolds={[]}
+      onSave={vi.fn()}
+      onDelete={vi.fn()}
+    />);
+    const plainCard = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(plainCard.getByText(/다시 조회될 때까지 재사용 가능으로 판단하지 않습니다/)).toBeTruthy();
+    expect(plainCard.queryByText("운영사 보호 대기 · 로그인 확인 보류")).toBeNull();
   });
 });

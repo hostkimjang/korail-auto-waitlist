@@ -3,10 +3,7 @@ import { CheckCircle, CreditCard, Info } from "@phosphor-icons/react";
 import type { ProviderAccount, RailProvider } from "../../api/providerAccounts";
 import type { AutomaticReservationAvailability } from "../../api/providerCapabilities";
 import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
-import {
-  currentCredentialVersionOf,
-  protectionRequiresLogin,
-} from "../../shared/lib/providerProtection";
+import { protectionRequiresLogin } from "../../shared/lib/providerProtection";
 import {
   canReserveAutomatically,
   providersNeedingAccountLogin,
@@ -19,9 +16,25 @@ export interface ReservationPolicyControlProps {
   selectedProviders: ReadonlyArray<RailProvider>;
   accounts: ReadonlyArray<ProviderAccount>;
   automaticReservation: AutomaticReservationAvailability | null;
-  /** Live runtime statuses; an empty list means "not observed" and never blocks. */
+  /** Live runtime statuses; an empty list alone means "not observed" and never blocks. */
   runtimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
+  /**
+   * Holds observed earlier whose release a failed poll could not confirm. They
+   * keep the option blocked even while `runtimeStatuses` is temporarily empty.
+   */
+  unresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   onChange: (value: ReservationPolicy) => void;
+}
+
+function heldProtectionStatuses(
+  selectedProviders: ReadonlyArray<RailProvider>,
+  runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus>,
+  unresolvedHolds: ReadonlyArray<RailProvider>,
+): RailProvider[] {
+  return selectedProviders.filter((provider) => protectionRequiresLogin(
+    runtimeStatuses.find((item) => item.provider === provider),
+    unresolvedHolds.includes(provider),
+  ));
 }
 
 // Signing in cannot help while the installation switch is off, so that reason comes first.
@@ -32,6 +45,7 @@ function unavailableReason(
   accounts: ReadonlyArray<ProviderAccount>,
   automaticReservation: AutomaticReservationAvailability | null,
   runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus>,
+  unresolvedHolds: ReadonlyArray<RailProvider>,
 ): string {
   if (automaticReservation === null) {
     return "이 설치의 자동 예매 설정을 아직 확인하지 못했습니다. 확인되면 이 옵션을 고를 수 있습니다.";
@@ -40,14 +54,21 @@ function unavailableReason(
   if (switchedOff.length > 0) {
     return `이 설치는 ${switchedOff.join(" · ")} 자동 예매가 꺼져 있어 알림만 받을 수 있습니다. 설치한 컴퓨터에서 railwait configure reservation on으로 켤 수 있습니다.`;
   }
-  const held = selectedProviders.filter((provider) => protectionRequiresLogin(
-    runtimeStatuses.find((item) => item.provider === provider),
-    currentCredentialVersionOf(accounts.find((item) => item.provider === provider)),
-  ));
+  const held = heldProtectionStatuses(selectedProviders, runtimeStatuses, unresolvedHolds);
   if (held.length > 0) {
-    return `${held.join(" · ")} 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다. 서버가 잠시 뒤 자동으로 다시 로그인하며, 보호가 풀리면 이 옵션을 고를 수 있습니다.`;
+    // The server only retries automatically while scheduled demand exists: with no
+    // pending watch work (수요 소멸) `next_login_attempt_seconds` stays absent, so the
+    // promise "곧 자동으로 다시 로그인합니다" would be false. State the recovery route
+    // from explicit confirmation instead.
+    const scheduled = held.some((provider) => (
+      runtimeStatuses.find((item) => item.provider === provider)?.nextLoginAttemptSeconds != null
+    ));
+    const retryNote = scheduled
+      ? "서버에 예약된 다음 로그인 시도가 있어 자동으로 다시 로그인하려 합니다."
+      : "서버에 예약된 자동 로그인 시도가 없어 자동 재로그인이 예약되지 않았습니다.";
+    return `${held.join(" · ")} 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다. ${retryNote} 보호 해제는 설정 > 철도 계정에서 로그인 확인 저장을 마쳐 명시적으로 확인한 뒤 이 옵션을 다시 고르세요.`;
   }
-  return `${providersNeedingAccountLogin(selectedProviders, accounts, runtimeStatuses).join(" · ")} 계정 로그인을 확인해야 이 옵션을 사용할 수 있습니다.`;
+  return `${providersNeedingAccountLogin(selectedProviders, accounts, runtimeStatuses, unresolvedHolds).join(" · ")} 계정 로그인을 확인해야 이 옵션을 사용할 수 있습니다.`;
 }
 
 export function ReservationPolicyControl({
@@ -56,9 +77,16 @@ export function ReservationPolicyControl({
   accounts,
   automaticReservation,
   runtimeStatuses = [],
+  unresolvedProtectionHolds = [],
   onChange,
 }: ReservationPolicyControlProps) {
-  const canReserve = canReserveAutomatically(selectedProviders, accounts, automaticReservation, runtimeStatuses);
+  const canReserve = canReserveAutomatically(
+    selectedProviders,
+    accounts,
+    automaticReservation,
+    runtimeStatuses,
+    unresolvedProtectionHolds,
+  );
   const automaticSelected = value === "reserve_once_before_payment";
 
   return (
@@ -90,7 +118,7 @@ export function ReservationPolicyControl({
         <p id="reservation-policy-payment-help">결제 필요 알림을 받은 뒤 공식 플랫폼에서 직접 결제하세요. 결제 없이 임시 예약이 끝나면 좌석 감시를 다시 시작하며, 자동 예매 재시도에는 사용자 확인이 필요합니다.</p>
       ) : (
         <p id="reservation-policy-account-help" className="reservation-policy-warning">
-          {unavailableReason(selectedProviders, accounts, automaticReservation, runtimeStatuses)}
+          {unavailableReason(selectedProviders, accounts, automaticReservation, runtimeStatuses, unresolvedProtectionHolds)}
         </p>
       )}
     </fieldset>

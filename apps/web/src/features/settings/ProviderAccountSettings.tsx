@@ -12,12 +12,12 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
-  isRuntimeLocalReuseWindowOpen,
   providerRuntimeStatusPresentation,
   type ProviderRuntimeStatusLoadState,
 } from "./providerRuntimeStatus";
 import {
   currentCredentialVersionOf,
+  isRuntimeLocalReuseWindowOpen,
   isRuntimeReusableForCredential,
   protectionRequiresLogin,
 } from "../../shared/lib/providerProtection";
@@ -27,6 +27,12 @@ export interface ProviderAccountSettingsProps {
   accounts: ReadonlyArray<ProviderAccount>;
   runtimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
   runtimeStatusLoadState?: ProviderRuntimeStatusLoadState;
+  /**
+   * Holds observed earlier whose release a failed runtime-status poll could not
+   * confirm. The badge keeps "보류" while holds are unresolved even though the
+   * status list is temporarily empty; only a re-confirmed release clears it.
+   */
+  unresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   loading?: boolean;
   pendingProvider?: RailProvider | null;
   onSave: (provider: RailProvider, input: ProviderAccountCredentialInput) => Promise<void>;
@@ -137,6 +143,7 @@ export function ProviderAccountSettings({
   accounts,
   runtimeStatuses = [],
   runtimeStatusLoadState,
+  unresolvedProtectionHolds = [],
   loading = false,
   pendingProvider = null,
   onSave,
@@ -235,7 +242,8 @@ export function ProviderAccountSettings({
                 : { label: "상태 확인 전", tone: "pending" as const };
         const runtimeReusable = verifiedRuntimeStatus !== null
           && isRuntimeReusableForCredential(verifiedRuntimeStatus, currentCredentialVersion);
-        const protectionHold = protectionRequiresLogin(verifiedRuntimeStatus, currentCredentialVersion);
+        const holdReleaseUnconfirmed = unresolvedProtectionHolds.includes(provider);
+        const protectionHold = protectionRequiresLogin(verifiedRuntimeStatus, holdReleaseUnconfirmed);
         // The window row reports adapter-local telemetry only. A stale manager verification
         // verdict must not render an open reuse window as unusable.
         const runtimeLocalWindowOpen = verifiedRuntimeStatus !== null
@@ -273,7 +281,11 @@ export function ProviderAccountSettings({
               </div>
               {effectiveRuntimeLoadState === "unavailable" ? (
                 <p className="provider-runtime-status-details">
-                  현재 상주 세션 상태를 확인할 수 없습니다. 다시 조회될 때까지 재사용 가능으로 판단하지 않습니다.
+                  {holdReleaseUnconfirmed ? (
+                    <>현재 상주 세션 상태를 확인할 수 없습니다. 관측된 운영사 보호 정지는 해제 확인 전까지 유지하며, 재사용 가능으로 판단하지 않습니다.</>
+                  ) : (
+                    <>현재 상주 세션 상태를 확인할 수 없습니다. 다시 조회될 때까지 재사용 가능으로 판단하지 않습니다.</>
+                  )}
                 </p>
               ) : verifiedRuntimeStatus ? (
                 verifiedRuntimeStatus.protectionHalted && !runtimeReusable ? (

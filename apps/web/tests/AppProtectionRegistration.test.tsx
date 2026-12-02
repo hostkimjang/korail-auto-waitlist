@@ -31,6 +31,10 @@ interface Harness {
   runtimeCalls: number;
   refreshCalls: number;
   failNextCreateWithExpiredEvidence: boolean;
+  /** One-shot: the next POST /watches answers the server's protection 409. */
+  failNextCreateWithProtectionConflict: boolean;
+  /** One-shot: the next runtime-status read fails (transport error). */
+  failNextRuntimePoll: boolean;
   watchCreates: CreateRequestBody[];
 }
 
@@ -160,6 +164,15 @@ const PROVIDERS_DTO = [
   { provider: "srt", timetable: true, experimental: false, reservation_once: true },
 ];
 
+// 서버(create_application.py)는 보호 중 자동 예매 등록을 409 provider_protection_conflict로
+// 거절한다. 웹의 자동 재시도 계약(domain/apiErrors.ts)은 근거 만료 409 전용이므로
+// 이 응답은 재시도 없이 오류로 surfaced되어야 한다 — 하네스가 서버 동작을 미러링한다.
+const PROTECTION_CONFLICT_DETAIL = {
+  code: "provider_protection_conflict",
+  reason: "protection_halted",
+  message: "코레일 계정이 보호 대기 중이라 자동 예매 등록을 진행할 수 없습니다.",
+};
+
 function createdWatchDto(body: CreateRequestBody | undefined) {
   return {
     id: "watch-protection-1",
@@ -190,6 +203,8 @@ function installHarness(initialProtectionHalted: boolean): Harness {
     runtimeCalls: 0,
     refreshCalls: 0,
     failNextCreateWithExpiredEvidence: false,
+    failNextCreateWithProtectionConflict: false,
+    failNextRuntimePoll: false,
     watchCreates: [],
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -209,6 +224,10 @@ function installHarness(initialProtectionHalted: boolean): Harness {
     if (path.endsWith("/provider-accounts")) return response([KORAIL_ACCOUNT_DTO, SRT_ACCOUNT_DTO]);
     if (path.endsWith("/provider-runtime-status")) {
       harness.runtimeCalls += 1;
+      if (harness.failNextRuntimePoll) {
+        harness.failNextRuntimePoll = false;
+        return response({ detail: "상주 세션 상태를 조회하지 못했습니다." }, 500);
+      }
       return response([korailRuntimeStatus(harness.protectionHalted), SRT_RUNTIME_STATUS]);
     }
     if (path.endsWith("/providers")) return response(PROVIDERS_DTO);
@@ -231,6 +250,14 @@ function installHarness(initialProtectionHalted: boolean): Harness {
             message: "좌석 등록 근거가 만료되었습니다. 좌석 상태를 다시 조회해 주세요.",
           },
         }, 409);
+      }
+      if (harness.failNextCreateWithProtectionConflict) {
+        harness.failNextCreateWithProtectionConflict = false;
+        return response({ detail: PROTECTION_CONFLICT_DETAIL }, 409);
+      }
+      if (harness.protectionHalted && body.reservation_policy === "reserve_once_before_payment") {
+        // 서버 계약 미러링: 보호 중 자동 예매 등록은 409, notify_only는 통과한다.
+        return response({ detail: PROTECTION_CONFLICT_DETAIL }, 409);
       }
       return response(createdWatchDto(body));
     }
@@ -360,5 +387,69 @@ describe("App protection-hold runtime synchronization (new wait)", () => {
 
     expect(harness.watchCreates).toHaveLength(1);
     expect(harness.watchCreates[0]?.reservation_policy).toBe("reserve_once_before_payment");
+  });
+
+  it("관측한 보호 정지 후 상태 조회가 실패해도 정지를 유지하고 재등록에서 notify_only를 보낸다", async () => {
+    const user = userEvent.setup();
+    const harness = installHarness(true);
+    render(<App />);
+    await waitFor(() => expect(harness.runtimeCalls).toBeGreaterThanOrEqual(1));
+
+    clickNav("새 대기");
+    await screen.findByRole("heading", { name: "어디로 떠나세요?" });
+    await waitFor(() => expect(harness.runtimeCalls).toBeGreaterThanOrEqual(2));
+    await openStepTwo(user);
+    expect(automaticOptionButton().disabled).toBe(true);
+
+    // 정지를 관측한 뒤 경계 재조회가 실패한다(홈에서는 폴링하지 않으므로 실패 주입이 결정적).
+    clickNav("홈");
+    harness.failNextRuntimePoll = true;
+    clickNav("새 대기");
+    await screen.findByRole("heading", { name: "어디로 떠나세요?" });
+    await waitFor(() => expect(harness.runtimeCalls).toBeGreaterThanOrEqual(3));
+
+    await openStepTwo(user);
+    // 상태목록은 비었지만 관측된 정지의 해제 미확인 대장이 자동 예매를 계속 막는다.
+    expect(automaticOptionButton().disabled).toBe(true);
+    expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 재로그인이 예약되지 않았습니다/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await screen.findByRole("article", { name: "KTX 901" });
+    await user.click(seatWaitButton("KTX 901", "일반실 취소표 대기"));
+    expect(await screen.findByRole("button", { name: "일반실 대기 취소" })).toBeTruthy();
+
+    // 등록 경계 가드도 같은 대장을 읽어 최초 등록과 근거 회복 재제출 모두 notify_only로 강등한다.
+    expect(harness.watchCreates).toHaveLength(1);
+    expect(harness.watchCreates[0]?.reservation_policy).toBe("notify_only");
+  });
+
+  it("보호 409는 좌석 근거 만료 409와 달리 자동 재조회·재제출 없이 오류로 알려진다", async () => {
+    const user = userEvent.setup();
+    const harness = installHarness(false);
+    render(<App />);
+    await waitFor(() => expect(harness.runtimeCalls).toBeGreaterThanOrEqual(1));
+
+    clickNav("새 대기");
+    await screen.findByRole("heading", { name: "어디로 떠나세요?" });
+    await waitFor(() => expect(harness.runtimeCalls).toBeGreaterThanOrEqual(2));
+    await openStepTwo(user);
+    const automatic = automaticOptionButton();
+    expect(automatic.disabled).toBe(false);
+    if (automatic.getAttribute("aria-pressed") !== "true") await user.click(automatic);
+
+    // 정책 선택 후 제출 직전 보호가 시작된 경쟁: 서버는 보호 409로 거절한다.
+    harness.failNextCreateWithProtectionConflict = true;
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+    await screen.findByRole("article", { name: "KTX 901" });
+    await user.click(seatWaitButton("KTX 901", "일반실 취소표 대기"));
+
+    // 근거 만료라면 자동으로 좌석 재조회 + 재제출되며 watchCreates가 2개가 되지만,
+    // 보호 409는 재시도 계약(domain/apiErrors.ts) 밖이라 POST 1회·재조회 0회로 멈춘다.
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/코레일 계정이 보호 대기 중이라 자동 예매 등록을 진행할 수 없습니다/)).toBeTruthy();
+    expect(harness.watchCreates).toHaveLength(1);
+    expect(harness.watchCreates[0]?.reservation_policy).toBe("reserve_once_before_payment");
+    expect(harness.refreshCalls).toBe(0);
   });
 });

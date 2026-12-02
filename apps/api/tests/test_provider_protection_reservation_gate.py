@@ -29,6 +29,8 @@ from rail_waitlist.domain import (
 from rail_waitlist.models import RailProviderAccount, Watch
 from rail_waitlist.provider_account_management import runtime
 from rail_waitlist.provider_account_management.application import (
+    clear_provider_protection_halt,
+    mark_provider_protection_halt_pending,
     record_provider_protection_halt,
     update_provider_auth_status,
 )
@@ -401,6 +403,82 @@ async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_re
     evidence_id = await _seed_evidence(db_engine)
     response = await client.post("/api/v1/watches", json=_watch_payload(evidence_id))
     assert response.status_code == 201, response.text
+
+
+async def test_fence_only_crash_state_releases_only_through_auth_writes(db_engine) -> None:
+    """울음표만 남은 크래시 창이 영구 차단으로 굳지 않는 해제 조건을 고정한다.
+
+    판정 프로세스가 울음표 커밋 후 쌍 커밋 전에 죽으면(메모리 pending 소실)
+    DB에는 울음표만 남는다: (1) 쌍 기준 `clear_provider_protection_halt`는 매칭되지
+    않아 no-op이고, (2) authenticated 쓰기(prewarm AUTHENTICATED 판정·설정 화면
+    검증 로그인)는 울음표 지움을 제거하고 revision을 회전시키며, (3) 어떤 auth
+    회전도 울음표를 자연 만료시킨다. 방치와 회전을 모두 지나 게이트가 다시 열린다.
+    """
+
+    factory = await _seed_account(db_engine)
+    async with factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        revision = account.credential_version
+        micros = auth_revision_micros(account.updated_at)
+        assert (
+            await mark_provider_protection_halt_pending(
+                session,
+                Provider.KORAIL,
+                expected_credential_version=revision,
+                expected_revision_micros=micros,
+            )
+            is True
+        )
+    async with factory() as session:
+        assert await provider_protection_halted(session, Provider.KORAIL, pending_halts={})
+
+    # (1) 쌍 전용 명시 해제는 울음표만 있는 행에서 매칭 실패 → 울음표 유지(fail-closed).
+    async with factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        cleared = await clear_provider_protection_halt(
+            session,
+            Provider.KORAIL,
+            expected_credential_version=revision,
+            expected_revision_micros=micros,
+            expected_updated_at=account.updated_at,
+        )
+        assert cleared is False
+    async with factory() as session:
+        assert await provider_protection_halted(session, Provider.KORAIL, pending_halts={})
+
+    # (2) 검증 로그인(authenticated 쓰기)이 울음표 지움을 제거하고 게이트를 연다.
+    async with factory() as session:
+        await update_provider_auth_status(session, Provider.KORAIL, "authenticated")
+    async with factory() as session:
+        assert not await provider_protection_halted(session, Provider.KORAIL, pending_halts={})
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.protection_halt_pending_credential_version is None
+        assert account.protection_halt_credential_version is None
+
+    # (3) 다른 세대의 울음표는 회전만으로 저절로 만료된다(청소 쓰기 불요).
+    async with factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        micros = auth_revision_micros(account.updated_at)
+        assert (
+            await mark_provider_protection_halt_pending(
+                session,
+                Provider.KORAIL,
+                expected_credential_version=account.credential_version,
+                expected_revision_micros=micros,
+            )
+            is True
+        )
+    async with factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.updated_at = datetime.now(UTC) + timedelta(seconds=1)
+        await session.commit()
+    async with factory() as session:
+        assert not await provider_protection_halted(session, Provider.KORAIL, pending_halts={})
 
 
 @pytest.mark.parametrize("cancel", [True, False], ids=["cancelled", "expired"])

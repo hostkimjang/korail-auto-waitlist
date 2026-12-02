@@ -1829,7 +1829,12 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   않음), 같은 세대 명시적 해제·검증 로그인은 울음표 지움도 함께 제거, 무수요 자동 재로그인 금지 계약
   유지(회전/회피 케이스 테스트 갱신)
 - [x] 마이그레이션 `0043_protection_halt_fence`(컬럼 2개 + null-페어 CHECK)과 upgrade/downgrade·
-  제약·null 기본 계약 테스트(`tests/test_migration_0043.py`), 스키마 컬럼 집합 단정 갱신
+  제약·null 기본·기존 halt 행 데이터 보존 왕복 계약 테스트(`tests/test_migration_0043.py`),
+  스키마 컬럼 집합 단정 갱신
+- [x] 영구 차단 방지(해제 조건) 고정: 울음표만 남은 크래시 창에서 쌍 전용 명시 해제는 no-op
+  (fail-closed)이고, authenticated 쓰기(프리웜 AUTHENTICATED 판정·설정 화면 검증 로그인)가
+  울음표 지움을 제거하며, 어떤 auth 회전도 울음표를 자연 만료시킴
+  (`tests/test_provider_protection_reservation_gate.py::test_fence_only_crash_state_releases_only_through_auth_writes`)
 - [x] 문서 동기화: `docs/POLICY_AND_SAFETY.md`(두 커밋 계약 문단), `docs/OPERATIONS.md`(울음표 운영
   절차·생성 쿼리 무잠금 경계) 갱신
 - [ ] 배포 후 실 운영 확인: 실제 보호 판정에서 울음표→쌍 수렴 로그(정지 커밋 실패 시 재Persist가

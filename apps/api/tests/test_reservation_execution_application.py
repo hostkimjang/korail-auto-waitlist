@@ -27,6 +27,7 @@ from rail_waitlist.models import (
     WatchTransitionHistory,
 )
 from rail_waitlist.provider_account_management.application import (
+    mark_provider_protection_halt_pending,
     record_provider_protection_halt,
     update_provider_auth_status,
 )
@@ -1939,8 +1940,14 @@ async def test_admission_defer_preserves_existing_unknown_attempts(app) -> None:
         assert all(attempt.outcome == ReservationOutcome.UNKNOWN for attempt in attempts)
 
 
-async def _persist_halted_korail_target(factory):
-    """보호 정지가 영속화된 KORAIL 계정 + SEAT_FOUND 워치를 만들고 target을 반환한다."""
+async def _persist_halted_korail_target(factory, *, fence_only: bool = False):
+    """보호 정지 상태의 KORAIL 계정 + SEAT_FOUND 워치를 만들고 target을 반환한다.
+
+    fence_only=True면 keepalive의 첫 번째 커밋(pending fence)만 영속화된 창을
+    재현한다: 페어와 상태 강등은 아직 DB에 없고 행은 `authenticated`로 남아
+    REPORT #270 관점 1의 원래 구멍(다른 프로세스가 정지를 모르는 상태)을 만든다.
+    """
+
     departure_at = datetime.now(UTC) + timedelta(days=1)
     async with factory() as session:
         account = RailProviderAccount(
@@ -1984,14 +1991,26 @@ async def _persist_halted_korail_target(factory):
         session.add_all([account, watch])
         await session.commit()
         revision_micros = auth_revision_micros(account.updated_at)
-        recorded = await record_provider_protection_halt(
-            session,
-            Provider.KORAIL,
-            expected_credential_version=1,
-            expected_revision_micros=revision_micros,
-        )
-        assert recorded is True
-        await session.commit()
+        if fence_only:
+            # Only the first commit (durable pending fence) succeeded: pair columns
+            # and the provider_blocked demotion are still missing from the DB.
+            marked = await mark_provider_protection_halt_pending(
+                session,
+                Provider.KORAIL,
+                expected_credential_version=account.credential_version,
+                expected_revision_micros=revision_micros,
+            )
+            assert marked is True
+            await session.commit()
+        else:
+            recorded = await record_provider_protection_halt(
+                session,
+                Provider.KORAIL,
+                expected_credential_version=1,
+                expected_revision_micros=revision_micros,
+            )
+            assert recorded is True
+            await session.commit()
         target = ReservationExecutionTarget(
             watch_id=watch.id,
             candidate_id=candidate.id,
@@ -2056,6 +2075,46 @@ async def test_protection_halt_parks_watch_before_reservation_dispatch(app) -> N
         # halt demoted to provider_blocked must still report the protection reason.
         assert "provider_protection_halted_before_reservation" in reasons
         assert "provider_account_not_authenticated_before_reservation" not in reasons
+
+
+async def test_pending_halt_fence_closes_claim_with_zero_dispatch(app) -> None:
+    """커밋 전 창(REPORT #270 관점 1): fence만 커밋돼도 다른 프로세스의 claim은 닫힌다.
+
+    페어와 provider_blocked 강등이 아직 DB에 없고 last_auth_status가
+    `authenticated`로 남아 있어도, 잠긴 계정 읽기가 pending fence를 함께 평가해
+    attempt 청구와 어댑터 호출 0건을 보장한다.
+    """
+
+    adapter = NeverDispatchingKorailAdapter()
+    target = await _persist_halted_korail_target(app.state.test_session_factory, fence_only=True)
+    await execute_reservation(
+        adapter, target, dependencies=dependencies(app.state.test_session_factory)
+    )
+
+    assert adapter.calls == 0
+    async with app.state.test_session_factory() as session:
+        watch = await session.get(Watch, target.watch_id)
+        attempt = await session.scalar(select(ReservationAttempt))
+        account = await session.scalar(
+            select(RailProviderAccount).where(RailProviderAccount.provider == Provider.KORAIL)
+        )
+        assert watch is not None and watch.status is WatchStatus.AUTH_REQUIRED
+        assert attempt is None
+        assert account is not None
+        # The window state is exactly the hole: still `authenticated`, no halt pair.
+        assert account.last_auth_status == "authenticated"
+        assert account.protection_halt_credential_version is None
+        assert account.protection_halt_pending_credential_version == 1
+        reasons = list(
+            (
+                await session.scalars(
+                    select(WatchTransitionHistory.reason).where(
+                        WatchTransitionHistory.watch_id == target.watch_id
+                    )
+                )
+            ).all()
+        )
+        assert "provider_protection_halted_before_reservation" in reasons
 
 
 async def test_reservation_dispatches_again_after_the_protection_halt_clears(app) -> None:

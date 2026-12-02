@@ -77,6 +77,8 @@ def test_migration_0017_adds_provider_accounts_and_reservation_policy(tmp_path, 
             "last_authenticated_at",
             "protection_halt_credential_version",
             "protection_halt_revision_micros",
+            "protection_halt_pending_credential_version",
+            "protection_halt_pending_revision_micros",
             "created_at",
             "updated_at",
         }

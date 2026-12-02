@@ -4,7 +4,9 @@
 1) 보호 정지 중 예약(워치) 생성은 409 provider_protection_halted로 거부,
 2) 보호 페어가 회전/해제되면 같은 요청이 통과한다(상태 전이: 정지→거부, 해제→재개).
 근거: keepalive가 CAS로 기록하는 protection_halt_* 열은 프로세스 공용 상태다.
-판정을 내린 API는 정지 기록이 미확정인 동안에도 생성 요청을 막는다.
+REPORT #270 관점 1: 판정 직후 첫 커밋으로 pending fence가 선행 영속화되므로,
+정지 페어 커밋이 실패·지연되는 동안 판정을 본 적 없는 프로세스(독립 세션 리더)도
+DB만 보고 생성·claim을 닫는다. 판정 API의 메모리 폴백은 fence 커밋 이전 창만 덮는다.
 """
 
 from __future__ import annotations
@@ -314,11 +316,18 @@ async def test_create_is_rejected_after_only_the_halt_commit_fails(
         _fail_next_halt_commit(patch)
         assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
 
-    # Independent, DB-only reader sees the rollback, but the observing API must reject.
+    # Independent, DB-only reader: the pair commit was rolled back, but the durable
+    # pending fence committed first, so even a process that never saw the verdict
+    # (no in-memory pending entry) reads this revision as halted (REPORT #270 item 1).
     async with factory() as session:
-        assert not await provider_protection_halted(session, Provider.KORAIL)
+        assert await provider_protection_halted(session, Provider.KORAIL, pending_halts={}) is True
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None and account.last_auth_status == "not_checked"
+        assert account.protection_halt_credential_version is None
+        assert account.protection_halt_pending_credential_version == 1
+        assert account.protection_halt_pending_revision_micros == auth_revision_micros(
+            account.updated_at
+        )
     payload = _watch_payload(await _seed_evidence(db_engine))
     response = await client.post("/api/v1/watches", json=payload)
     assert response.status_code == 409, response.text
@@ -334,7 +343,12 @@ async def test_create_is_rejected_after_only_the_halt_commit_fails(
     assert verifier.prewarm.await_count == 1
     assert not registry.protection_halt_pending
     async with factory() as session:
-        assert await provider_protection_halted(session, Provider.KORAIL)
+        assert await provider_protection_halted(session, Provider.KORAIL, pending_halts={})
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        # The settled pair replaced the fence atomically in the same statement.
+        assert account.protection_halt_credential_version == 1
+        assert account.protection_halt_pending_credential_version is None
 
 
 async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_read(
@@ -348,6 +362,9 @@ async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_re
         _fail_next_halt_commit(patch)
         assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
     pending = registry.protection_halt_pending[Provider.KORAIL]
+    # The durable fence is what a second process sees during this window.
+    async with factory() as reader:
+        assert await provider_protection_halted(reader, Provider.KORAIL, pending_halts={})
 
     async def rotate_then_record(session, provider, **kwargs):
         assert kwargs["expected_credential_version"] == pending[1]
@@ -361,7 +378,8 @@ async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_re
             await other.commit()
         assert not await record_provider_protection_halt(session, provider, **kwargs)
         # A pending verdict from the old generation must not block the new one,
-        # even before the retry returns and clears the in-memory entry.
+        # even before the retry returns and clears the in-memory entry. The durable
+        # fence expired with the rotation, exactly like the pair would have.
         async with factory() as reader:
             assert not await provider_protection_halted(
                 reader, Provider.KORAIL, pending_halts=registry.protection_halt_pending
@@ -377,6 +395,9 @@ async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_re
         assert account is not None and account.credential_version == pending[1] + 1
         assert account.last_auth_status == "authenticated"
         assert account.protection_halt_credential_version is None
+        # The retired fence may physically remain but binds to the old revision,
+        # so it fences nothing on the new generation (no cleanup rewrite needed).
+        assert account.protection_halt_pending_credential_version == pending[1]
     evidence_id = await _seed_evidence(db_engine)
     response = await client.post("/api/v1/watches", json=_watch_payload(evidence_id))
     assert response.status_code == 201, response.text

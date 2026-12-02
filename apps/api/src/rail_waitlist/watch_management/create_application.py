@@ -174,9 +174,10 @@ async def create_watch(
         Provider.KORAIL,
         Provider.SRT,
     } and await dependencies.provider_protection_halted(session, data.provider):
-        # Unlike claim, this is an unlocked account read. A create admitted before
-        # the halt was visible may still commit; see protection_gate.py for the
-        # pending-verdict fallback and durable-commit boundary.
+        # Unlike claim, this is an unlocked account read. The durable pending fence
+        # closes this gate for every process before the halt pair commits; a create
+        # whose read beat the fence may still commit and is not retroactively
+        # cancelled — see protection_gate.py for the two-commit boundary contract.
         raise WatchCreateProviderProtectionHalted(data.provider)
 
     await dependencies.validate_channel_ids(session, data.notification_channel_ids)

@@ -20,6 +20,9 @@ from .application import (
     update_provider_auth_status,
 )
 from .application import (
+    mark_provider_protection_halt_pending as _mark_provider_protection_halt_pending,
+)
+from .application import (
     mark_provider_session_not_checked as _mark_provider_session_not_checked,
 )
 from .contracts import ProviderCredentials
@@ -675,10 +678,11 @@ async def recover_provider_sessions_once(
         halted = registry.is_protection_halted(revision)
         pending_halt = registry.protection_halt_pending.get(provider)
         if pending_halt is not None:
-            # A halt verdict whose write failed is only fenced in this process until the
-            # pair is durable; re-attempt the revision-bound CAS write on every tick until
-            # another process can see it, a rotation retires the verdict, or a verified
-            # login clears it (t_be9d4470, REPORT #270 item 1).
+            # A halt verdict whose pair write failed is fenced durably by the pending
+            # fence columns for every process while this retry runs; re-attempt both
+            # phases (fence, then revision-bound pair CAS) on every tick until the
+            # pair is durable, a rotation retires the verdict, or a verified login
+            # clears it (t_be9d4470 + t_8aaf64ca, REPORT #270 item 1).
             if account_runtime.protection_halted or pending_halt != revision:
                 registry.protection_halt_pending.pop(provider, None)
             else:
@@ -872,7 +876,10 @@ async def recover_provider_sessions_once(
             ):
                 registry.halt_after_protection_verdict(revision)
                 # Publish before awaiting the write. The API gate can now see this
-                # verdict even if the halt transaction is in flight or rolls back.
+                # verdict even if the halt transaction is in flight or rolls back;
+                # _persist_protection_halt then commits the durable pending fence
+                # first so processes without this registry also close before the
+                # pair itself is durable (REPORT #270 item 1).
                 registry.protection_halt_pending[provider] = revision
                 if await _persist_protection_halt(session_factory, account_runtime, revision):
                     registry.protection_halt_pending.pop(provider, None)
@@ -942,17 +949,33 @@ async def _persist_protection_halt(
 ) -> bool:
     """Persist the halt for the revision a keepalive login saw protection on.
 
-    Returns True when the caller may consider the verdict settled — the write is
-    durable or a revision-bound compare-and-swap proved the verdict stale — and False
-    only when a transient failure left the verdict unpersisted. The caller then keeps
-    it in ``protection_halt_pending`` and the recovery tick re-attempts until settled:
-    other processes read only the DB pair, so a swallowed write alone would leave
-    their create/submit gates open for that account (REPORT #270 item 1, t_be9d4470).
-    The guarantee point for those gates is the commit of this pair; while a retry is
-    pending this process stays fenced by the in-memory halt and a full database outage
-    already fails those gates closed on their own read.
+    Two phases (REPORT #270 item 1): first commit the durable pending fence so
+    every other process' create and claim gate closes while the halt pair is
+    still unpersisted, then commit the pair — whose statement clears the fence
+    columns, so no gate window opens between the two writes.
+
+    Returns True when the caller may consider the verdict settled — the pair is
+    durable or a revision-bound compare-and-swap on either fence proved the
+    verdict stale — and False only when a transient failure left the verdict
+    unpersisted. The caller then keeps it in ``protection_halt_pending`` and the
+    recovery tick re-attempts both phases until settled; while the pair keeps
+    failing, the durable fence — not this process's memory — is what other
+    processes read, and a full database outage already fails their gates closed
+    on their own read.
     """
     try:
+        async with session_factory() as session:
+            marked = await _mark_provider_protection_halt_pending(
+                session,
+                account_runtime.provider,
+                expected_credential_version=revision[1],
+                expected_revision_micros=revision[2],
+            )
+        if not marked:
+            # A CAS miss settles the verdict even at the fence phase: the revision it
+            # would fence already rotated, so neither phase may fence a newer
+            # generation with this verdict, and a stale fence expires with the row.
+            return True
         async with session_factory() as session:
             await record_provider_protection_halt(
                 session,

@@ -1689,6 +1689,8 @@ async def _halt_row(app):
                     RailProviderAccount.last_auth_status,
                     RailProviderAccount.protection_halt_credential_version,
                     RailProviderAccount.protection_halt_revision_micros,
+                    RailProviderAccount.protection_halt_pending_credential_version,
+                    RailProviderAccount.protection_halt_pending_revision_micros,
                 ).where(RailProviderAccount.provider == Provider.KORAIL)
             )
         ).first()
@@ -1956,11 +1958,12 @@ def _fail_record_writes(monkeypatch, module, *, times: int | None = 1) -> None:
 
 
 async def test_protection_halt_write_failure_retries_until_durable(app, monkeypatch) -> None:
-    """A lost halt write must not leave DB-only gates open past the next tick.
+    """A lost halt write must not leave DB-only gates open past the verdict commit.
 
-    REPORT #270 item 1: the create and submit gates in any process read only the
-    account row, so the session manager re-persists the pending verdict on every
-    recovery tick until the pair is durable and every gate converges to halted.
+    REPORT #270 item 1 (t_8aaf64ca): the pair commit is preceded by a durable
+    pending-fence commit, so every process' create/claim gate reads this revision
+    as halted while the pair keeps failing. The recovery tick re-attempts both
+    phases until the pair is durable and the fence is replaced atomically.
     """
 
     await _seed_watch(app)
@@ -1975,12 +1978,14 @@ async def test_protection_halt_write_failure_retries_until_durable(app, monkeypa
 
     lost = await _halt_row(app)
     assert lost is not None
-    # The window REPORT #270 describes: pair and demotion were both lost (the row only
-    # shows the cold-session not_checked downgrade), so another process' gate reads
-    # this revision as not halted while the fence is memory-only.
+    # The pair and demotion were both lost (the row only shows the cold-session
+    # not_checked downgrade), but the fence phase committed first: another
+    # process' gate already reads this revision as halted while the retry runs.
     assert lost.protection_halt_credential_version is None
     assert lost.last_auth_status == "not_checked"
-    assert await _gate_halted(app) is False
+    assert lost.protection_halt_pending_credential_version == 9
+    assert lost.protection_halt_pending_revision_micros == auth_revision_micros(lost.updated_at)
+    assert await _gate_halted(app) is True
     assert registry.protection_halt_pending[Provider.KORAIL] == (
         Provider.KORAIL,
         9,
@@ -1988,14 +1993,92 @@ async def test_protection_halt_write_failure_retries_until_durable(app, monkeypa
     )
 
     # The next tick re-attempts without waiting for a fresh verdict; the durable pair
-    # then closes the shared gates for every process.
+    # then replaces the fence in the same statement and every gate stays closed.
     assert await _tick(app, verifier, registry) == 0
     durable = await _halt_row(app)
     assert durable is not None
     assert durable.protection_halt_credential_version == 9
     assert durable.last_auth_status == "provider_blocked"
+    assert durable.protection_halt_pending_credential_version is None
+    assert durable.protection_halt_pending_revision_micros is None
     assert await _gate_halted(app) is True
     assert Provider.KORAIL not in registry.protection_halt_pending
+
+
+async def test_halt_pending_fence_failure_keeps_verdict_unsettled_until_both_writes_succeed(
+    app, monkeypatch
+) -> None:
+    """Neither fence phase may be read as a normal not-halted account while failing.
+
+    If even the pending-fence commit fails, the verdict stays pending in the
+    registry (fail-closed for the deciding process) and the recovery tick
+    re-attempts both phases without a new verdict; every process' gate converges
+    to halted as soon as the fence commits, and the pair commit then settles the
+    pending state (REPORT #270 item 1).
+    """
+
+    def fail_phase(name: str, *, times: int | None) -> object:
+        real = getattr(provider_runtime_module, name)
+
+        async def flaky(session, provider, **kwargs):
+            if times is None or counter[0] > 0:
+                if times is not None:
+                    counter[0] -= 1
+                raise RuntimeError("transient write failure")
+            return await real(session, provider, **kwargs)
+
+        counter = [times if times is not None else -1]
+        monkeypatch.setattr(provider_runtime_module, name, flaky)
+        return real
+
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="authenticated")
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    real_mark = fail_phase("_mark_provider_protection_halt_pending", times=None)
+    real_record = fail_phase("record_provider_protection_halt", times=None)
+
+    assert await _tick(app, verifier, registry) == 1
+    lost = await _halt_row(app)
+    assert lost is not None
+    assert lost.protection_halt_credential_version is None
+    assert lost.protection_halt_pending_credential_version is None
+    revision = registry.protection_halt_pending[Provider.KORAIL]
+    assert revision == (Provider.KORAIL, 9, auth_revision_micros(lost.updated_at))
+    # The deciding process keeps its own gates closed from memory while the shared
+    # fence is still unpersisted; the failure is never reinterpreted as no halt.
+    assert registry.is_protection_halted(revision)
+
+    # A retry tick needs no new verdict and no demand (adapter stays untouched).
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+
+    # Once the fence commits again, every process' gate closes even though the
+    # pair write still fails.
+    monkeypatch.setattr(
+        provider_runtime_module, "_mark_provider_protection_halt_pending", real_mark
+    )
+    assert await _tick(app, verifier, registry) == 0
+    fenced = await _halt_row(app)
+    assert fenced is not None
+    assert fenced.protection_halt_pending_credential_version == 9
+    assert fenced.protection_halt_credential_version is None
+    assert await _gate_halted(app) is True
+    assert Provider.KORAIL in registry.protection_halt_pending
+
+    # The final pair commit settles the verdict and replaces the fence atomically.
+    monkeypatch.setattr(provider_runtime_module, "record_provider_protection_halt", real_record)
+    assert await _tick(app, verifier, registry) == 0
+    durable = await _halt_row(app)
+    assert durable is not None
+    assert durable.protection_halt_credential_version == 9
+    assert durable.protection_halt_pending_credential_version is None
+    assert await _gate_halted(app) is True
+    assert Provider.KORAIL not in registry.protection_halt_pending
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
 
 
 async def test_protection_halt_pending_retry_never_fences_a_new_generation(
@@ -2020,6 +2103,10 @@ async def test_protection_halt_pending_retry_never_fences_a_new_generation(
         account.credential_version = 10
         await session.commit()
 
+    # The retired verdict A's durable fence expired with the rotation: the new
+    # generation is not fenced by the verdict that only covered generation 9.
+    assert await _gate_halted(app) is False
+
     # The rotated generation earns its own verdict; the retired verdict A must never be
     # re-persisted onto it (the CAS and the pending-retirement both forbid it).
     assert await _tick(app, verifier, registry) == 1
@@ -2027,7 +2114,11 @@ async def test_protection_halt_pending_retry_never_fences_a_new_generation(
     row = await _halt_row(app)
     assert row is not None
     assert row.protection_halt_credential_version is None
-    assert await _gate_halted(app) is False
+    # The generation-10 verdict's own fence is what closes the shared gate now,
+    # while the pair commit keeps failing (REPORT #270 item 1).
+    assert row.protection_halt_pending_credential_version == 10
+    assert row.protection_halt_pending_revision_micros == auth_revision_micros(row.updated_at)
+    assert await _gate_halted(app) is True
     pending = registry.protection_halt_pending[Provider.KORAIL]
     assert pending[0] is Provider.KORAIL and pending[1] == 10
     assert pending[2] == auth_revision_micros(row.updated_at)

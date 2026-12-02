@@ -51,6 +51,8 @@ export interface SettingsPageProps {
   providerAccounts?: ReadonlyArray<ProviderAccount>;
   providerRuntimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
   providerRuntimeStatusLoadState?: ProviderRuntimeStatusLoadState;
+  /** Observed holds whose release is unconfirmed; the badge keeps 보류 while listed. */
+  providerUnresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   providerAccountsLoading?: boolean;
   pendingProviderAccount?: RailProvider | null;
   uiPreferences: UiPreferences;
@@ -100,6 +102,7 @@ export function SettingsPage({
   providerAccounts = [],
   providerRuntimeStatuses = [],
   providerRuntimeStatusLoadState = providerRuntimeStatuses.length > 0 ? "ready" : "idle",
+  providerUnresolvedProtectionHolds = [],
   providerAccountsLoading = false,
   pendingProviderAccount = null,
   uiPreferences,
@@ -151,6 +154,7 @@ export function SettingsPage({
                 accounts={providerAccounts}
                 runtimeStatuses={providerRuntimeStatuses}
                 runtimeStatusLoadState={providerRuntimeStatusLoadState}
+                unresolvedProtectionHolds={providerUnresolvedProtectionHolds}
                 loading={providerAccountsLoading}
                 pendingProvider={pendingProviderAccount}
                 onSave={onSaveProviderAccount}

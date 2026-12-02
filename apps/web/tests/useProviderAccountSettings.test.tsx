@@ -347,7 +347,45 @@ describe("useProviderAccountSettings", () => {
 
     await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("unavailable"));
     expect(result.current.runtimeStatuses).toEqual([]);
+    // Nothing halting was ever observed: the unconfirmed-hold ledger stays empty.
+    expect(result.current.unresolvedProtectionHolds).toEqual([]);
     expect(pushToast).not.toHaveBeenCalled();
+  });
+
+  it("carries an observed protection hold across a failed poll until a release is confirmed", async () => {
+    const dependencies = testDependencies();
+    const heldKorail = runtimeStatus("KORAIL", {
+      state: "cold",
+      credentialGeneration: null,
+      locallyReusable: false,
+      prewarmOutcome: null,
+      protectionHalted: true,
+      nextLoginAttemptSeconds: 900,
+    });
+    const readySrt = runtimeStatus("SRT");
+    const releasedKorail = runtimeStatus("KORAIL");
+    dependencies.loadRuntimeStatuses
+      .mockResolvedValueOnce([heldKorail, readySrt])
+      .mockRejectedValueOnce(new Error("poll failed"))
+      .mockResolvedValueOnce([releasedKorail, readySrt]);
+    const { result, rerender } = renderController(dependencies);
+    await waitFor(() => expect(result.current.runtimeStatuses).toHaveLength(2));
+    expect(result.current.unresolvedProtectionHolds).toEqual(["KORAIL"]);
+
+    rerender({ ...defaultHookProps, runtimePollingEnabled: true });
+    await waitFor(() => expect(dependencies.loadRuntimeStatuses).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("unavailable"));
+    expect(result.current.runtimeStatuses).toEqual([]);
+    // Review #270 (관점3a): "poll failed" is not a release observation — the
+    // observed hold must survive the empty status list.
+    expect(result.current.unresolvedProtectionHolds).toEqual(["KORAIL"]);
+
+    rerender({ ...defaultHookProps, runtimePollingEnabled: false });
+    rerender({ ...defaultHookProps, runtimePollingEnabled: true });
+    await waitFor(() => expect(dependencies.loadRuntimeStatuses).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("ready"));
+    // A successful read reporting protectionHalted=false is the release confirmation.
+    expect(result.current.unresolvedProtectionHolds).toEqual([]);
   });
 
   it("keeps the newest runtime response when overlapping polls finish out of order", async () => {

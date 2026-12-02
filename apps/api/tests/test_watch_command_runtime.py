@@ -46,6 +46,9 @@ def test_create_dependency_factory_reads_replaceable_runtime_globals(
     async def validate_channels(*_args: object, **_kwargs: object) -> None:
         return None
 
+    async def protection_halted(*_args: object, **_kwargs: object) -> bool:
+        return False
+
     def dedupe(*_args: object) -> str:
         return "dedupe"
 
@@ -70,6 +73,7 @@ def test_create_dependency_factory_reads_replaceable_runtime_globals(
     monkeypatch.setattr(runtime_module, "get_idempotent_resource", get_idempotent)
     monkeypatch.setattr(runtime_module, "ensure_focused_observation_capacity", ensure_capacity)
     monkeypatch.setattr(runtime_module, "_experimental_rail_enabled", experimental_enabled)
+    monkeypatch.setattr(runtime_module, "provider_protection_halted", protection_halted)
     monkeypatch.setattr(runtime_module, "validate_channel_ids", validate_channels)
     monkeypatch.setattr(runtime_module, "build_watch_dedupe_key", dedupe)
     monkeypatch.setattr(runtime_module, "remember_idempotency", remember)
@@ -88,6 +92,7 @@ def test_create_dependency_factory_reads_replaceable_runtime_globals(
     assert dependencies.get_idempotent_resource is get_idempotent
     assert dependencies.ensure_focused_observation_capacity is ensure_capacity
     assert dependencies.experimental_rail_enabled is experimental_enabled
+    assert dependencies.provider_protection_halted is protection_halted
     assert dependencies.validate_channel_ids is validate_channels
     assert dependencies.build_watch_dedupe_key is dedupe
     assert dependencies.remember_idempotency is remember
@@ -149,7 +154,7 @@ async def test_create_runtime_preserves_arguments_and_uses_current_factory(
         captured["kwargs"] = kwargs
         return expected
 
-    monkeypatch.setattr(runtime_module, "watch_create_dependencies", lambda: dependencies)
+    monkeypatch.setattr(runtime_module, "watch_create_dependencies", lambda _pending: dependencies)
     monkeypatch.setattr(runtime_module, "create_watch_application", application)
 
     result = await runtime_module.create_watch(session, data, "create-key")

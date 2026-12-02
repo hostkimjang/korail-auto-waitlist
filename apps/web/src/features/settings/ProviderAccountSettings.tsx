@@ -12,17 +12,27 @@ import {
   formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
-  isRuntimeLocalReuseWindowOpen,
-  isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
   type ProviderRuntimeStatusLoadState,
 } from "./providerRuntimeStatus";
+import {
+  currentCredentialVersionOf,
+  isRuntimeLocalReuseWindowOpen,
+  isRuntimeReusableForCredential,
+  protectionRequiresLogin,
+} from "../../shared/lib/providerProtection";
 import "./providerRuntimeStatus.css";
 
 export interface ProviderAccountSettingsProps {
   accounts: ReadonlyArray<ProviderAccount>;
   runtimeStatuses?: ReadonlyArray<ProviderRuntimeStatus>;
   runtimeStatusLoadState?: ProviderRuntimeStatusLoadState;
+  /**
+   * Holds observed earlier whose release a failed runtime-status poll could not
+   * confirm. The badge keeps "보류" while holds are unresolved even though the
+   * status list is temporarily empty; only a re-confirmed release clears it.
+   */
+  unresolvedProtectionHolds?: ReadonlyArray<RailProvider>;
   loading?: boolean;
   pendingProvider?: RailProvider | null;
   onSave: (provider: RailProvider, input: ProviderAccountCredentialInput) => Promise<void>;
@@ -133,6 +143,7 @@ export function ProviderAccountSettings({
   accounts,
   runtimeStatuses = [],
   runtimeStatusLoadState,
+  unresolvedProtectionHolds = [],
   loading = false,
   pendingProvider = null,
   onSave,
@@ -216,9 +227,7 @@ export function ProviderAccountSettings({
       {(["KORAIL", "SRT"] as const).map((provider) => {
         const account = accounts.find((item) => item.provider === provider) ?? emptyAccount(provider);
         const runtimeStatus = runtimeStatuses.find((item) => item.provider === provider) ?? null;
-        const currentCredentialVersion = account.configured && account.enabled
-          ? account.credentialVersion
-          : null;
+        const currentCredentialVersion = currentCredentialVersionOf(account);
         const verifiedRuntimeStatus = effectiveRuntimeLoadState === "ready"
           ? runtimeStatus
           : null;
@@ -233,6 +242,8 @@ export function ProviderAccountSettings({
                 : { label: "상태 확인 전", tone: "pending" as const };
         const runtimeReusable = verifiedRuntimeStatus !== null
           && isRuntimeReusableForCredential(verifiedRuntimeStatus, currentCredentialVersion);
+        const holdReleaseUnconfirmed = unresolvedProtectionHolds.includes(provider);
+        const protectionHold = protectionRequiresLogin(verifiedRuntimeStatus, holdReleaseUnconfirmed);
         // The window row reports adapter-local telemetry only. A stale manager verification
         // verdict must not render an open reuse window as unusable.
         const runtimeLocalWindowOpen = verifiedRuntimeStatus !== null
@@ -241,10 +252,11 @@ export function ProviderAccountSettings({
         const isEditing = editing === provider || !account.configured;
         const draft = drafts[provider];
         const loginField = loginFieldContract(draft.loginMethod);
-        // 저장된 확인 이력은 현재 세션의 연결 여부를 보증하지 않는다.
-        const statusTone = !account.configured || account.lastAuthStatus === "authenticated"
-          ? "is-empty"
-          : "is-warning";
+        // 저장된 확인 이력은 현재 세션의 연결 여부를 보증하지 않는다. 운영사 보호가
+        // 재사용 가능한 세션 없이 진행 중이면 "로그인 성공" 이력은 우선순위를 잃고
+        // 보류 상태로 표시한다(상주 세션 패널과 동일한 판정).
+        const loginVerified = account.lastAuthStatus === "authenticated" && !protectionHold;
+        const statusTone = !account.configured || loginVerified ? "is-empty" : "is-warning";
         return (
           <section className="provider-account-card" key={provider} aria-labelledby={`provider-account-${provider}`}>
             <header>
@@ -252,8 +264,10 @@ export function ProviderAccountSettings({
               <div>
                 <h3 id={`provider-account-${provider}`}>{providerLabels[provider]} 계정</h3>
                 <span className={`provider-account-status ${statusTone}`}>
-                  {account.lastAuthStatus === "authenticated" ? <CheckCircle weight="fill" aria-hidden="true" /> : <WarningCircle weight="fill" aria-hidden="true" />}
-                  {account.configured ? `마지막 확인: ${statusLabels[account.lastAuthStatus]}` : "연결 안 됨"}
+                  {loginVerified ? <CheckCircle weight="fill" aria-hidden="true" /> : <WarningCircle weight="fill" aria-hidden="true" />}
+                  {account.configured
+                    ? (protectionHold ? "운영사 보호 대기 · 로그인 확인 보류" : `마지막 확인: ${statusLabels[account.lastAuthStatus]}`)
+                    : "연결 안 됨"}
                 </span>
               </div>
             </header>
@@ -267,7 +281,11 @@ export function ProviderAccountSettings({
               </div>
               {effectiveRuntimeLoadState === "unavailable" ? (
                 <p className="provider-runtime-status-details">
-                  현재 상주 세션 상태를 확인할 수 없습니다. 다시 조회될 때까지 재사용 가능으로 판단하지 않습니다.
+                  {holdReleaseUnconfirmed ? (
+                    <>현재 상주 세션 상태를 확인할 수 없습니다. 관측된 운영사 보호 정지는 해제 확인 전까지 유지하며, 재사용 가능으로 판단하지 않습니다.</>
+                  ) : (
+                    <>현재 상주 세션 상태를 확인할 수 없습니다. 다시 조회될 때까지 재사용 가능으로 판단하지 않습니다.</>
+                  )}
                 </p>
               ) : verifiedRuntimeStatus ? (
                 verifiedRuntimeStatus.protectionHalted && !runtimeReusable ? (

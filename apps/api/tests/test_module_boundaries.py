@@ -4525,7 +4525,7 @@ def test_central_watch_schema_is_an_exact_alias_without_redeclaration(symbol: st
 
 @pytest.mark.parametrize(
     "symbol",
-    ["RegistrationEvidenceConflictDetail", "WatchCreate", "WatchUpdate"],
+    ["WatchCreate", "WatchUpdate"],
 )
 def test_services_imports_the_feature_local_watch_schema(symbol: str) -> None:
     module_path = SOURCE_ROOT / "rail_waitlist" / "services.py"
@@ -8756,6 +8756,9 @@ def test_watch_command_runtime_has_an_exact_import_boundary() -> None:
         ("idempotency.application", 2, "request_hash", None),
         ("outbox", 2, "add_outbox_event", None),
         ("policy", 2, "build_watch_dedupe_key", None),
+        ("functools", 0, "partial", None),
+        ("provider_account_management.protection_gate", 2, "PendingProtectionHalts", None),
+        ("provider_account_management.protection_gate", 2, "provider_protection_halted", None),
         ("provider_registry.application", 2, "get_timetable_provider", None),
         ("config", 2, "get_settings", None),
         ("create_application", 1, "WatchCreateDependencies", None),

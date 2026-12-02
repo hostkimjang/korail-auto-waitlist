@@ -65,6 +65,28 @@ def test_provider_account_preserves_mapper_columns_and_metadata() -> None:
             False,
         ),
         ("protection_halt_revision_micros", "BIGINT", True, False, None, None, False, False, False),
+        (
+            "protection_halt_pending_credential_version",
+            "INTEGER",
+            True,
+            False,
+            None,
+            None,
+            False,
+            False,
+            False,
+        ),
+        (
+            "protection_halt_pending_revision_micros",
+            "BIGINT",
+            True,
+            False,
+            None,
+            None,
+            False,
+            False,
+            False,
+        ),
         ("created_at", "DATETIME", False, False, None, None, True, False, False),
         ("updated_at", "DATETIME", False, False, None, None, True, False, True),
     ]
@@ -97,6 +119,11 @@ def test_provider_account_preserves_checks_index_and_enum_storage() -> None:
             "ck_rail_provider_account_protection_halt_pair",
             "(protection_halt_credential_version IS NULL) = "
             "(protection_halt_revision_micros IS NULL)",
+        ),
+        (
+            "ck_rail_provider_account_protection_halt_pending_pair",
+            "(protection_halt_pending_credential_version IS NULL) = "
+            "(protection_halt_pending_revision_micros IS NULL)",
         ),
     }
     assert {
@@ -182,6 +209,8 @@ print(json.dumps({
             "last_authenticated_at",
             "protection_halt_credential_version",
             "protection_halt_revision_micros",
+            "protection_halt_pending_credential_version",
+            "protection_halt_pending_revision_micros",
             "created_at",
             "updated_at",
         ],

@@ -17,6 +17,7 @@ from rail_waitlist.services import create_watch
 from rail_waitlist.watch_management.create_application import (
     WatchCreateDependencies,
     WatchCreateForbidden,
+    WatchCreateProviderProtectionHalted,
     WatchCreateValidationError,
     WatchRegistrationEvidenceExpired,
 )
@@ -120,6 +121,7 @@ def make_dependencies(
     *,
     idempotency_results: list[str | None] | None = None,
     experimental_enabled: bool = True,
+    protection_halted: bool = False,
     outbox_error: IntegrityError | None = None,
 ) -> WatchCreateDependencies:
     results = list(idempotency_results or [None])
@@ -150,6 +152,10 @@ def make_dependencies(
     def experimental_rail_enabled() -> bool:
         events.append("experimental-enabled")
         return experimental_enabled
+
+    async def protection_halted_check(_session: AsyncSession, provider: Provider) -> bool:
+        events.append(f"protection-check:{provider.value}")
+        return protection_halted
 
     async def validate_channels(_session: AsyncSession, channel_ids: list[str]) -> None:
         assert channel_ids == ["channel-1"]
@@ -207,6 +213,7 @@ def make_dependencies(
         get_idempotent_resource=get_idempotent_resource,
         ensure_focused_observation_capacity=ensure_capacity,
         experimental_rail_enabled=experimental_rail_enabled,
+        provider_protection_halted=protection_halted_check,
         validate_channel_ids=validate_channels,
         build_watch_dedupe_key=dedupe,
         official_booking_url_for_provider=booking_url,
@@ -395,6 +402,34 @@ async def test_create_owner_preserves_fail_closed_application_errors(
         )
 
 
+async def test_create_owner_rejects_official_provider_while_protection_halted() -> None:
+    events: list[str] = []
+
+    with pytest.raises(WatchCreateProviderProtectionHalted):
+        await create_watch_application(
+            cast(AsyncSession, RecordingSession(events)),
+            make_data(provider=Provider.KORAIL),
+            dependencies=make_dependencies(events, protection_halted=True),
+        )
+
+    # The halt gate fails closed before channel/evidence bookkeeping.
+    assert events == ["hash", "idempotency-get:None", "protection-check:korail"]
+
+
+async def test_create_owner_skips_protection_gate_for_mock_provider() -> None:
+    events: list[str] = []
+    session = RecordingSession(events)
+
+    created = await create_watch_application(
+        cast(AsyncSession, session),
+        make_data(),
+        dependencies=make_dependencies(events, protection_halted=True),
+    )
+
+    assert created is session.added
+    assert "protection-check:mock" not in events
+
+
 async def test_services_create_wrapper_resolves_current_globals_and_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -435,6 +470,7 @@ async def test_services_create_wrapper_resolves_current_globals_and_identity(
         is services_module._ensure_focused_observation_capacity
     )
     assert dependencies.experimental_rail_enabled is services_module._experimental_rail_enabled
+    assert dependencies.provider_protection_halted is services_module.provider_protection_halted
     assert dependencies.validate_channel_ids is services_module.validate_channel_ids
     assert dependencies.build_watch_dedupe_key is services_module.build_watch_dedupe_key
     assert dependencies.remember_idempotency is services_module.remember_idempotency
@@ -459,6 +495,21 @@ async def test_services_create_wrapper_resolves_current_globals_and_identity(
                 "code": "registration_evidence_conflict",
                 "reason": "expired",
                 "message": "좌석 등록 근거가 만료되었습니다. 좌석 상태를 다시 조회해 주세요.",
+            },
+        ),
+        (
+            WatchCreateProviderProtectionHalted(Provider.KORAIL),
+            409,
+            {
+                "code": "provider_protection_conflict",
+                "reason": "protection_halted",
+                "provider": "korail",
+                "message": (
+                    "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. "
+                    "확인이 필요한 대기가 남아 있을 때만 자동으로 다시 확인합니다. "
+                    "남은 대기가 없다면 운영사 제한이 풀린 뒤 "
+                    "설정에서 철도 계정 로그인을 확인해 주세요."
+                ),
             },
         ),
     ],

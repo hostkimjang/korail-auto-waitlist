@@ -144,8 +144,7 @@
 - [x] 과거 `authenticated` 계정의 실제 keepalive 보호 응답이 900초마다 로그인·검색 공통 대기를 다시
   열던 반복 경로 수정과 회귀 검증. 같은 auth revision의 자동 재제출은 멈추고 새 revision·공식 양성
   세션의 복구 및 일반 실패 재시도는 유지
-- [x] 좌석 상태 API가 로그인·검색 공통 대기와 남은 시간을 반영하는 회귀·배포 검증. v1.2.13의
-  배포 handler가 `cooldown/provider_access_restricted`와 남은 664초를 반환하고 실제 설치 소스 일치 확인
+
 
 최근 채팅의 결론과 근거, 개발 순서는 [이슈 분석·개발 계획](docs/DEVELOPMENT_PLAN.md)에 통합합니다.
 과거 배포·CI 성공과 현재 철도사 기능 복구를 구분하고, 아래 항목은 해당 근거가 있을 때만 완료합니다.
@@ -164,7 +163,7 @@
 - [x] 공개 번들의 로그인 bootstrap·submit 호출 위치와 비동기 initiator stack을 비밀값 없는 닫힌 진단으로
   연결하고, 실제 로그인 제출 역할을 단 한 번의 운영 표본에서 확인
 - [x] 공식 로그인 제출의 HTTP 200 JSON `macro_err1`을 보호 응답으로 분류하고
-  `provider_access_restricted` 공유 900초 대기와 외부 호출 경로 즉시 중지 확인
+  `provider_access_restricted` 공유 900초 대기와 외부 호출 경로 즉시 중단 확인 (공식 인증 결과 반영)
 - [x] 같은 서버·adapter 이미지·Xvfb·headed Chrome 151에서 컨트롤러만 Playwright로 바꾼 비교 2회를
   5분 이상 간격으로 수행. 입력 일치와 UI 클릭은 확인했지만 인증은 0회였고, 두 번째 표본의 공식 POST
   1건은 2xx·`other`로만 닫혀 DynaPath 로그인 역할을 배제하지 못함. 조회·예약 0회와 소유 자원 정리 뒤
@@ -928,8 +927,14 @@
   135건 모두 성공. 다음 주기 인증 확인 성공, 01:30까지 로그인 재제출 기록 없음
 - [x] 8080의 기존 미결제 종료 대기에서 새 공식 좌석 관측과 예매 시도 수 유지 확인. 동일한 과거 공식 좌석 관측으로
   1.5.2의 재예매 허용과 1.5.3의 승인 전 차단을 읽기 전용으로 대조. 자동 예매가 켜진 조건은 격리 worker 테스트에서
-  확인. 운영은 자동 예매 설정이 꺼진 상태에서 기존 대기와 관측 기록만 확인
+  먼저 확인. 운영 배포 직후에는 자동 예매가 꺼진 상태에서 기존 대기와 관측 기록을 확인
+- [x] 11월 20일 01:47 KORAIL 자동 예매를 켠 8080에서 공식 확인에 따른 결제 대기 2건의 감시 복귀 확인. 기존 만료
+  건까지 3건에서 01:52까지 공식 좌석 관측 98건, 신규 예매·사용자 승인 0건. 기록된 공식 `LIMITED`에서도 승인 전
+  차단 확인. `dedicated_auto` 세션 유지와 첫 5분 KORAIL 좌석 조회 127건 성공
+- [ ] 자동 예매를 켠 운영 관찰 구간에는 만료 대기의 새 `AVAILABLE`·`LIMITED`가 없었음. 새 가용 전이는 격리
+  worker 테스트에서 확인
 - [x] 결제보류 종료 뒤 사용자 확인으로 공식 좌석을 즉시 다시 관측하고, 새 행동 가능 관측에서만 한 번 여는 자동 예매 재시작 계약
+- [x] 운영사 보호 대기를 저장된 `authenticated` 이력보다 우선하는 화면·정책 판정(1.5.5): 설정 화면의 계정 헤더 칩은 `운영사 보호 대기 · 로그인 확인 보류`, 새 대기는 현 credential 생성의 재사용 가능한 세션만 예외로 로그인 확인 필요로 취급해 자동 예매를 fail-closed(알림만). 판정은 `shared/lib/providerProtection.ts`의 단일 계약이고 재사용 가능 세션 예외 기준은 상주 세션 상태 표시와 같으며, 해제는 서버가 확인한 현재 credential 생성의 신선한 공식 세션 근거에서만 인정되고 보호 관측 뒤 상태 조회 실패는 해제 증거가 아니다(마지막 관측 유지). 새 대기 화면은 진입·체류 중 runtime polling으로 보호 시작·해제를 갱신(hidden 중단·복귀 즉시 갱신)하고, 등록 경계 가드(`registrationPolicyForProtection`)가 보호 중 최초 등록과 좌석 근거 갱신 뒤 재제출의 payload를 `notify_only`로 전송. 서버 쪽 예약 게이트(t_0f1b1e08)도 같은 1.5.5에 포함
 - [x] 불확실·좌석 미확보 결과의 자동 반복 차단과 공식 확인·감시 복귀 외부 알림
 - [x] 결제 필요 상태의 bounded 공식 내역 재확인, 확정 결제 완료의 `COMPLETED` 전이·결제 안내 종료와 완료 알림의 과거 결제기한 제거, stale `payment_required` 화면의 `confirmed_paid` 긴급 결제 CTA 억제
 - [x] SRT의 유일 exact paid 예약과 KORAIL 동일 세션의 유일 발권 승차권 결제완료 계약: KORAIL은 persisted 호차·좌석 exact 일치를 필수로 하고 무좌석 기존 시도·중복·malformed를 fail-closed
@@ -1275,11 +1280,14 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 ## 운영 환경에서 확인할 항목
 
-- [ ] 1.5.4는 코드 기준으로 확정했으며 아직 배포하지 않았습니다. 승인된 배포 뒤 서비스 상태와 기존 보호·대기
+- [ ] 1.5.5는 코드 기준으로 확정했으며 아직 배포하지 않았습니다. 승인된 배포 뒤 서비스 상태와 기존 보호·대기
   정책을 확인합니다. 이 변경으로 실제 로그인을 검증하지 않았으며, 점검만을 위한 추가 로그인·좌석 요청은 보내지 않습니다.
-- [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
+- [ ] `ccf3120` 강등 계열(`2cef47f`~`ff43356`)은 1.5.5에 포함했습니다. 배포는 사용자 승인 대기 중입니다.
+- [ ] 실제 운영 환경에서 DB 내의 세션 상태(status)가 강등(downgrade) 조건(예: inactivity, error) 충족 시, 의도한 상태로 정확히 변경되는지 확인.
+- [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토 (t_30e6a971: 검증 근거 없는 체크를 복원 — 재검토 수행 시 근거 커밋과 함께 다시 [x])
+
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
-- [ ] 승인된 배포 뒤 브라우저·설치형 PWA 푸터와 API의 `/openapi.json` → `info.version`에서 1.5.4 확인
+- [ ] 승인된 배포 뒤 브라우저·설치형 PWA 푸터와 API의 `/openapi.json` → `info.version`에서 1.5.5 확인
 - [x] Android PWA 설치와 Web Push 알림창 수신 확인
 - [x] Android 16/API 36 에뮬레이터에서 다른 앱 사용 중 서비스 워커 알림 클릭으로 기존 설치형 PWA 전면 복귀 확인
 - [ ] 같은 계정의 Windows Chrome·Edge·Android PWA를 각각 연결한 뒤 한 상태 알림의 동시 수신과 활성 기기 수 확인
@@ -1410,8 +1418,6 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [x] 인증용 영속 profile과 읽기 검색 profile의 충돌을 수정하고 두 자동·수동 모드 회귀를 추가. 전체 재배포
   뒤 무인 자동 로그인 READY 상태를 유지하며 서울→부산 열차 16편을 7.4초에 공식 조회하고, 조회 Chrome
   종료 뒤 계정 세대 3의 인증 세션이 계속 재사용 가능한 것을 확인
-- [x] 격리 fullstack runner가 운영 `.env`의 `dedicated_auto`를 상속하지 않고 `ephemeral`을 강제하도록 수정.
-  KORAIL Chromium DOM·SRT fixture worker·DB 상태를 잇는 Playwright 여정 1건과 예약 시도 0건 확인
 - [ ] 현재 공식 내역·기존 계정 generation·정상 rearm 조건을 충족한 승인 대상만 1회 자동 예약과 공식
   결제 필요 상태까지 검증. 수동 브라우저의 빈 내역만으로 재제출 fence를 해제하지 않음
 - [ ] 2026년 9월 1일 고속철도 통합 이후의 SRT provider 정책 결정. 현재 SRTrain 2.6.7 조회는 수서→부산
@@ -1780,6 +1786,56 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 - [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인
   (배포 후 리드 실로그인 실험. mock 계약만으로는 실로그인 성공을 주장하지 않음)
 
+- [x] Kanban 카드 승인 근거 기록 규칙 적용 (t_ebccac67): 워커의 "승인 대기" 재차 block 방지를 위해 모든 승인 근거(예: 채팅 코멘트 번호 또는 @멘션)를 Kanban 카드 코멘트로 남겨야 함.
+
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지
 관측했으며 원인은 미확정입니다. 동일 Pydoll fixture 전체와 Python Playwright의 직접 CDP 검증은 유지합니다.
+
+## 서버 측 보호 대기 예약 게이트 (2026-11-30)
+
+- [x] 결함 확인(t_630068c3 리뷰): 보호 정지 중에도 서버는 관측만 멈추고 예약 생성·제출은 통과함.
+  정지 상태는 `provider_account_management` 내부에서만 참조돼 예약 경로와 연결이 없었음
+- [x] 새 예약 생성 fail-closed: 현재 계정 revision에 보호 정지가 유효하면 공식 운영사 새 대기를
+  409(`provider_protection_conflict` / `protection_halted`)로 bookkeeping 전에 거부하고 정지 기록을
+  남기지 않아 해제 후 재시도 가능. mock 여정은 게이트를 조회하지 않음
+- [x] 예약 제출 fail-closed: 계정 행 lock 안에서 정지가 확인되면 운영사 어댑터를 dispatch하지 않고
+  대기를 `auth_required`(reason=`provider_protection_halted_before_reservation`)로 대기시키며
+  attempt를 만들지 않음. 검증된 재로그인 뒤 인증 복구로 자동 재개되는 것을 계약 테스트로 확인
+- [x] 생성 경로 HTTP 번역(403/409/422)을 공용 모듈로 옮겨 라우터와 composition facade가 같은
+  계약을 공유하도록 하고, 두 모듈의 import 경계·facade 서명 계약을 갱신
+- [x] 문서 동기화: `docs/POLICY_AND_SAFETY.md`(자동화와 보호 조치), `docs/OPERATIONS.md`(보호 정지
+  운영 절차)에 서버 측 게이트 동작과 자동 재개 근거를 기록
+- [ ] 배포 후 실 운영사에서 보호 정지 계정에 409 응답과 보호 해제 뒤 자동 재개가 실제로 동작하는지
+  운영 확인(로그인·예매를 건드리지 않는 범위에서)
+
+## 보호 정지 커밋 창 프로세스 간 차단 (2026-12-02, REPORT #270 관점 1)
+
+- [x] 결함 확인(리드 최종 판정): 정지 판정 후 쌍 커밋 성공 전 창에서 DB만 읽는 다른 프로세스의
+  생성·claim이 열려 있었고(커밋 전 행은 `authenticated` 잔존), 메모리 폴백은 판정 프로세스만 막았음
+- [x] 두 커밋 계약 구현: 보호 판정 직후 `protection_halt_pending_*`(선행 울음표)를 먼저 커밋해
+  모든 프로세스의 생성·claim 게이트를 DB만으로 닫고, `record_provider_protection_halt`의 쌍
+  문장이 같은 UPDATE에서 울음표 지움을 제거해 두 쓰기 사이 창을 차단. CAS miss는 어느 단계에서든
+  판정 만료로 확정(`provider_account_management/application.py`, `runtime.py`, `protection_gate.py`)
+- [x] claim 게이트 보강: 잠긴 계정 읽기가 울음표 지움을 함께 평가(`reservations/execution_application.py`).
+  울음표만 커밋된 창(행은 `authenticated`)의 fixture에서 어댑터 호출 0·attempt 없음·
+  `provider_protection_halted_before_reservation` 파킹을 계약 테스트로 고정
+  (`tests/test_reservation_execution_application.py::test_pending_halt_fence_closes_claim_with_zero_dispatch`)
+- [x] 쓰기 실패을 정상 무정지로 읽지 않음: 울음표·쌍 동시 실패 시 판정은 pending 유지(판정 프로세스는
+  메모리로 fail-closed), 복구 틱이 수요·어댑터 호출 없이 재시도, 울음표 커밋 성공 순간부터 전 프로세스
+  게이트 닫힘, 쌍 확정 후 울음표 소거까지의 수렴을 테스트로 고정
+  (`tests/test_provider_runtime.py::test_halt_pending_fence_failure_keeps_verdict_unsettled_until_both_writes_succeed`)
+- [x] 보존 검증: revision 회전 시 울음표도 쌍처럼 자동 만료(구 세대의 울음표는 새 세대를 fence하지
+  않음), 같은 세대 명시적 해제·검증 로그인은 울음표 지움도 함께 제거, 무수요 자동 재로그인 금지 계약
+  유지(회전/회피 케이스 테스트 갱신)
+- [x] 마이그레이션 `0043_protection_halt_fence`(컬럼 2개 + null-페어 CHECK)과 upgrade/downgrade·
+  제약·null 기본·기존 halt 행 데이터 보존 왕복 계약 테스트(`tests/test_migration_0043.py`),
+  스키마 컬럼 집합 단정 갱신
+- [x] 영구 차단 방지(해제 조건) 고정: 울음표만 남은 크래시 창에서 쌍 전용 명시 해제는 no-op
+  (fail-closed)이고, authenticated 쓰기(프리웜 AUTHENTICATED 판정·설정 화면 검증 로그인)가
+  울음표 지움을 제거하며, 어떤 auth 회전도 울음표를 자연 만료시킴
+  (`tests/test_provider_protection_reservation_gate.py::test_fence_only_crash_state_releases_only_through_auth_writes`)
+- [x] 문서 동기화: `docs/POLICY_AND_SAFETY.md`(두 커밋 계약 문단), `docs/OPERATIONS.md`(울음표 운영
+  절차·생성 쿼리 무잠금 경계) 갱신
+- [ ] 배포 후 실 운영 확인: 실제 보호 판정에서 울음표→쌍 수렴 로그(정지 커밋 실패 시 재Persist가
+  울음표로 다른 프로세스를 닫는 창)가 운영 로그에서 관측되는지 확인

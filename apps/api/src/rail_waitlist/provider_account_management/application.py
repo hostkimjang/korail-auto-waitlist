@@ -308,6 +308,8 @@ async def update_provider_auth_status(
         # neither the observation gate nor a restart can revive the old fence.
         account.protection_halt_credential_version = None
         account.protection_halt_revision_micros = None
+        account.protection_halt_pending_credential_version = None
+        account.protection_halt_pending_revision_micros = None
     # Failure states intentionally retain the last successful authentication timestamp.
     account.updated_at = now
     if commit:
@@ -340,6 +342,63 @@ async def mark_provider_session_not_checked(
     await session.commit()
 
 
+async def mark_provider_protection_halt_pending(
+    session: AsyncSession,
+    provider: Provider,
+    *,
+    expected_credential_version: int,
+    expected_revision_micros: int,
+    commit: bool = True,
+) -> bool:
+    """Commit the durable pending fence for exactly the revision a protection answered.
+
+    This is the first phase of halt persistence (REPORT #270 item 1): the fence is
+    a separate, earlier commit than the halt pair so every process' create and claim
+    gate closes while the pair commit still fails or lags. Like the pair, the fence
+    binds to one row revision and pins ``updated_at``, so it fences exactly the
+    revision that received the provider verdict and expires when a newer
+    authentication write rotates the row. Returns False on a compare-and-swap miss,
+    which means the verdict is already stale and no fence may be written for it.
+    """
+    _require_supported_provider(provider)
+    expected_updated_at = await session.scalar(
+        select(RailProviderAccount.updated_at).where(
+            RailProviderAccount.provider == provider,
+            RailProviderAccount.credential_version == expected_credential_version,
+            RailProviderAccount.updated_at.is_not(None),
+        )
+    )
+    if expected_updated_at is None or auth_revision_micros(expected_updated_at) != (
+        expected_revision_micros
+    ):
+        return False
+    result = await session.execute(
+        update(RailProviderAccount)
+        .where(
+            RailProviderAccount.provider == provider,
+            RailProviderAccount.credential_version == expected_credential_version,
+            RailProviderAccount.updated_at == expected_updated_at,
+        )
+        .values(
+            protection_halt_pending_credential_version=expected_credential_version,
+            protection_halt_pending_revision_micros=expected_revision_micros,
+            # The fence binds to this revision, so updated_at must stay; an explicit
+            # SET value overrides the column onupdate hook for this statement.
+            updated_at=expected_updated_at,
+        )
+    )
+    rowcount: object = getattr(result, "rowcount", None)
+    marked = isinstance(rowcount, int) and rowcount == 1
+    if commit:
+        if marked:
+            await session.commit()
+        else:
+            await session.rollback()
+    elif marked:
+        await session.flush()
+    return marked
+
+
 async def record_provider_protection_halt(
     session: AsyncSession,
     provider: Provider,
@@ -355,6 +414,16 @@ async def record_provider_protection_halt(
     halt a re-authenticated account, and the halt survives an API restart instead of
     the process spending one fresh login attempt per restart. The core update keeps
     the column-level updated_at onupdate from rotating the revision it fences.
+
+    The same statement demotes ``last_auth_status`` to ``provider_blocked`` so every
+    consumer that reads the account row — the reservation dispatch gate, watch read
+    models, and operator queries — sees the block immediately. Before this demotion a
+    keepalive protection verdict only wrote the halt pair, and the row kept reading
+    ``authenticated`` for days while logins failed, so any consumer that trusts the
+    stored status sees a blocked account as still authenticated. The demotion stays
+    revision-stable: ``updated_at`` is pinned exactly like the halt pair, so it never
+    expires the fence it records. The last successful ``last_authenticated_at``
+    timestamp is retained, and the next authenticated write restores the status.
     """
     _require_supported_provider(provider)
     expected_updated_at = await session.scalar(
@@ -378,6 +447,14 @@ async def record_provider_protection_halt(
         .values(
             protection_halt_credential_version=expected_credential_version,
             protection_halt_revision_micros=expected_revision_micros,
+            # The durable pair replaces the earlier pending fence atomically: the
+            # gates keep this revision closed across this statement's commit, so no
+            # admitted create or claim window opens between the two writes.
+            protection_halt_pending_credential_version=None,
+            protection_halt_pending_revision_micros=None,
+            # The protection verdict is the freshest authentication evidence for this
+            # generation, so the stored status must agree with the fence (see docstring).
+            last_auth_status="provider_blocked",
             # The halt binds to this revision, so updated_at must stay. An explicit
             # SET value overrides the column onupdate hook for this statement.
             updated_at=expected_updated_at,
@@ -423,6 +500,11 @@ async def clear_provider_protection_halt(
         .values(
             protection_halt_credential_version=None,
             protection_halt_revision_micros=None,
+            # An explicit release drops the pending fence with the pair so a crash
+            # between the two phase commits can never leave the cleared revision
+            # fenced after a positive-evidence login.
+            protection_halt_pending_credential_version=None,
+            protection_halt_pending_revision_micros=None,
             # Clearing must not rotate the revision; the positive evidence stands on
             # this same row state, and rotation would rewrite the recovery counters.
             updated_at=expected_updated_at,

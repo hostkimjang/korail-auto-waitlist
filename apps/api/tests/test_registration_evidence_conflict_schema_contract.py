@@ -10,9 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from rail_waitlist import schemas as legacy_schemas
-from rail_waitlist import services
 from rail_waitlist.schema_base import ApiModel
-from rail_waitlist.watch_management import schemas
+from rail_waitlist.watch_management import create_http_errors, schemas
 
 API_ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +21,10 @@ def test_registration_conflict_has_one_canonical_schema_object() -> None:
         legacy_schemas.RegistrationEvidenceConflictDetail
         is schemas.RegistrationEvidenceConflictDetail
     )
-    assert services.RegistrationEvidenceConflictDetail is schemas.RegistrationEvidenceConflictDetail
+    assert (
+        create_http_errors.RegistrationEvidenceConflictDetail
+        is schemas.RegistrationEvidenceConflictDetail
+    )
     assert schemas.RegistrationEvidenceConflictDetail.__module__ == (
         "rail_waitlist.watch_management.schemas"
     )
@@ -129,23 +131,24 @@ import sys
 if sys.argv[1] == "canonical-first":
     from rail_waitlist.watch_management import schemas as canonical
     from rail_waitlist import schemas as legacy
-    from rail_waitlist import services
+    from rail_waitlist.watch_management import create_http_errors as translator
 elif sys.argv[1] == "legacy-first":
     from rail_waitlist import schemas as legacy
     from rail_waitlist.watch_management import schemas as canonical
-    from rail_waitlist import services
+    from rail_waitlist.watch_management import create_http_errors as translator
 else:
-    from rail_waitlist import services
+    from rail_waitlist import services  # the heavy composition surface
     from rail_waitlist.watch_management import schemas as canonical
     from rail_waitlist import schemas as legacy
+    from rail_waitlist.watch_management import create_http_errors as translator
 
 print(json.dumps({
     "legacy": (
         legacy.RegistrationEvidenceConflictDetail
         is canonical.RegistrationEvidenceConflictDetail
     ),
-    "services": (
-        services.RegistrationEvidenceConflictDetail
+    "translator": (
+        translator.RegistrationEvidenceConflictDetail
         is canonical.RegistrationEvidenceConflictDetail
     ),
     "module": canonical.RegistrationEvidenceConflictDetail.__module__,
@@ -163,6 +166,6 @@ print(json.dumps({
     assert json.loads(completed.stdout) == {
         "legacy": True,
         "module": "rail_waitlist.watch_management.schemas",
-        "services": True,
+        "translator": True,
         "title": "RegistrationEvidenceConflictDetail",
     }

@@ -156,6 +156,7 @@ async def resume_watches_after_verified_provider_login(
             in {
                 "provider_account_not_authenticated_before_reservation",
                 "provider_account_provider_blocked_before_observation",
+                "provider_protection_halted_before_reservation",
             }
             and transition_at <= verified_at
         )
@@ -313,10 +314,11 @@ async def resume_watches_after_verified_provider_login(
                 and attempt.outcome is ReservationOutcome.UNKNOWN
             ):
                 candidate.state = "observed"
-            # ``provider_account_not_authenticated_before_reservation`` is recorded
-            # before ``begin_reservation_attempt``. Keep its candidate state intact:
-            # there is no completed attempt to clear and the next observation decides
-            # whether the still-unclaimed initial episode can be attempted.
+            # ``provider_account_not_authenticated_before_reservation`` and
+            # ``provider_protection_halted_before_reservation`` are recorded before
+            # ``begin_reservation_attempt``. Keep their candidate state intact: there is
+            # no completed attempt to clear and the next observation decides whether the
+            # still-unclaimed initial episode can be attempted.
 
         await dependencies.apply_watch_transition(
             session,

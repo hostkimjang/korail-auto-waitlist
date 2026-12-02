@@ -1,5 +1,8 @@
 import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
 
+// The reusable/reuse-window verdicts are single-owner in `shared/lib/providerProtection`
+// so the settings panel and the new-wait gates can never drift apart again.
+
 export type ProviderRuntimeStatusLoadState =
   | "idle"
   | "loading"
@@ -43,34 +46,6 @@ export function providerRuntimeStatusPresentation(
     return { label: "시작 전", tone: "pending" };
   }
   return { label: "재검증 예정", tone: "warning" };
-}
-
-export function isRuntimeReusableForCredential(
-  status: ProviderRuntimeStatus,
-  currentCredentialVersion: number | null,
-): boolean {
-  return status.state === "ready"
-    && status.locallyReusable
-    && status.prewarmOutcome !== "not_checked"
-    && !status.protectionHalted
-    && currentCredentialVersion !== null
-    && status.credentialGeneration === String(currentCredentialVersion);
-}
-
-// The local reuse window is adapter telemetry: it is open while the live credential
-// generation reports a READY, locally reusable session. The manager's verification
-// freshness verdict (prewarmOutcome=not_checked only means no official confirmation was
-// seen within the keepalive interval) must gate the "reusable" label, not claim an
-// open window as unusable while the same payload carries remaining seconds.
-export function isRuntimeLocalReuseWindowOpen(
-  status: ProviderRuntimeStatus,
-  currentCredentialVersion: number | null,
-): boolean {
-  return status.state === "ready"
-    && status.locallyReusable
-    && !status.protectionHalted
-    && currentCredentialVersion !== null
-    && status.credentialGeneration === String(currentCredentialVersion);
 }
 
 function formatRoundedDuration(seconds: number): string {

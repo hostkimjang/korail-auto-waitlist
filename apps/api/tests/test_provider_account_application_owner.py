@@ -38,7 +38,10 @@ LOCAL_DEFINITIONS = {
     "record_provider_protection_halt": ast.AsyncFunctionDef,
     "clear_provider_protection_halt": ast.AsyncFunctionDef,
 }
-OWNER_ONLY_DEFINITIONS = {"mark_provider_session_not_checked": ast.AsyncFunctionDef}
+OWNER_ONLY_DEFINITIONS = {
+    "mark_provider_session_not_checked": ast.AsyncFunctionDef,
+    "mark_provider_protection_halt_pending": ast.AsyncFunctionDef,
+}
 OWNER_ASSIGNMENTS = {
     "ProviderCredentials",
     "RailLoginMethod",
@@ -178,6 +181,7 @@ CANONICAL_CONSUMERS = {
         "SUPPORTED_ACCOUNT_PROVIDERS",
         "clear_provider_protection_halt",
         "get_enabled_provider_credentials",
+        "mark_provider_protection_halt_pending",
         "mark_provider_session_not_checked",
         "record_provider_protection_halt",
         "update_provider_auth_status",

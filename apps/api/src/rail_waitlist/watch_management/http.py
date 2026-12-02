@@ -4,7 +4,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -14,6 +14,7 @@ from ..celery_app import celery_app
 from ..database import get_session
 from ..domain import TERMINAL_STATUSES, Provider, ReservationOutcome, WatchStatus
 from ..idempotency.application import IdempotencyConflict
+from ..provider_account_management.protection_gate import PendingProtectionHalts
 from ..provider_registry.application import get_timetable_provider
 from ..reservations.attempt_result_application import ReservationAttemptAlreadyCompleted
 from ..reservations.attempt_runtime import (
@@ -33,10 +34,9 @@ from .application import should_enqueue_after_policy_update, should_enqueue_afte
 from .cancel_application import WatchCancellationInProgress
 from .cancel_runtime import cancel_watch as cancel_watch_runtime
 from .command_runtime import create_watch, update_watch
-from .create_application import (
-    WatchCreateForbidden,
-    WatchCreateValidationError,
-    WatchRegistrationEvidenceExpired,
+from .create_http_errors import (
+    WATCH_CREATE_HTTP_ERRORS,
+    watch_create_http_exception,
 )
 from .lookup_application import WatchLookupNotFound
 from .lookup_application import find_watch as find_watch_application
@@ -44,7 +44,6 @@ from .models import ReservationAttempt, Watch, WatchCandidate
 from .read_model import watch_read, watch_reads
 from .schemas import (
     ManualReservationRearmRequest,
-    RegistrationEvidenceConflictDetail,
     WatchCreate,
     WatchRead,
     WatchUpdate,
@@ -128,19 +127,15 @@ async def _create_watch_or_http_error(
     session: AsyncSession,
     data: WatchCreate,
     idempotency_key: str | None,
+    *,
+    pending_halts: PendingProtectionHalts | None = None,
 ) -> Watch:
     try:
-        return await create_watch(session, data, idempotency_key)
-    except WatchCreateForbidden as error:
-        raise HTTPException(403, str(error)) from None
-    except (WatchCreateValidationError, WatchCommandValidationError) as error:
+        return await create_watch(session, data, idempotency_key, pending_halts=pending_halts)
+    except WATCH_CREATE_HTTP_ERRORS as error:
+        raise watch_create_http_exception(error) from None
+    except WatchCommandValidationError as error:
         raise HTTPException(422, str(error)) from None
-    except WatchRegistrationEvidenceExpired as error:
-        conflict = RegistrationEvidenceConflictDetail(
-            reason="expired",
-            message=str(error),
-        )
-        raise HTTPException(status_code=409, detail=conflict.model_dump()) from None
     except WatchCommandConflict as error:
         raise HTTPException(409, str(error)) from None
 
@@ -233,10 +228,14 @@ async def transition_watch(
 
 @router.post("/watches", response_model=WatchRead, status_code=201)
 async def watches_create(
-    data: WatchCreate, session: Session, idempotency_key: IdempotencyKey = None
+    data: WatchCreate, request: Request, session: Session, idempotency_key: IdempotencyKey = None
 ) -> WatchRead:
+    registry = request.app.state.provider_runtime_prewarm_registry
+    pending_halts: PendingProtectionHalts = registry.protection_halt_pending
     try:
-        watch = await _create_watch_or_http_error(session, data, idempotency_key)
+        watch = await _create_watch_or_http_error(
+            session, data, idempotency_key, pending_halts=pending_halts
+        )
     except IdempotencyConflict as error:
         raise HTTPException(409, str(error)) from None
     return await watch_read(session, watch)

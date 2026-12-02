@@ -159,6 +159,33 @@ describe("new wait form model", () => {
     }
   });
 
+  it("keeps the notify-only default while an unconfirmed protection hold is listed", () => {
+    // Review #270 (관점3a): a hold whose release is unconfirmed (failed poll)
+    // must default the initial form and provider toggles to notify-only even
+    // though the status list is temporarily empty.
+    expect(createInitialNewWaitForm({
+      demo: false,
+      providerAccounts: authenticatedAccounts,
+      automaticReservation: reservationOn,
+      providerUnresolvedProtectionHolds: ["KORAIL"],
+      demoOriginNodeId: null,
+      demoDestinationNodeId: null,
+      now: new Date("2026-08-04T03:00:00.000Z"),
+    }).reservationPolicy).toBe("notify_only");
+
+    const form = initialForm({ providers: ["KORAIL"], reservationPolicy: "reserve_once_before_payment" });
+    expect(toggleNewWaitProvider(form, "SRT", {
+      demo: false,
+      providerAccounts: authenticatedAccounts,
+      automaticReservation: reservationOn,
+      providerUnresolvedProtectionHolds: ["SRT"],
+      reservationPolicyManuallySelected: false,
+    })).toMatchObject({
+      providers: ["KORAIL", "SRT"],
+      reservationPolicy: "notify_only",
+    });
+  });
+
   it("swaps station labels and catalog identities together", () => {
     const form = initialForm({
       origin: "서울",

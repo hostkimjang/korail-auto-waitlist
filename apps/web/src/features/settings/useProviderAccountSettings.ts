@@ -45,6 +45,14 @@ export interface ProviderAccountSettingsController {
   accounts: ReadonlyArray<ProviderAccount>;
   runtimeStatuses: ReadonlyArray<ProviderRuntimeStatus>;
   runtimeStatusLoadState: ProviderRuntimeStatusLoadState;
+  /**
+   * Providers whose most recent successful observation reported a protection
+   * halt and whose release has not been confirmed by a later successful read.
+   * A poll failure clears `runtimeStatuses` but keeps these holds, so the
+   * settings card and the new-wait gates never treat "we could not look again"
+   * as "the hold is gone". A first-time unobserved provider is not listed.
+   */
+  unresolvedProtectionHolds: ReadonlyArray<RailProvider>;
   loading: boolean;
   pendingProvider: RailProvider | null;
   saveAccount: (
@@ -75,6 +83,12 @@ function demoAccountFor(provider: RailProvider): ProviderAccount {
   return account;
 }
 
+function protectionHeldProviders(
+  statuses: ReadonlyArray<ProviderRuntimeStatus>,
+): RailProvider[] {
+  return statuses.filter((status) => status.protectionHalted).map((status) => status.provider);
+}
+
 export function useProviderAccountSettings({
   authenticated,
   demo,
@@ -94,6 +108,8 @@ export function useProviderAccountSettings({
   >(() => demo ? demoProviderRuntimeStatuses : []);
   const [runtimeStatusLoadState, setRuntimeStatusLoadState] =
     useState<ProviderRuntimeStatusLoadState>(demo ? "ready" : "idle");
+  const [unresolvedProtectionHolds, setUnresolvedProtectionHolds] =
+    useState<ReadonlyArray<RailProvider>>([]);
   const [loaded, setLoaded] = useState(demo);
   const [loading, setLoading] = useState(false);
   const [pendingProvider, setPendingProvider] = useState<RailProvider | null>(null);
@@ -133,6 +149,7 @@ export function useProviderAccountSettings({
       if (mountedRef.current && callerIsActive()) {
         setRuntimeStatuses(demoProviderRuntimeStatuses);
         setRuntimeStatusLoadState("ready");
+        setUnresolvedProtectionHolds(protectionHeldProviders(demoProviderRuntimeStatuses));
       }
       return;
     }
@@ -151,10 +168,14 @@ export function useProviderAccountSettings({
       if (!canCommit()) return;
       setRuntimeStatuses(statuses);
       setRuntimeStatusLoadState("ready");
+      // A successful read is the only event that can confirm a release: recompute
+      // the unresolved-hold ledger from the server's explicit protection bits.
+      setUnresolvedProtectionHolds(protectionHeldProviders(statuses));
     } catch (reason: unknown) {
       if (canCommit()) {
         setRuntimeStatuses([]);
         setRuntimeStatusLoadState("unavailable");
+        // The observed holds stay pending: "poll failed" is not a release observation.
       }
       throw reason;
     }
@@ -328,6 +349,7 @@ export function useProviderAccountSettings({
     setAccounts([]);
     setRuntimeStatuses([]);
     setRuntimeStatusLoadState("idle");
+    setUnresolvedProtectionHolds([]);
     setLoaded(false);
     setLoading(false);
     setPendingProvider(null);
@@ -337,6 +359,7 @@ export function useProviderAccountSettings({
     accounts,
     runtimeStatuses,
     runtimeStatusLoadState,
+    unresolvedProtectionHolds,
     loading,
     pendingProvider,
     saveAccount,

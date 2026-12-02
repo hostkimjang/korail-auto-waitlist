@@ -4,6 +4,7 @@ import type { ProviderAccount } from "../src/api/providerAccounts";
 import type { ProviderRuntimeStatus } from "../src/api/providerRuntime";
 import {
   currentCredentialVersionOf,
+  isRuntimeLocalReuseWindowOpen,
   isRuntimeReusableForCredential,
   protectionRequiresLogin,
   type CredentialVersionHolder,
@@ -60,7 +61,24 @@ describe("provider protection guard", () => {
     expect(isRuntimeReusableForCredential({ ...readyRuntime, state: "stale" }, 1)).toBe(false);
   });
 
-  it("ranks a protection hold above everything except a reusable current session", () => {
+  it("refuses the reusable claim while a protection hold or a missing verification verdict lasts", () => {
+    // The server keeps its halt until a login succeeds, so the web must not
+    // claim "reusable" for a same-generation READY session under the hold.
+    expect(isRuntimeReusableForCredential({ ...readyRuntime, protectionHalted: true }, 1)).toBe(false);
+    // The manager never saw official confirmation for this generation: the
+    // adapter window may be open but the session still needs re-verification.
+    expect(isRuntimeReusableForCredential({ ...readyRuntime, prewarmOutcome: "not_checked" }, 1)).toBe(false);
+  });
+
+  it("keeps the adapter-local reuse window open while only the verification verdict is stale", () => {
+    const staleVerdict: ProviderRuntimeStatus = { ...readyRuntime, prewarmOutcome: "not_checked" };
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, 1)).toBe(true);
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, protectionHalted: true }, 1)).toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, credentialGeneration: "2" }, 1)).toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, null)).toBe(false);
+  });
+
+  it("ranks an observed protection hold above any locally reusable session", () => {
     const held: ProviderRuntimeStatus = {
       ...readyRuntime,
       state: "cold",
@@ -70,14 +88,28 @@ describe("provider protection guard", () => {
     };
     // A hold with no reusable session must read as "needs login" even though
     // the stored account status still says authenticated.
-    expect(protectionRequiresLogin(held, 1)).toBe(true);
-    // A reusable session of the current account wins: the hold lifts on the
-    // next manager tick, same contract as the settings presentation.
-    expect(protectionRequiresLogin({ ...readyRuntime, protectionHalted: true }, 1)).toBe(false);
-    // No observation at all never blocks (pre-1.5.0 APIs omit the field).
-    expect(protectionRequiresLogin(undefined, 1)).toBe(false);
-    expect(protectionRequiresLogin({ ...held, protectionHalted: false }, 1)).toBe(false);
+    expect(protectionRequiresLogin(held)).toBe(true);
+    // The review #270 diverging case (halted=true, same generation, READY,
+    // stale evidence): the server keeps the halt until an explicit release,
+    // so the settings card and the new-wait gates must not lift it first.
+    expect(protectionRequiresLogin({ ...readyRuntime, protectionHalted: true, prewarmOutcome: "not_checked" })).toBe(true);
+    expect(protectionRequiresLogin({ ...readyRuntime, protectionHalted: true })).toBe(true);
     // A stale-generation session cannot rescue a hold either.
-    expect(protectionRequiresLogin({ ...held, locallyReusable: true }, 2)).toBe(true);
+    expect(protectionRequiresLogin({ ...held, locallyReusable: true })).toBe(true);
+    // No observation at all never blocks (pre-1.5.0 APIs omit the field).
+    expect(protectionRequiresLogin(undefined)).toBe(false);
+    expect(protectionRequiresLogin({ ...held, protectionHalted: false })).toBe(false);
+  });
+
+  it("keeps an observed hold until a successful read confirms the release", () => {
+    // The poll failed after a halt was seen: the status list is empty, but the
+    // unconfirmed release must keep blocking (fail closed, not "never seen").
+    expect(protectionRequiresLogin(undefined, true)).toBe(true);
+    expect(protectionRequiresLogin(null, true)).toBe(true);
+    // A fresh READY reading without the hold bit still blocks while the ledger
+    // has not been re-confirmed (defense in depth against partial payloads).
+    expect(protectionRequiresLogin(readyRuntime, true)).toBe(true);
+    // First-ever load with nothing observed stays optimistic.
+    expect(protectionRequiresLogin(undefined, false)).toBe(false);
   });
 });

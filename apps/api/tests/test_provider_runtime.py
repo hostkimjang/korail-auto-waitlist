@@ -17,6 +17,7 @@ from rail_waitlist.provider_account_management.application import (
     record_provider_protection_halt,
 )
 from rail_waitlist.provider_account_management.models import auth_revision_micros
+from rail_waitlist.provider_account_management.protection_gate import provider_protection_halted
 from rail_waitlist.provider_account_management.runtime import (
     ProviderRuntimePrewarmRegistry,
     maintain_provider_sessions,
@@ -1927,6 +1928,147 @@ async def test_persisted_halt_expires_when_row_revision_rotates(app) -> None:
     _clear_backoff(restarted)
     assert await _tick(app, verifier, restarted) == 1
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
+
+
+async def _gate_halted(app) -> bool:
+    """DB-only gate read, exactly what another worker's create/submit path performs."""
+
+    async with app.state.test_session_factory() as session:
+        return await provider_protection_halted(session, Provider.KORAIL)
+
+
+def _fail_record_writes(monkeypatch, module, *, times: int | None = 1) -> None:
+    """Fail halt writes; ``times=None`` keeps failing them for the whole test."""
+
+    real_record = module.record_provider_protection_halt
+    remaining_failures = [times]
+
+    async def flaky_record(session, provider, **kwargs):
+        if remaining_failures and (remaining_failures[0] is None or remaining_failures[0] > 0):
+            if remaining_failures[0] is not None:
+                remaining_failures[0] -= 1
+                if remaining_failures[0] == 0:
+                    remaining_failures.clear()
+            raise RuntimeError("transient write failure")
+        return await real_record(session, provider, **kwargs)
+
+    monkeypatch.setattr(module, "record_provider_protection_halt", flaky_record)
+
+
+async def test_protection_halt_write_failure_retries_until_durable(app, monkeypatch) -> None:
+    """A lost halt write must not leave DB-only gates open past the next tick.
+
+    REPORT #270 item 1: the create and submit gates in any process read only the
+    account row, so the session manager re-persists the pending verdict on every
+    recovery tick until the pair is durable and every gate converges to halted.
+    """
+
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="authenticated")
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    _fail_record_writes(monkeypatch, provider_runtime_module)
+    assert await _tick(app, verifier, registry) == 1
+
+    lost = await _halt_row(app)
+    assert lost is not None
+    # The window REPORT #270 describes: pair and demotion were both lost (the row only
+    # shows the cold-session not_checked downgrade), so another process' gate reads
+    # this revision as not halted while the fence is memory-only.
+    assert lost.protection_halt_credential_version is None
+    assert lost.last_auth_status == "not_checked"
+    assert await _gate_halted(app) is False
+    assert registry.protection_halt_pending[Provider.KORAIL] == (
+        Provider.KORAIL,
+        9,
+        auth_revision_micros(lost.updated_at),
+    )
+
+    # The next tick re-attempts without waiting for a fresh verdict; the durable pair
+    # then closes the shared gates for every process.
+    assert await _tick(app, verifier, registry) == 0
+    durable = await _halt_row(app)
+    assert durable is not None
+    assert durable.protection_halt_credential_version == 9
+    assert durable.last_auth_status == "provider_blocked"
+    assert await _gate_halted(app) is True
+    assert Provider.KORAIL not in registry.protection_halt_pending
+
+
+async def test_protection_halt_pending_retry_never_fences_a_new_generation(
+    app, monkeypatch
+) -> None:
+    """A retired verdict may not halt a re-authenticated generation after a lost write."""
+
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="authenticated")
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    _fail_record_writes(monkeypatch, provider_runtime_module, times=None)
+    assert await _tick(app, verifier, registry) == 1
+    assert registry.protection_halt_pending[Provider.KORAIL][1] == 9
+
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.credential_version = 10
+        await session.commit()
+
+    # The rotated generation earns its own verdict; the retired verdict A must never be
+    # re-persisted onto it (the CAS and the pending-retirement both forbid it).
+    assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 10)]
+    row = await _halt_row(app)
+    assert row is not None
+    assert row.protection_halt_credential_version is None
+    assert await _gate_halted(app) is False
+    pending = registry.protection_halt_pending[Provider.KORAIL]
+    assert pending[0] is Provider.KORAIL and pending[1] == 10
+    assert pending[2] == auth_revision_micros(row.updated_at)
+
+
+async def test_halted_provider_parks_without_new_demand_and_never_relogins(app) -> None:
+    """Demand loss after demotion parks the account instead of spending a login.
+
+    REPORT #270 item 2: while no watch demands a session the halt stays persisted, no
+    demand-less login is spent, and the row stays ``provider_blocked``. Safe recovery
+    is (a) a new watch plus the protected-backoff retry (see
+    ``test_halted_keepalive_retry_success_lifts_halt_and_resumes_watch``) or (b) a
+    verification login clearing the pair (see
+    ``test_official_positive_session_clears_persisted_halt``) — never an implicit
+    demand-less re-login, which is why the UI must not promise automatic re-login
+    unconditionally.
+    """
+
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="authenticated")
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    assert await _tick(app, verifier, registry) == 1
+
+    async with app.state.test_session_factory() as session:
+        watch = await session.scalar(select(Watch))
+        assert watch is not None
+        watch.status = WatchStatus.EXPIRED
+        await session.commit()
+
+    _clear_backoff(registry)
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    row = await _halt_row(app)
+    assert row is not None
+    assert row.last_auth_status == "provider_blocked"
+    assert row.protection_halt_credential_version == 9
+    assert await _gate_halted(app) is True
 
 
 async def test_protection_halt_persistence_helpers_use_revision_compare_and_swap(

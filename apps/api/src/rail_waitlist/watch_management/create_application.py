@@ -174,6 +174,12 @@ async def create_watch(
         # Fail-closed before any watch bookkeeping: the provider just answered
         # automation with protection, so starting a new reservation now would only
         # queue provider traffic the halt exists to prevent.
+        # Race contract (t_be9d4470, REPORT #270 item 1): unlike the submit path this
+        # read takes no account lock, and the guarantee point is the commit of the
+        # halt pair. A keepalive halt write that failed transiently stays open for
+        # this gate only until the session manager's pending re-persist lands (it
+        # retries every recovery tick and holds its own process fenced meanwhile); a
+        # full database outage fails this read closed on its own error.
         raise WatchCreateProviderProtectionHalted(data.provider)
 
     await dependencies.validate_channel_ids(session, data.notification_channel_ids)

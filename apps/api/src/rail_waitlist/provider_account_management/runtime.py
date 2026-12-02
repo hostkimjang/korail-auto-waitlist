@@ -103,6 +103,11 @@ class ProviderRuntimePrewarmRegistry:
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
         default_factory=dict
     )
+    # provider -> verdict revision whose halt write did not reach the database yet
+    # (t_be9d4470). Other processes only see the DB pair, so a lost write would leave
+    # the create/submit gates open for them; this marker drives a retry on every tick
+    # until the fence is durable or a newer revision retires the verdict.
+    protection_halt_pending: dict[Provider, tuple[Provider, int, int]] = field(default_factory=dict)
     # KORAIL expires an idle login on the server well before the local reuse deadline
     # (its login guide documents a ten-minute idle logout; a session idle about 90 minutes
     # answered loginCheck as logged out). Probing the official session at this interval
@@ -667,6 +672,16 @@ async def recover_provider_sessions_once(
         elif not registry.is_protection_halted(revision):
             registry.clear_protection_halt(provider)
         halted = registry.is_protection_halted(revision)
+        pending_halt = registry.protection_halt_pending.get(provider)
+        if pending_halt is not None:
+            # A halt verdict whose write failed is only fenced in this process until the
+            # pair is durable; re-attempt the revision-bound CAS write on every tick until
+            # another process can see it, a rotation retires the verdict, or a verified
+            # login clears it (t_be9d4470, REPORT #270 item 1).
+            if account_runtime.protection_halted or pending_halt != revision:
+                registry.protection_halt_pending.pop(provider, None)
+            elif await _persist_protection_halt(session_factory, account_runtime, revision):
+                registry.protection_halt_pending.pop(provider, None)
         recoverable = account_runtime.auth_status in RECOVERABLE_PROVIDER_AUTH_STATUSES
         recovery_started = registry.auth_revision_started_count(revision)
         recovery_verdicts = registry.auth_revision_attempt_count(revision)
@@ -745,6 +760,9 @@ async def recover_provider_sessions_once(
             registry.finish_prewarm(provider, credential_version, outcome="authenticated", now=now)
             if account_runtime.protection_halted:
                 await _clear_persisted_protection_halt(session_factory, account_runtime, revision)
+            # Positive official evidence supersedes the halt verdict itself, so a pending
+            # re-persist of that verdict must not resurrect the fence later (t_be9d4470).
+            registry.protection_halt_pending.pop(provider, None)
             halted = False
 
         snapshot_blocked = (
@@ -851,7 +869,11 @@ async def recover_provider_sessions_once(
                 not recovery_attempt or background_submission_blocked
             ):
                 registry.halt_after_protection_verdict(revision)
-                await _persist_protection_halt(session_factory, account_runtime, revision)
+                if not await _persist_protection_halt(session_factory, account_runtime, revision):
+                    # The fence is process-local until the pair is durable; keep the
+                    # verdict queued for re-persist so DB-only gates (create/submit in
+                    # another worker) converge to halted (t_be9d4470, REPORT #270 item 1).
+                    registry.protection_halt_pending[account_runtime.provider] = revision
     return attempted
 
 
@@ -915,11 +937,18 @@ async def _persist_protection_halt(
     session_factory: async_sessionmaker[AsyncSession],
     account_runtime: _EnabledAccountRuntime,
     revision: tuple[Provider, int, int],
-) -> None:
+) -> bool:
     """Persist the halt for the revision a keepalive login saw protection on.
 
-    A failed write stays fail-closed: the process-local fence already stops this
-    revision, so a database error only costs durability until the next verdict.
+    Returns True when the caller may consider the verdict settled — the write is
+    durable or a revision-bound compare-and-swap proved the verdict stale — and False
+    only when a transient failure left the verdict unpersisted. The caller then keeps
+    it in ``protection_halt_pending`` and the recovery tick re-attempts until settled:
+    other processes read only the DB pair, so a swallowed write alone would leave
+    their create/submit gates open for that account (REPORT #270 item 1, t_be9d4470).
+    The guarantee point for those gates is the commit of this pair; while a retry is
+    pending this process stays fenced by the in-memory halt and a full database outage
+    already fails those gates closed on their own read.
     """
     try:
         async with session_factory() as session:
@@ -936,6 +965,10 @@ async def _persist_protection_halt(
             "Provider runtime protection-halt persistence failed provider=%s",
             account_runtime.provider.value,
         )
+        return False
+    # A CAS miss also settles the verdict: the revision it fenced already rotated, so
+    # no pending retry can or should fence the newer generation with this verdict.
+    return True
 
 
 async def _clear_persisted_protection_halt(

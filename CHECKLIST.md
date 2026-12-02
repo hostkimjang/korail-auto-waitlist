@@ -934,7 +934,7 @@
 - [ ] 자동 예매를 켠 운영 관찰 구간에는 만료 대기의 새 `AVAILABLE`·`LIMITED`가 없었음. 새 가용 전이는 격리
   worker 테스트에서 확인
 - [x] 결제보류 종료 뒤 사용자 확인으로 공식 좌석을 즉시 다시 관측하고, 새 행동 가능 관측에서만 한 번 여는 자동 예매 재시작 계약
-- [x] 운영사 보호 대기를 저장된 `authenticated` 이력보다 우선하는 화면·정책 판정(1.5.4): 설정 화면의 계정 헤더 칩은 `운영사 보호 대기 · 로그인 확인 보류`, 새 대기는 현 credential 생성의 재사용 가능한 세션만 예외로 로그인 확인 필요로 취급해 자동 예매를 fail-closed(알림만). 판정은 `shared/lib/providerProtection.ts`의 단일 계약이고 재사용 가능 세션 예외 기준은 상주 세션 상태 표시와 같음. 새 대기 화면은 진입·체류 중 runtime polling으로 보호 시작·해제를 갱신(hidden 중단·복귀 즉시 갱신)하고, 등록 경계 가드(`registrationPolicyForProtection`)가 보호 중 최초 등록과 좌석 근거 갱신 뒤 재제출의 payload를 `notify_only`로 전송. 서버 쪽 게이트는 별도 후속 항목으로 남김
+- [x] 운영사 보호 대기를 저장된 `authenticated` 이력보다 우선하는 화면·정책 판정(1.5.5): 설정 화면의 계정 헤더 칩은 `운영사 보호 대기 · 로그인 확인 보류`, 새 대기는 현 credential 생성의 재사용 가능한 세션만 예외로 로그인 확인 필요로 취급해 자동 예매를 fail-closed(알림만). 판정은 `shared/lib/providerProtection.ts`의 단일 계약이고 재사용 가능 세션 예외 기준은 상주 세션 상태 표시와 같음. 새 대기 화면은 진입·체류 중 runtime polling으로 보호 시작·해제를 갱신(hidden 중단·복귀 즉시 갱신)하고, 등록 경계 가드(`registrationPolicyForProtection`)가 보호 중 최초 등록과 좌석 근거 갱신 뒤 재제출의 payload를 `notify_only`로 전송. 서버 쪽 게이트는 별도 후속 항목으로 남김
 - [x] 불확실·좌석 미확보 결과의 자동 반복 차단과 공식 확인·감시 복귀 외부 알림
 - [x] 결제 필요 상태의 bounded 공식 내역 재확인, 확정 결제 완료의 `COMPLETED` 전이·결제 안내 종료와 완료 알림의 과거 결제기한 제거, stale `payment_required` 화면의 `confirmed_paid` 긴급 결제 CTA 억제
 - [x] SRT의 유일 exact paid 예약과 KORAIL 동일 세션의 유일 발권 승차권 결제완료 계약: KORAIL은 persisted 호차·좌석 exact 일치를 필수로 하고 무좌석 기존 시도·중복·malformed를 fail-closed
@@ -1280,14 +1280,14 @@ Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공�
 
 ## 운영 환경에서 확인할 항목
 
-- [ ] 1.5.4는 코드 기준으로 확정했으며 아직 배포하지 않았습니다. 승인된 배포 뒤 서비스 상태와 기존 보호·대기
+- [ ] 1.5.5는 코드 기준으로 확정했으며 아직 배포하지 않았습니다. 승인된 배포 뒤 서비스 상태와 기존 보호·대기
   정책을 확인합니다. 이 변경으로 실제 로그인을 검증하지 않았으며, 점검만을 위한 추가 로그인·좌석 요청은 보내지 않습니다.
-- [ ] ccf3120 강등 계열(2cef47f..ff43356)는 다음 배포 묶음 후보 — 배포는 사용자 승인 대기, 미배포 상태
+- [ ] `ccf3120` 강등 계열(`2cef47f`~`ff43356`)은 1.5.5에 포함했습니다. 배포는 사용자 승인 대기 중입니다.
 - [ ] 실제 운영 환경에서 DB 내의 세션 상태(status)가 강등(downgrade) 조건(예: inactivity, error) 충족 시, 의도한 상태로 정확히 변경되는지 확인.
 - [x] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
 
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
-- [ ] 승인된 배포 뒤 브라우저·설치형 PWA 푸터와 API의 `/openapi.json` → `info.version`에서 1.5.4 확인
+- [ ] 승인된 배포 뒤 브라우저·설치형 PWA 푸터와 API의 `/openapi.json` → `info.version`에서 1.5.5 확인
 - [x] Android PWA 설치와 Web Push 알림창 수신 확인
 - [x] Android 16/API 36 에뮬레이터에서 다른 앱 사용 중 서비스 워커 알림 클릭으로 기존 설치형 PWA 전면 복귀 확인
 - [ ] 같은 계정의 Windows Chrome·Edge·Android PWA를 각각 연결한 뒤 한 상태 알림의 동시 수신과 활성 기기 수 확인

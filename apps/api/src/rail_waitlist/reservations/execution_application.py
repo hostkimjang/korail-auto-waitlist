@@ -334,7 +334,9 @@ def _locked_account_claim_query(provider: Provider):
     # selected, not filtered: the halt write demotes last_auth_status to
     # provider_blocked in the same statement that records the fence, so filtering
     # on 'authenticated' here would hide the halt pair behind a halt and mislabel
-    # the protection block as a plain missing-authentication failure.
+    # the protection block as a plain missing-authentication failure. The durable
+    # pending-fence columns ride along too: a claim after the fence commit but
+    # before the pair commit must already be closed (REPORT #270 item 1).
     return (
         select(
             RailProviderAccount.credential_version,
@@ -342,6 +344,8 @@ def _locked_account_claim_query(provider: Provider):
             RailProviderAccount.last_auth_status,
             RailProviderAccount.protection_halt_credential_version,
             RailProviderAccount.protection_halt_revision_micros,
+            RailProviderAccount.protection_halt_pending_credential_version,
+            RailProviderAccount.protection_halt_pending_revision_micros,
         )
         .where(
             RailProviderAccount.provider == provider,
@@ -762,6 +766,12 @@ async def execute_reservation(
                         updated_at=locked_account.updated_at,
                         halt_credential_version=(locked_account.protection_halt_credential_version),
                         halt_revision_micros=locked_account.protection_halt_revision_micros,
+                        pending_credential_version=(
+                            locked_account.protection_halt_pending_credential_version
+                        ),
+                        pending_revision_micros=(
+                            locked_account.protection_halt_pending_revision_micros
+                        ),
                     )
                     if locked_account.last_auth_status == "authenticated":
                         provider_credential_version = locked_account.credential_version
@@ -811,11 +821,13 @@ async def execute_reservation(
                 await session.commit()
                 return
             if provider_protection_halted:
-                # The provider answered this generation with automation protection. Park
-                # the watch instead of dispatching: the provider session manager owns the
-                # escalating retry clock, and a verified login (or an official positive
-                # session that clears the halt) resumes this watch through auth recovery.
-                # No attempt is claimed, so no provider command may have been observed.
+                # The provider answered this generation with automation protection
+                # (durable pair) or its write is still unconfirmed behind the durable
+                # pending fence (REPORT #270 item 1). Park the watch instead of
+                # dispatching: the provider session manager owns the escalating retry
+                # clock, and a verified login (or an official positive session that
+                # clears the halt) resumes this watch through auth recovery. No attempt
+                # is claimed, so no provider command may have been observed.
                 # This gate precedes the authentication gate because the halt write
                 # demotes last_auth_status to provider_blocked in the same statement, so
                 # a halted account is also always past the generic authentication check.

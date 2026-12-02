@@ -8756,6 +8756,8 @@ def test_watch_command_runtime_has_an_exact_import_boundary() -> None:
         ("idempotency.application", 2, "request_hash", None),
         ("outbox", 2, "add_outbox_event", None),
         ("policy", 2, "build_watch_dedupe_key", None),
+        ("functools", 0, "partial", None),
+        ("provider_account_management.protection_gate", 2, "PendingProtectionHalts", None),
         ("provider_account_management.protection_gate", 2, "provider_protection_halted", None),
         ("provider_registry.application", 2, "get_timetable_provider", None),
         ("config", 2, "get_settings", None),

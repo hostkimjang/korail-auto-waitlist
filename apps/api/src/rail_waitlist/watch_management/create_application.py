@@ -39,7 +39,10 @@ class WatchCreateProviderProtectionHalted(RuntimeError):
 
     def __init__(self, provider: Provider) -> None:
         super().__init__(
-            "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요."
+            "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. "
+            "확인이 필요한 대기가 남아 있을 때만 자동으로 다시 확인합니다. "
+            "남은 대기가 없다면 운영사 제한이 풀린 뒤 "
+            "설정에서 철도 계정 로그인을 확인해 주세요."
         )
         self.provider = provider
 
@@ -171,9 +174,10 @@ async def create_watch(
         Provider.KORAIL,
         Provider.SRT,
     } and await dependencies.provider_protection_halted(session, data.provider):
-        # Fail-closed before any watch bookkeeping: the provider just answered
-        # automation with protection, so starting a new reservation now would only
-        # queue provider traffic the halt exists to prevent.
+        # Unlike claim, this is an unlocked account read. The durable pending fence
+        # closes this gate for every process before the halt pair commits; a create
+        # whose read beat the fence may still commit and is not retroactively
+        # cancelled — see protection_gate.py for the two-commit boundary contract.
         raise WatchCreateProviderProtectionHalted(data.provider)
 
     await dependencies.validate_channel_ids(session, data.notification_channel_ids)

@@ -1808,3 +1808,34 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   운영 절차)에 서버 측 게이트 동작과 자동 재개 근거를 기록
 - [ ] 배포 후 실 운영사에서 보호 정지 계정에 409 응답과 보호 해제 뒤 자동 재개가 실제로 동작하는지
   운영 확인(로그인·예매를 건드리지 않는 범위에서)
+
+## 보호 정지 커밋 창 프로세스 간 차단 (2026-12-02, REPORT #270 관점 1)
+
+- [x] 결함 확인(리드 최종 판정): 정지 판정 후 쌍 커밋 성공 전 창에서 DB만 읽는 다른 프로세스의
+  생성·claim이 열려 있었고(커밋 전 행은 `authenticated` 잔존), 메모리 폴백은 판정 프로세스만 막았음
+- [x] 두 커밋 계약 구현: 보호 판정 직후 `protection_halt_pending_*`(선행 울음표)를 먼저 커밋해
+  모든 프로세스의 생성·claim 게이트를 DB만으로 닫고, `record_provider_protection_halt`의 쌍
+  문장이 같은 UPDATE에서 울음표 지움을 제거해 두 쓰기 사이 창을 차단. CAS miss는 어느 단계에서든
+  판정 만료로 확정(`provider_account_management/application.py`, `runtime.py`, `protection_gate.py`)
+- [x] claim 게이트 보강: 잠긴 계정 읽기가 울음표 지움을 함께 평가(`reservations/execution_application.py`).
+  울음표만 커밋된 창(행은 `authenticated`)의 fixture에서 어댑터 호출 0·attempt 없음·
+  `provider_protection_halted_before_reservation` 파킹을 계약 테스트로 고정
+  (`tests/test_reservation_execution_application.py::test_pending_halt_fence_closes_claim_with_zero_dispatch`)
+- [x] 쓰기 실패을 정상 무정지로 읽지 않음: 울음표·쌍 동시 실패 시 판정은 pending 유지(판정 프로세스는
+  메모리로 fail-closed), 복구 틱이 수요·어댑터 호출 없이 재시도, 울음표 커밋 성공 순간부터 전 프로세스
+  게이트 닫힘, 쌍 확정 후 울음표 소거까지의 수렴을 테스트로 고정
+  (`tests/test_provider_runtime.py::test_halt_pending_fence_failure_keeps_verdict_unsettled_until_both_writes_succeed`)
+- [x] 보존 검증: revision 회전 시 울음표도 쌍처럼 자동 만료(구 세대의 울음표는 새 세대를 fence하지
+  않음), 같은 세대 명시적 해제·검증 로그인은 울음표 지움도 함께 제거, 무수요 자동 재로그인 금지 계약
+  유지(회전/회피 케이스 테스트 갱신)
+- [x] 마이그레이션 `0043_protection_halt_fence`(컬럼 2개 + null-페어 CHECK)과 upgrade/downgrade·
+  제약·null 기본·기존 halt 행 데이터 보존 왕복 계약 테스트(`tests/test_migration_0043.py`),
+  스키마 컬럼 집합 단정 갱신
+- [x] 영구 차단 방지(해제 조건) 고정: 울음표만 남은 크래시 창에서 쌍 전용 명시 해제는 no-op
+  (fail-closed)이고, authenticated 쓰기(프리웜 AUTHENTICATED 판정·설정 화면 검증 로그인)가
+  울음표 지움을 제거하며, 어떤 auth 회전도 울음표를 자연 만료시킴
+  (`tests/test_provider_protection_reservation_gate.py::test_fence_only_crash_state_releases_only_through_auth_writes`)
+- [x] 문서 동기화: `docs/POLICY_AND_SAFETY.md`(두 커밋 계약 문단), `docs/OPERATIONS.md`(울음표 운영
+  절차·생성 쿼리 무잠금 경계) 갱신
+- [ ] 배포 후 실 운영 확인: 실제 보호 판정에서 울음표→쌍 수렴 로그(정지 커밋 실패 시 재Persist가
+  울음표로 다른 프로세스를 닫는 창)가 운영 로그에서 관측되는지 확인

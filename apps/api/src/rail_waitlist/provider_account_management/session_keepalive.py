@@ -40,6 +40,12 @@ async def has_session_keepalive_demand(
     ``AUTH_REQUIRED`` waiting for session recovery. ``None`` means the read failed. Skip
     background prewarm for this tick, without erasing retry state or changing admission
     for required operations.
+
+    If the final eligible watch is cancelled or expires under a protection halt,
+    retries stop even after backoff elapses. A rejected create (409) cannot restore
+    demand. With no eligible watch, an operator can verify and save the account
+    after the provider permits login again; only successful verification replaces
+    the halted revision. Do not admit automatic logins without demand to reopen it.
     """
 
     try:

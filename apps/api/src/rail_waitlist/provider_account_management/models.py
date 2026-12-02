@@ -68,6 +68,11 @@ class RailProviderAccount(Base):
             "(protection_halt_revision_micros IS NULL)",
             name="ck_rail_provider_account_protection_halt_pair",
         ),
+        CheckConstraint(
+            "(protection_halt_pending_credential_version IS NULL) = "
+            "(protection_halt_pending_revision_micros IS NULL)",
+            name="ck_rail_provider_account_protection_halt_pending_pair",
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -93,6 +98,18 @@ class RailProviderAccount(Base):
     # simply by rotating updated_at.
     protection_halt_credential_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     protection_halt_revision_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Durable pending fence (REPORT #270 item 1): the session manager commits this
+    # pair for the judged revision BEFORE the halt pair, so every process' create
+    # and claim gate closes while the halt-pair commit still fails or lags. The
+    # pair commit clears these columns in the same statement; a newer
+    # authentication write expires the fence by rotating updated_at, and an
+    # explicit same-revision clear drops it together with the pair.
+    protection_halt_pending_credential_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    protection_halt_pending_revision_micros: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

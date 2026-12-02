@@ -154,7 +154,7 @@ async def test_create_runtime_preserves_arguments_and_uses_current_factory(
         captured["kwargs"] = kwargs
         return expected
 
-    monkeypatch.setattr(runtime_module, "watch_create_dependencies", lambda: dependencies)
+    monkeypatch.setattr(runtime_module, "watch_create_dependencies", lambda _pending: dependencies)
     monkeypatch.setattr(runtime_module, "create_watch_application", application)
 
     result = await runtime_module.create_watch(session, data, "create-key")

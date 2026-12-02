@@ -18,6 +18,7 @@ output/
 *.sqlite3
 *.log
 tests/*
+!tests/conftest.py
 !tests/test_korail_browser_automation.py
 !tests/test_korail_browser_mode_smoke.py
 !tests/test_korail_chromium_launch.py

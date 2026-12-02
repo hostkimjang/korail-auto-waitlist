@@ -3,23 +3,37 @@
 웹측 fail-closed(t_630068c3)는 브라우저만 막는다. 이 파일은 서버 계약 고정용:
 1) 보호 정지 중 예약(워치) 생성은 409 provider_protection_halted로 거부,
 2) 보호 페어가 회전/해제되면 같은 요청이 통과한다(상태 전이: 정지→거부, 해제→재개).
-근거: protection_halt_* 열은 keepalive 보호 판정이 CAS로 영속화하는 유일한 프로세스
-공용 상태이며, 검증 로그인(또는 최신 auth revision)이 이를 회전시켜 게이트를 연다.
+근거: keepalive가 CAS로 기록하는 protection_halt_* 열은 프로세스 공용 상태다.
+판정을 내린 API는 정지 기록이 미확정인 동안에도 생성 요청을 막는다.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from rail_waitlist.domain import Provider, SeatClass, SeatObservationStatus
-from rail_waitlist.models import RailProviderAccount
+from rail_waitlist.domain import (
+    Provider,
+    ReservationPolicy,
+    SeatClass,
+    SeatObservationStatus,
+    WatchStatus,
+)
+from rail_waitlist.models import RailProviderAccount, Watch
+from rail_waitlist.provider_account_management import runtime
 from rail_waitlist.provider_account_management.application import (
     record_provider_protection_halt,
     update_provider_auth_status,
+)
+from rail_waitlist.provider_account_management.login_verification import (
+    ProviderLoginVerification,
+    ProviderLoginVerificationOutcome,
+    ProviderLoginVerifier,
 )
 from rail_waitlist.provider_account_management.models import auth_revision_micros
 from rail_waitlist.provider_account_management.protection_gate import (
@@ -54,7 +68,7 @@ async def _seed_account(
                     }
                 ),
                 enabled=True,
-                credential_version=1,
+                credential_version=credential_version,
                 last_auth_status="authenticated",
                 last_authenticated_at=datetime.now(UTC),
             )
@@ -190,7 +204,10 @@ async def test_watch_creation_is_rejected_while_provider_is_protection_halted(
             "reason": "protection_halted",
             "provider": "korail",
             "message": (
-                "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. 잠시 후 다시 시도해 주세요."
+                "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. "
+                "확인이 필요한 대기가 남아 있을 때만 자동으로 다시 확인합니다. "
+                "남은 대기가 없다면 운영사 제한이 풀린 뒤 "
+                "설정에서 철도 계정 로그인을 확인해 주세요."
             ),
         }
     }
@@ -247,3 +264,169 @@ async def test_watch_creation_for_mock_provider_never_touches_the_gate(client, d
         },
     )
     assert created.status_code == 201, created.text
+
+
+async def _seed_eligible_watch(factory) -> str:
+    async with factory() as session:
+        watch = Watch(
+            provider=Provider.KORAIL,
+            origin="대전",
+            destination="서울",
+            travel_date=DEPARTURE.date(),
+            time_from=time(8),
+            time_to=time(9),
+            status=WatchStatus.WATCHING,
+            reservation_policy=ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT,
+            dedupe_key="eligible-protection-watch",
+        )
+        session.add(watch)
+        await session.commit()
+        return watch.id
+
+
+def _blocked_verifier() -> Mock:
+    verifier = Mock(spec=ProviderLoginVerifier)
+    verifier.session_snapshot.return_value = None
+    verifier.prewarm.return_value = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
+    )
+    return verifier
+
+
+def _fail_next_halt_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail_commit(session, provider, **kwargs):
+        # Run the real CAS and raise at commit; session exit rolls back the UPDATE.
+        with monkeypatch.context() as patch:
+            patch.setattr(session, "commit", AsyncMock(side_effect=RuntimeError("commit failed")))
+            return await record_provider_protection_halt(session, provider, **kwargs)
+
+    monkeypatch.setattr(runtime, "record_provider_protection_halt", fail_commit)
+
+
+async def test_create_is_rejected_after_only_the_halt_commit_fails(
+    client, app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = await _seed_account(db_engine)
+    watch_id = await _seed_eligible_watch(factory)
+    verifier = _blocked_verifier()
+    registry = app.state.provider_runtime_prewarm_registry
+    with monkeypatch.context() as patch:
+        _fail_next_halt_commit(patch)
+        assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
+
+    # Independent, DB-only reader sees the rollback, but the observing API must reject.
+    async with factory() as session:
+        assert not await provider_protection_halted(session, Provider.KORAIL)
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None and account.last_auth_status == "not_checked"
+    payload = _watch_payload(await _seed_evidence(db_engine))
+    response = await client.post("/api/v1/watches", json=payload)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["reason"] == "protection_halted"
+
+    # Persistence retry does not require another provider call or remaining demand.
+    async with factory() as session:
+        watch = await session.get(Watch, watch_id)
+        assert watch is not None
+        watch.status = WatchStatus.EXPIRED
+        await session.commit()
+    assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 0
+    assert verifier.prewarm.await_count == 1
+    assert not registry.protection_halt_pending
+    async with factory() as session:
+        assert await provider_protection_halted(session, Provider.KORAIL)
+
+
+async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_read(
+    client, app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    factory = await _seed_account(db_engine)
+    await _seed_eligible_watch(factory)
+    verifier = _blocked_verifier()
+    registry = app.state.provider_runtime_prewarm_registry
+    with monkeypatch.context() as patch:
+        _fail_next_halt_commit(patch)
+        assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
+    pending = registry.protection_halt_pending[Provider.KORAIL]
+
+    async def rotate_then_record(session, provider, **kwargs):
+        assert kwargs["expected_credential_version"] == pending[1]
+        assert kwargs["expected_revision_micros"] == pending[2]
+        async with factory() as other:
+            account = await other.scalar(select(RailProviderAccount))
+            assert account is not None
+            account.credential_version += 1
+            account.updated_at = datetime.now(UTC)
+            account.last_auth_status = "authenticated"
+            await other.commit()
+        assert not await record_provider_protection_halt(session, provider, **kwargs)
+        # A pending verdict from the old generation must not block the new one,
+        # even before the retry returns and clears the in-memory entry.
+        async with factory() as reader:
+            assert not await provider_protection_halted(
+                reader, Provider.KORAIL, pending_halts=registry.protection_halt_pending
+            )
+        return False
+
+    monkeypatch.setattr(runtime, "record_provider_protection_halt", rotate_then_record)
+    assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 0
+    assert verifier.prewarm.await_count == 1
+    assert not registry.protection_halt_pending
+    async with factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None and account.credential_version == pending[1] + 1
+        assert account.last_auth_status == "authenticated"
+        assert account.protection_halt_credential_version is None
+    evidence_id = await _seed_evidence(db_engine)
+    response = await client.post("/api/v1/watches", json=_watch_payload(evidence_id))
+    assert response.status_code == 201, response.text
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancelled", "expired"])
+async def test_last_eligible_watch_loss_requires_explicit_verification_to_reopen(
+    client, app, db_engine, cancel: bool
+) -> None:
+    factory = await _seed_account(db_engine)
+    watch_id = await _seed_eligible_watch(factory)
+    verifier = _blocked_verifier()
+    registry = app.state.provider_runtime_prewarm_registry
+    assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
+
+    if cancel:
+        response = await client.post(f"/api/v1/watches/{watch_id}/cancel")
+        assert response.status_code == 200, response.text
+    else:
+        async with factory() as session:
+            watch = await session.get(Watch, watch_id)
+            assert watch is not None
+            watch.status = WatchStatus.EXPIRED
+            await session.commit()
+    registry.prewarm_retry_state[Provider.KORAIL] = (1, 1, 0.0)
+    payload = _watch_payload(await _seed_evidence(db_engine))
+    rejected = await client.post("/api/v1/watches", json=payload)
+    assert rejected.status_code == 409
+    assert "남은 대기가 없다면" in rejected.json()["detail"]["message"]
+    assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 0
+    assert verifier.prewarm.await_count == 1
+
+    # The existing explicit verify-and-save route must succeed before create can reopen.
+    app.state.provider_login_verifier = verifier
+    account_data = {
+        "login_method": "membership_number",
+        "login_id": "1234567890",
+        "password": "test-password",
+    }
+    account_url = "/api/v1/provider-accounts/korail"
+    verifier.verify.return_value = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
+    )
+    assert (await client.put(account_url, json=account_data)).status_code == 503
+    assert (await client.post("/api/v1/watches", json=payload)).status_code == 409
+    verifier.verify.return_value = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.AUTHENTICATED
+    )
+    verified = await client.put(account_url, json=account_data)
+    assert verified.status_code == 200, verified.text
+    created = await client.post("/api/v1/watches", json=payload)
+    assert created.status_code == 201, created.text
+    assert verifier.prewarm.await_count == 1

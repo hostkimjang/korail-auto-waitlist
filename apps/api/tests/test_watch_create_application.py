@@ -506,7 +506,9 @@ async def test_services_create_wrapper_resolves_current_globals_and_identity(
                 "provider": "korail",
                 "message": (
                     "운영사 보호 대기 중이라 새 예약을 시작할 수 없습니다. "
-                    "잠시 후 다시 시도해 주세요."
+                    "확인이 필요한 대기가 남아 있을 때만 자동으로 다시 확인합니다. "
+                    "남은 대기가 없다면 운영사 제한이 풀린 뒤 "
+                    "설정에서 철도 계정 로그인을 확인해 주세요."
                 ),
             },
         ),

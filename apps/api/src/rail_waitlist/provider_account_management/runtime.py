@@ -103,7 +103,7 @@ class ProviderRuntimePrewarmRegistry:
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
         default_factory=dict
     )
-    # provider -> verdict revision whose halt write did not reach the database yet
+    # provider -> verdict revision whose halt write is in flight or failed to commit
     # (t_be9d4470). Other processes only see the DB pair, so a lost write would leave
     # the create/submit gates open for them; this marker drives a retry on every tick
     # until the fence is durable or a newer revision retires the verdict.
@@ -245,6 +245,7 @@ class ProviderRuntimePrewarmRegistry:
 
     def clear_protection_halt(self, provider: Provider) -> None:
         self.protection_halted_revisions.pop(provider, None)
+        self.protection_halt_pending.pop(provider, None)
 
     def login_wait(self, provider: Provider, now: float) -> tuple[bool, float | None]:
         """Report whether protection holds this provider and when a login is next admitted.
@@ -401,7 +402,7 @@ class ProviderRuntimePrewarmRegistry:
         self.provider_submission_failures.pop(provider, None)
         self.auth_revision_attempts.pop(provider, None)
         self.background_protection_stages.pop(provider, None)
-        self.protection_halted_revisions.pop(provider, None)
+        self.clear_protection_halt(provider)
 
 
 async def _load_enabled_account_runtime(
@@ -680,8 +681,12 @@ async def recover_provider_sessions_once(
             # login clears it (t_be9d4470, REPORT #270 item 1).
             if account_runtime.protection_halted or pending_halt != revision:
                 registry.protection_halt_pending.pop(provider, None)
-            elif await _persist_protection_halt(session_factory, account_runtime, revision):
-                registry.protection_halt_pending.pop(provider, None)
+            else:
+                if await _persist_protection_halt(session_factory, account_runtime, revision):
+                    registry.protection_halt_pending.pop(provider, None)
+                # Re-read after the CAS rather than recovering from a stale status.
+                # Retrying this write needs neither demand nor a provider call.
+                continue
         recoverable = account_runtime.auth_status in RECOVERABLE_PROVIDER_AUTH_STATUSES
         recovery_started = registry.auth_revision_started_count(revision)
         recovery_verdicts = registry.auth_revision_attempt_count(revision)
@@ -760,9 +765,6 @@ async def recover_provider_sessions_once(
             registry.finish_prewarm(provider, credential_version, outcome="authenticated", now=now)
             if account_runtime.protection_halted:
                 await _clear_persisted_protection_halt(session_factory, account_runtime, revision)
-            # Positive official evidence supersedes the halt verdict itself, so a pending
-            # re-persist of that verdict must not resurrect the fence later (t_be9d4470).
-            registry.protection_halt_pending.pop(provider, None)
             halted = False
 
         snapshot_blocked = (
@@ -869,11 +871,11 @@ async def recover_provider_sessions_once(
                 not recovery_attempt or background_submission_blocked
             ):
                 registry.halt_after_protection_verdict(revision)
-                if not await _persist_protection_halt(session_factory, account_runtime, revision):
-                    # The fence is process-local until the pair is durable; keep the
-                    # verdict queued for re-persist so DB-only gates (create/submit in
-                    # another worker) converge to halted (t_be9d4470, REPORT #270 item 1).
-                    registry.protection_halt_pending[account_runtime.provider] = revision
+                # Publish before awaiting the write. The API gate can now see this
+                # verdict even if the halt transaction is in flight or rolls back.
+                registry.protection_halt_pending[provider] = revision
+                if await _persist_protection_halt(session_factory, account_runtime, revision):
+                    registry.protection_halt_pending.pop(provider, None)
     return attempted
 
 

@@ -1,25 +1,27 @@
-"""Read-only protection-halt gate shared by reservation create and submit paths.
+"""Read the revision-bound protection halt before watch creation or claim.
 
-A keepalive login that KORAIL answered with automation protection fences exactly one
-account revision, persisted as the (protection_halt_credential_version,
-protection_halt_revision_micros) pair. The process-local prewarm registry fence stops
-only the process that observed the verdict, so the API create path and the worker
-submission path must consult the account row - the one halt record both processes
-share. Fail-closed contract: while the pair matches the row revision, no new watch may
-be created and no reservation may be submitted; a verified login clears the pair (and
-a newer authentication revision expires it), which releases both gates and resumes the
-parked watches through the auth-recovery owner.
+The observing API also passes its pending verdicts to the create gate. Other
+processes see the halt at the commit of the account row's halt pair, not at the
+verdict; if the write fails, the session manager retries it on the next tick.
+
+Creation does not lock the account: its gate is an admission read, not a guarantee
+at the watch commit. A create whose read beat the halt can still commit. Claim
+uses a locked account read, so the durable halt UPDATE serializes with the claim
+transaction. Neither path cancels work already admitted.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..domain import Provider
-from .models import RailProviderAccount, active_protection_halt_version
+from .models import RailProviderAccount, active_protection_halt_version, auth_revision_micros
+
+type PendingProtectionHalts = Mapping[Provider, tuple[Provider, int, int]]
 
 
 def protection_halt_is_active(
@@ -42,8 +44,15 @@ def protection_halt_is_active(
     )
 
 
-async def provider_protection_halted(session: AsyncSession, provider: Provider) -> bool:
-    """Report whether the persisted protection halt blocks new reservations."""
+async def provider_protection_halted(
+    session: AsyncSession,
+    provider: Provider,
+    *,
+    pending_halts: PendingProtectionHalts | None = None,
+) -> bool:
+    """Check the durable pair and (when provided) this API's unconfirmed verdicts."""
+
+    pending_at_start = pending_halts.get(provider) if pending_halts is not None else None
 
     row = (
         await session.execute(
@@ -57,6 +66,11 @@ async def provider_protection_halted(session: AsyncSession, provider: Provider) 
     ).first()
     if row is None:
         return False
+    if pending_halts is not None:
+        revision = (provider, row.credential_version, auth_revision_micros(row.updated_at))
+        # The SELECT may see the pre-commit row even if pending clears before it returns.
+        if revision in (pending_at_start, pending_halts.get(provider)):
+            return True
     return protection_halt_is_active(
         credential_version=row.credential_version,
         updated_at=row.updated_at,

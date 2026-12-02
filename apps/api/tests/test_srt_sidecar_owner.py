@@ -9,6 +9,7 @@ import pickle
 import subprocess
 import sys
 from dataclasses import FrozenInstanceError, fields
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -374,8 +375,10 @@ def test_srt_sidecar_openapi_shape_is_unchanged() -> None:
     from rail_waitlist.srt_provider_adapter_service import app
 
     schema = app.openapi()
+    assert schema["info"]["version"] == version("rail-waitlist-api")
     encoded = json.dumps(
-        schema,
+        # Fingerprint the schema shape without the changing release version.
+        {**schema, "info": {**schema["info"], "version": "0.1.0"}},
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

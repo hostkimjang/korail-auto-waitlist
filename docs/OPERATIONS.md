@@ -2,77 +2,301 @@
 
 이 문서는 레일웨잇을 직접 운영할 때 필요한 명령과 확인 방법을 정리합니다. 처음 설치한다면 [시작하기](GETTING_STARTED.md)를 먼저 읽으세요.
 
+## CLI 관리형 설치와 업데이트
+
+설치 방법별 설치·업데이트 명령은 다음과 같습니다. 이 절의 나머지는 CLI 관리형 설치의 세부 동작이며, Git 설치의
+업데이트 절차는 [Git으로 새 버전 받아 재가동하기](#git으로-새-버전-받아-재가동하기)에 있습니다.
+
+| 설치 방법 | 설치 | 업데이트 | 상태 |
+| --- | --- | --- | --- |
+| Git + Docker Compose | [시작하기](GETTING_STARTED.md) | `git pull --ff-only origin main` 뒤 `ops.sh experimental` 또는 `ops.ps1 experimental` | 사용 가능 |
+| CLI + 로컬 패키지 | `railwait install --package <패키지> --trust-key <공개키>` | `bash scripts/update-local-install.sh --path <설치 폴더>` 또는 `railwait update --package … --trust-key …` | 사용 가능. 스크립트는 macOS에서 확인, Linux 호스트는 미확인 |
+| CLI + 공식 서명 릴리스 | `railwait install` | 웹 **설정 → 로그·진행 상태 → 앱 업데이트** 또는 `railwait update` | 사용 가능(1.4.3부터) |
+
+`railwait install` 또는 `railwait setup`의 다섯 단계 마법사에서 필수 프로그램 설치, 앱·관리자 설정,
+자동 시작과 선택적인 Tailscale HTTPS 연결을 이어갈 수 있습니다. Windows·macOS 대화형 실행에서는 없는
+Docker Desktop·Tailscale의 공식 패키지를 내려받아 배포자 서명을 확인하고 실제 OS 설치 창을 엽니다.
+Windows의 WSL 준비가 부족하면 설치·업데이트를 이어갑니다. 약관·시스템 권한·VPN·SSO는 해당 창에서
+직접 처리하며 재부팅 필요 상태에서는 멈추고 다음 Windows 로그인 때 설치 창을 한 번 재개하도록 등록합니다.
+CLI가 재부팅을 실행하지는 않습니다. 원본 실행 파일·로컬 패키지·입력 파일을 보존해야 하며 등록 실패나
+stdin 입력에서는 수동 재개를 안내합니다. 기존 Lima 등의 로컬
+Docker context와 설치된 도구를 재사용하고, Linux·비대화형 실행은 필수 도구를 먼저 준비합니다.
+`--plain`으로 안정적인 일반 텍스트 출력을,
+`railwait preview`로 상태를 변경하지 않는 설치 화면 예시를 볼 수 있습니다.
+
+새 대화형 설치의 기본값은 Tailscale HTTPS, 보안·알림 키 자동 생성, 자동 예매 켜기입니다. 관리자 계정과
+선택 항목인 TAGO 키(Enter로 건너뜀) 외의 질문은 생략하며 완료 후 브라우저를 엽니다. 직접 키 입력·접속
+선택·자동 예매 끄기는 `--custom`, 로컬 전용은 `--access local`로 선택합니다. TAGO 키는 설치한 뒤
+`railwait configure`로 넣을 수도 있습니다. 기존 설치와 비대화형 명령의 접속 기본값은 바꾸지 않습니다.
+Docker 최초 실행과 Tailscale 초기화·로그인·기기 승인은 최대 5분 자동 확인하며 Enter로 재확인하지 않습니다.
+첫 로그인은 공식 인증 페이지를 한 번 열고 사용자 입력을 기다립니다.
+
+OS 설치가 시작된 후에는 그 창에서 완료하거나 취소해야 합니다. CLI는 시스템 설치가 끝나기 전에 다운로드
+파일을 지우지 않습니다. macOS 설치 디스크를 안전하게 해제하지 못하면 경로를 보존하고 알립니다. 재실행은
+기존 프로그램의 상태부터 확인하므로 정상 설치를 반복하지 않습니다. 지원 OS·WSL·수동 설치 요구사항은
+[CLI 안내](../apps/cli/README.md#필수-프로그램-설치),
+[Docker Windows](https://docs.docker.com/desktop/setup/install/windows-install/),
+[Docker macOS](https://docs.docker.com/desktop/setup/install/mac-install/),
+[Tailscale 다운로드](https://tailscale.com/download)를 확인하세요.
+
+기존 관리형 설치에 `railwait install --path <경로> --access tailscale --open`을 실행하면 계정·API 키를
+다시 묻지 않고 원격 접속 설정을 이어갑니다. Tailscale 로그인은 `NeedsLogin`일 때만 옵션 없는 `up`으로
+시작하며 기존 프로필을 전환하지 않습니다. 초기화·오프라인 상태는 준비 상태 재확인·연결 복구를 안내하고,
+이미 연결된 노드는 그대로 사용합니다. 기존 Serve 경로를 피한 포트를 선택하고, 암호화 백업·
+종료 대기·앱 재시작 후 해당 HTTPS origin과 보안 쿠키를 적용합니다. 이후 다른 기기는 표시된 HTTPS
+주소로 로그인합니다. 이 컴퓨터에서는 앱 1.4.5부터 로컬 주소로도 로그인하고 저장할 수 있으며, 1.4.4 이하는 HTTPS
+주소에서 로그인해 **앱 업데이트**를 적용합니다. Funnel·전역 Serve reset·ACL 변경은 하지 않습니다. 같은 호스트의 다른
+Railwait 설치와 브라우저 쿠키가 겹칠 수 있으므로 병행 로그인은 별도 브라우저 프로필을 사용합니다.
+
+첫 HTTPS 사용에 대한 승인 요청은 검증한 공식 브라우저 페이지로 연결하고 최대 5분간 기다립니다.
+사용자는 HTTPS만 승인하며 공개 Funnel을 선택하지 않습니다. 승인 후 기존 노드·경로를 다시 확인합니다.
+권한이 부족하거나 시간이 지나면 같은 설치 명령으로 재개합니다. 일회용 승인 주소는 설치 기록에 저장하지 않습니다.
+
+초기 설치의 보안·알림 키는 자동 생성이 기본이며 직접 입력도 지원합니다. 기존 관리형 설치에 같은 경로로
+`railwait setup`을 실행하면 계정·앱 보안키는 유지하고 누락된 VAPID 키와 사용할 수 없는 발신자 주소를
+백업·작업 종료 대기·서비스 재생성 절차로 보완합니다. 브라우저·OS 알림 권한은 사용자가 직접 허용합니다.
+
+Windows·macOS·Linux의 초기 설정은 `railwait install`로 처리하며, 명령·파일 권한·Docker 사전조건은
+[CLI 안내](../apps/cli/README.md)를 참고합니다. 1.4.3부터 서명된 정식 CLI·이미지·배포 묶음을 GitHub Release에
+게시합니다. 받는 방법은 [README의 공식 릴리스 설치](../README.md#공식-릴리스로-설치하기)에 있습니다. 개발용 CLI에는
+신뢰 공개키가 없으므로 공식 릴리스 설치에 사용할 수 없습니다.
+
+직접 빌드한 이미지를 시험할 때는 `railwait install --package <패키지 폴더> --trust-key <공개키 파일>`로
+명시적으로 신뢰한 로컬 패키지를 설치할 수 있습니다. 패키지 생성 절차는
+[릴리스 도구 안내](../scripts/releases/README.md)를 따릅니다. 이 경로도 서명·파일 해시·이미지
+식별자를 검증하며, 기존 Git 설치와 다른 폴더·포트를 사용합니다. 로컬 설치는 정식 릴리스로
+자동 전환하지 않으며 웹의 앱 업데이트와 공식 릴리스 업데이트는 차단됩니다. 재개에 필요한 검증키와 패키지는
+설치 폴더의 `.railwait/local-package`에 보존하므로 이미지 묶음의 복사본을 위한 여유 공간도 필요합니다.
+
+로컬 설치의 새 버전은 새 로컬 패키지를 만들어 호스트에서 적용합니다.
+`railwait update --path <설치 폴더> --package <새 패키지> --trust-key <공개키 파일> --dry-run`으로 차단 사유가
+없는지 확인하고, 출력된 `--target`·`--plan`을 붙여 같은 패키지·공개키로 다시 실행합니다. 이 기능이 들어간
+CLI로 실행해야 하며 관리 서비스 실행 파일은 바꾸지 않습니다. CLI의 설정·업데이트 작업은 언제나 설치 기록
+(`.railwait/install.json`)과 `releases/<버전>/compose.release.yml`에 고정된 이미지 ID로 서비스를 다시 만듭니다.
+따라서 별도 Compose override로 이미지만 바꾼 임시 적용은 다음 작업에서 기록된 버전으로 되돌아가므로, 이 절차로
+설치 기록 자체를 새 버전으로 바꿉니다.
+임시 적용이 실행 중이면 계획이 `현재 서비스와 이미지가 정상 상태가 아닙니다`로 차단됩니다. 이때는 임시 적용
+기록의 되돌리기 절차로 기록된 이미지를 다시 띄워 `railwait status`가 healthy인지 확인한 뒤 계획을 만듭니다.
+적용 중 터미널이 끊겨도 작업은 계속되며 결과는 `railwait status --path <설치 폴더> --job <작업 ID>`로 확인합니다.
+저장소 커밋을 반영할 때는 `bash scripts/update-local-install.sh --path <설치 폴더>`가 이미지 빌드, 서명 패키지와
+CLI 생성, 계획 확인·적용, 상태·HTTP·화면 버전 확인을 한 번에 실행합니다. 동작과 옵션은
+[CLI 안내](../apps/cli/README.md#railwait-설치-패키지)에 있습니다.
+
+관리형 설치에서는 웹의 **설정 → 로그·진행 상태 → 앱 업데이트** 또는 `railwait update`를 사용합니다.
+관리 서비스가 검증한 대상과 계획만 접수하며, 다운로드 → 새 작업 차단 → 기존 작업 종료 확인 →
+DB·설정 암호화 백업 및 복호화 검증 → 앱 교체 → health·digest 확인 → 작업 재개 순서로 실행합니다.
+브라우저가 끊겨도 호스트 관리 작업은 유지됩니다. 조회 오류를 성공으로 표시하지 않습니다.
+
+초기 자동 업데이트는 동일 DB revision·설정 schema, 동일 PostgreSQL·Redis 이미지와 릴리스가
+명시적으로 허용한 출발 버전으로 제한합니다. 실패·종료 대기 시간 초과 뒤 gate가 닫혀 있으면
+`railwait status`로 작업을 확인하고 원인을 해결해야 합니다. 자동 DB rollback·복구 명령은 아직 없으며
+`.railwait/backup.env`의 복구키와 Docker `backups` 볼륨의 암호화 백업을 보존합니다.
+
+기존 소스 설치는 아래 Git 절차를 유지합니다. 관리형 `adopt`가 없으므로 기존 경로에 CLI 설치를
+덮어쓰지 않습니다. Windows·macOS의 서비스는 로그인 세션과 Docker 실행에 의존합니다.
+
+### 웹에서 서버 설정 바꾸기
+
+CLI 관리형 설치(공식 서명 릴리스·로컬 패키지)는 웹의 **설정 → 서버 설정**에서 설치 폴더 `.env`의 일부를 바꿀 수
+있습니다. 이 화면은 1.4.8 이상의 호스트 관리 서비스가 처리합니다. 관리 서비스는 앱 업데이트로 바뀌지 않으므로, 1.4.7
+이하 CLI로 설치했다면 화면에 **관리 서비스 교체 필요**가 보입니다. 설치한 컴퓨터에서 처음 설치할 때 쓴 한 줄 설치
+명령을 한 번 다시 실행하거나, 새 CLI로 `railwait manager upgrade --path <설치 폴더>`를 실행합니다. 설치 폴더를 직접
+골랐다면 한 줄 설치 명령에도 같은 폴더를 넘깁니다. macOS·Linux는 `curl … | sh -s -- --path <설치 폴더>`, Windows는
+`$env:RAILWAIT_INSTALL_ARGS = '--path <설치 폴더>'`를 먼저 실행한 뒤 `irm … | iex`를 실행합니다. 데이터와 설정은
+그대로 두고 `.railwait/bin`의 관리 실행 파일만 새 버전으로 바꾼 뒤 다시 시작합니다. 진행 중인 업데이트나 설정 변경이
+있으면 교체하지 않고 끝난 뒤 다시 실행하라고 안내하며, 새 관리 서비스가 시작되지 않으면 이전 실행 파일로 되돌립니다.
+Git 설치에서는 이 화면이 설정을 바꾸지 않고, 저장소를 받은 폴더에서 `.env`를 여는 명령(macOS `open -R .env`, Linux
+`nano .env`, Windows `notepad .env`)과 바뀐 값을 반영하는 `ops.sh experimental`·`ops.ps1 experimental` 명령을 복사할
+수 있게 보여 줍니다.
+
+| 화면 항목 | `.env` 키 | 적용 방식 |
+| --- | --- | --- |
+| 자동 예매(KTX·코레일, SRT) | `KORAIL_RESERVATION_ONCE_ENABLED`, `SRT_RESERVATION_ONCE_ENABLED` | 앱 서비스 재시작 |
+| 공공데이터포털 열차정보 인증키 | `TAGO_SERVICE_KEY` (입력·지우기만, 값은 표시하지 않음) | 앱 서비스 재시작 |
+| 알림 발신자 연락처 | `WEBPUSH_VAPID_SUBJECT` | 앱 서비스 재시작 |
+| Android 공식 앱 연결 네 경로와 검증한 앱 버전 | `VITE_*` 여덟 개 | 웹 컨테이너만 다시 만듦 |
+
+앱 연결 값만 바꾸면 웹 컨테이너만 다시 만듭니다. 몇 초면 끝나고 진행 중인 대기와 예매에는 영향이 없으며, 바뀐 값은
+화면을 새로고침하거나 설치형 앱을 다시 열면 적용됩니다. 그 밖의 값이 하나라도 바뀌면 앱 업데이트와 같은 순서로
+적용합니다. 새 작업을 막고 진행 중인 작업이 끝나기를 기다린 뒤 DB와 기존 `.env`를 암호화 백업하고, 앱 서비스를 다시
+시작해 상태를 확인한 다음 작업을 재개합니다. 그동안 1~3분 정도 화면 연결이 끊깁니다.
+
+**알림 발신자 연락처**(`WEBPUSH_VAPID_SUBJECT`)는 브라우저 회사의 웹 푸시 서비스(Google·Mozilla·Apple 등)에 알리는
+이 서버 운영자의 연락처입니다. 푸시 서비스가 이 서버의 알림 전송에 문제가 있을 때 연락하는 데만 쓰며 알림 내용이나
+받는 사람 화면에는 나오지 않습니다. 설치할 때 원격 접속을 켰다면 이 서버의 HTTPS 주소가, 아니면 `https://github.com`이
+자동으로 들어갑니다. 연락받을 메일 주소를 쓰려면 `mailto:me@example.com`처럼 쓰고, 웹 주소는 포트·경로 없는
+`https://example.com` 형식만 받습니다. 비우면 `mailto:admin@localhost`를 쓰지만 연락할 수 없는 주소라 권장하지 않습니다.
+바꿔도 이미 알림을 켠 기기를 다시 연결할 필요는 없습니다.
+
+**Android 공식 앱 연결**은 설치 기본값이 네 경로 모두 꺼짐입니다. 직접 실기기에서 확인하지 않았다면 **개발자 확인 값
+채우기**를 눌러 [보수적 활성 후보](ANDROID_APP_HANDOFF_QA.md#현재-증거에-따른-보수적-활성-후보)를 입력란에 채운 뒤
+적용합니다. 코레일 예매(`7.0.0+70000006`)와 SRT 승차권(`2.0.41+150`)을 켜고, 확인이 끝나지 않은 코레일 승차권과 SRT
+예매 홈은 끕니다. 버튼은 입력란만 채우므로 적용 전에 바뀐 항목을 확인할 수 있고, 경로마다 개발자가 확인한 버전이나
+남은 확인 항목을 함께 보여 줍니다. 이 값은 레일웨잇 릴리스와 함께 갱신되지만 이미 적용한 `.env` 값은 업데이트로
+바뀌지 않으므로, 화면에 **지금 값은 개발자 확인 값과 다릅니다**가 보이면 다시 눌러 적용합니다.
+
+1.5.0부터는 화면 아래쪽에 **설정 파일 위치**와 **서비스 다시 시작**이 있습니다. **설정 파일 위치**는 설치 폴더와
+`.env`의 전체 경로, 설치한 컴퓨터에서 그 파일을 여는 명령(macOS `open -R`, Windows `explorer.exe`·`notepad.exe`,
+Linux `xdg-open`·`nano`, 공통 `railwait open --path <설치 폴더>`)을 복사할 수 있게 보여 줍니다. 브라우저는 설치한
+컴퓨터의 폴더를 직접 열 수 없으므로 명령을 복사해 그 컴퓨터의 터미널에서 실행합니다. 경로는 1.5.0 이상 관리 서비스가
+게시한 기능 목록에서 읽고, 이전 관리 서비스면 `.env`의 `RAILWAIT_INSTALL_DIR`에서 찾습니다. 이때 OS는 경로
+모양(`/Users/`, `/home/`, 드라이브 문자)으로 추정하고, 추정하지 못하면 `railwait open` 명령만 보여 줍니다.
+
+**서비스 다시 시작**은 화면이 응답하지 않거나 좌석 조회·알림이 멈춘 것처럼 보일 때, 또는 `.env`를 직접 고친 뒤 반영할
+때 씁니다. 관리 서비스가 지금 `.env`로 Compose 구성 검사를 통과하는지 먼저 확인하고(실패하면 `E_RESTART_ENV_INVALID`로
+거부), 새 작업을 막고 진행 중인 작업이 끝나기를 기다린 뒤 PostgreSQL·Redis를 뺀 앱 서비스를 다시 만들고 상태를 확인해
+작업을 재개합니다. `.env`와 데이터는 바꾸지 않으므로 백업은 만들지 않습니다. 1~3분 접속이 끊기고 KORAIL에 다시
+로그인하므로, KORAIL이 이 로그인을 막으면 [보호 대기](#보호-안내-또는-호출-제한) 동안 KORAIL 좌석 관측이 30분 이상
+멈출 수 있습니다. 버튼은 1.5.0 이상 관리 서비스에서만 쓸 수 있고, 이전 관리 서비스면 위의 교체 명령을 안내합니다.
+설치한 컴퓨터에서는 `railwait restart --path <설치 폴더>`로 같은 작업을 실행합니다.
+
+관리 서비스는 화면이 보여 준 `.env` 지문과 현재 파일이 같을 때만 적용하므로, 그 사이 CLI나 다른 창에서 설정이
+바뀌었으면 거부하고 새 값을 다시 불러오게 합니다. 바꾼 값은 Compose 구성 검사(`config --quiet`)를 먼저 통과해야
+합니다. 재시작이나 상태 확인이 실패하면 이전 `.env`로 되돌려 서비스를 다시 시작하고 작업을 `failed`·`rolled_back`으로
+남깁니다. 되돌리기까지 실패하면 `recovery_required`로 남으며 `railwait status --path <설치 폴더> --job <작업 ID>`로
+확인합니다. 화면에 입력한 인증키는 API가 관리 서비스 요청 폴더에 잠시 쓰고 관리 서비스가 읽자마자 지웁니다. 상태 파일,
+작업 기록과 화면에는 남지 않습니다.
+
+같은 화면의 **고급: .env 직접 편집**은 `.env` 전체를 보여 줍니다. 이름에 `PASSWORD`, `PASSPHRASE`, `SECRET`,
+`TOKEN`, `PRIVATE`, `IDENTITY`, `CREDENTIAL`, `_KEY`가 들어가거나 `_URL`·`_DSN`으로 끝나는 항목은 비밀값일 수
+있어 `••••••`로 가려 보여 주며, 주석으로 남긴 같은 형태의 값도 가립니다. 접속 주소·출처·포트(`SITE_ADDRESS`,
+`AUTH_ALLOWED_ORIGINS`, `CORS_ORIGINS`, `AUTH_COOKIE_SECURE`, `API_UPSTREAM`, `WEB_UPSTREAM`, `CADDY_*`), 설치
+식별(`COMPOSE_*`, `RAILWAIT_*`), DB 이름·사용자(`POSTGRES_*`), 백업 키(`BACKUP_AGE_*`), 첫 관리자 가입, 실험 기능
+전체 스위치, 브라우저 원격 화면(`KORAIL_NOVNC_*`, `KORAIL_BROWSER_GUI_ENABLED`, `KORAIL_BROWSER_BRIDGE_ENABLED`)은
+잠긴 항목으로 보여 줍니다. 잘못 바꾸면 접속이나 데이터 연결이 끊길 수 있어 CLI로만 바꿉니다. 가린 값·잠긴 값을 바꾸거나
+지우거나 새로 추가하면 관리 서비스가 거부합니다. 나머지 줄은 고칠 수 있고, 바뀐 키가 모두 `VITE_`로 시작하면 웹
+컨테이너만, 아니면 앱 서비스 전체를 다시 시작합니다.
+
+### 관리형 설치 검증 기록
+
+아래는 위 흐름을 실제 설치에 적용한 기록입니다. 설치 폴더 이름은 해당 작업의 기록이며 다른 설치에서는 다릅니다.
+
+2026-11-17 macOS Lima의 신규 관리형 설치(18080)에 이 흐름을 실제 적용했습니다. 새 Tailscale HTTPS
+8443 경로, 암호화 백업 검증·서비스 재시작·12서비스 healthy·관리자 구성 API 200·maintenance gate
+재개를 확인했고, 기존 HTTPS 443·SSH 22의 설정과 운영 프로젝트 컨테이너 ID는 유지했습니다.
+Windows·macOS의 Docker Desktop·Tailscale 최초 설치, OS 승인·SSO·재부팅 및 별도 원격 기기에서의
+로그인은 이 검증에 포함하지 않습니다.
+
+같은 날 사용자의 선택에 따라 기존 `rail-waitlist-macmini`를 백업 후 제거했습니다. DB를 격리된 PostgreSQL에
+복원해 행 수·시퀀스를 비교했고, PostgreSQL이 다시 표현한 22개 CHECK 제약의 차이는 원본 DDL을 빈 DB에
+적용한 결과와 전체 스키마를 비교해 검증했습니다. 전용 볼륨 5개·설정·소스·로그를 암호화하고 복호화 전체
+해시·tar 본문·설정 파일 해시를 확인한 뒤 컨테이너 14개·네트워크 5개·볼륨 5개를 제거했습니다.
+API와 proxy는 300초 종료 대기 뒤 종료 코드 137이었으며, 작업자 종료·남은 DB 클라이언트 0 확인 후
+덤프를 만들었습니다. 이 결과는 백업 폴더의 `shutdown-verification.json`에 구분해 기록했습니다.
+
+백업은 서비스 상위 폴더의 `railwait-retired-backup-20261117-c7r4o761`에 있으며 `RESTORE.md`와
+`retirement-result.json`을 함께 보관합니다. `recovery.agekey`는 복구에 필요하므로 0600 권한으로 유지합니다.
+소스 저장소는 보존했고 오래된 `.env`와 로그 원문은 암호화 백업 확인 후 제거했습니다. 그 시점의 실행 경로는
+`railwait-local-20261117`입니다. 예전 HTTPS 443 경로만 제거했으며 새 HTTPS 8443·SSH 22·Lima·공유 이미지는 유지했습니다.
+
+그 설치(18080)에는 VAPID 설정을 실제 적용했고 API의 키 반환, 공개키·비밀키 일치와 `py_vapid` 서명 생성을
+확인했습니다. 발송 라이브러리가 HTTPS subject의 포트·경로를 거부해 자동 subject를 호스트명으로
+맞췄으며 앱 접속 주소는 그대로 유지했습니다. 12서비스 healthy·migration/log-init 종료 0·maintenance
+재개를 확인했습니다. 최종 CLI 재실행은 설정·컨테이너 ID를 유지했으며 실제 기기 알림 발송은 수행하지 않았습니다.
+
+2026-11-17 Windows amd64 검증용 패키지는 해당 Windows 작업 폴더
+`output/railwait-clean-install-20261117-hww6x3mo/amd64-local-package-v2`에 보존했습니다.
+명시적으로 신뢰할 공개키는 같은 작업 폴더의 `amd64-test-trust-key-v2.pub`이며 Mac ARM 패키지의
+공개키와 다릅니다. 이 공개키 파일의 SHA-256은
+`dabacd104740b0f46c3ee5a07108326672a5c9ce82fbc1047a33c4ab4d74acf7`입니다.
+최신 Windows CLI의 `package verify`는 서명·19서비스·11이미지·전체 archive를
+통과했습니다. 소스·빌드·패키지·정리 기록은 같은 폴더의 `source-verification-v2.json`,
+`package-build-receipt.json`, `package-verification-v2.json`, `package-cleanup-receipt.json`입니다.
+이 결과는 기존 Docker를 이용한 패키지 준비 검증이며 신규 Windows 설치·OS 로그인·HTTPS 최초 승인·
+관리자 등록·서비스 health·HKCU Run 재부팅 재개 검증을 포함하지 않습니다.
+
+2026-11-18에는 같은 18080 설치를 `scripts/update-local-install.sh`로 1.4.1에서 1.4.2로 올렸습니다. 첫 시도는
+작업 폴더의 파일 권한 문제로 `recovery_required`에서 멈춰 기록된 1.4.1 구성으로 복구했고(앱 중단 약 3분), 스크립트를
+고친 뒤 다시 적용해 서비스 healthy와 화면 v1.4.2를 확인했습니다. 경위는 [운영 장애 기록](INCIDENTS.md)에 있습니다.
+
+같은 날 21시 26분에는 공식 서명 릴리스 1.4.3을 설치 CLI로 맥미니의 `services/railwait`(포트 8080)에 새로
+설치했습니다. 이 Lima VM은 `services` 폴더만 쓰기 가능으로 공유하므로 설치 폴더를 그 아래로 지정했고, 서비스 14개
+(장기 12개는 healthy, 일회성 2개는 종료 코드 0), 관리 서비스 heartbeat, 웹 응답을 확인했습니다. 설치는
+Tailscale 단계를 건너뛴 채 끝나서 `railwait install --path … --access tailscale`로 원격 접속을 이어 설정했습니다
+(HTTPS 443, 18080과 같은 Tailscale 노드, 원격 주소의 `/healthz`·`/readyz` 200). 키 없는 간편 설치라 역 목록 API가
+503이었으므로 18080의 TAGO 키를 `railwait configure --input -`로 값을 출력하지 않고 옮겼고, 같은 코드 경로로
+역 279개 수집을 확인했습니다. 이 두 문제는 1.4.4에서 접속 방식 기록과 내장 역 목록으로 고쳤습니다.
+
+새 설치를 확인한 뒤 18080 설치를 백업하고 정리했습니다. 관리 서비스를 해제하고 앱, DB 순서로 멈췄으며
+종료 코드는 0과 SIGTERM 정상 종료 143뿐이었습니다. DB 덤프, 볼륨 6개, 설치 폴더는 평문을 디스크에 남기지 않고
+age로 암호화했습니다. 모든 암호문을 복호화해 평문 해시와 tar 구조를 확인했고, DB는 네트워크 없는 임시
+PostgreSQL에 복원해 행 수·시퀀스·컬럼·인덱스·리비전 일치와 텍스트만 다른 CHECK 제약 22개의 파서 정규화 일치를
+확인했습니다. 그다음 컨테이너 14개, 볼륨 6개, 네트워크 5개, LaunchAgent, Tailscale 8443 경로, 설치 폴더, 18080 전용
+앱 이미지 8개를 지웠습니다. 새 설치의 컨테이너 ID와 HTTPS 443, SSH 22는 그대로입니다. 백업은
+`railwait-retired-backup-20261118-rad2aydn`에 `RESTORE.md`·`retirement-result.json`과 함께 있고, 복구에는 0600 권한의
+`recovery.agekey`가 필요합니다. 정리 시점의 18080에는 감시·철도 계정·알림 채널이 없었습니다.
+
+11월 19일에는 1.4.3 설치의 로컬 주소에서 누른 웹 **앱 업데이트**가 `untrusted or missing Origin`(403)으로 거부됐습니다.
+원격 접속을 켠 1.4.3·1.4.4의 출처 문제이고, 1.4.5에서 고쳤습니다. 같은 업데이트를 `railwait update --dry-run`으로 계획을
+확인한 뒤 CLI로 적용했고, 관리 작업은 71초 만에 끝났습니다. 백업 볼륨에 그 작업 ID의 암호화 DB 덤프와 설정 파일이
+생겼고 장기 서비스 12개가 healthy였습니다. 적용 뒤에는 로컬 주소에서 보낸 상태 변경 요청이 출처 확인을 통과했습니다.
+
+이어서 1.4.6을 게시한 뒤 같은 설치의 로컬 주소 화면에서 **앱 업데이트** 버튼으로 1.4.5에서 1.4.6으로 올렸습니다.
+요청이 202로 접수돼 관리 작업이 다운로드, 작업 종료 대기, 암호화 백업, 적용, 상태 확인을 거쳐 72초 만에 끝났고, 장기
+서비스 12개 healthy와 화면 버전 1.4.6을 확인했습니다. 공식 릴리스 설치에서 웹 업데이트 버튼을 끝까지 확인한 첫
+기록입니다.
+
+같은 날 1.4.7~1.4.10을 게시했습니다. 이 설치(1.4.6)를 1.4.9로 올리려 하자 계획이 "저장소 이미지 변경은 일반 앱
+업데이트로 적용할 수 없습니다"로 막혔습니다. 1.4.7부터 PostgreSQL 이미지가 같은 16.16의 upstream 재빌드로 바뀌었기
+때문이고, 1.4.10에서 1.4.6까지의 이미지로 고정했습니다. 그다음 1.4.10 CLI로 계획을 확인해 적용했고, 기존 관리
+서비스(CLI 0.1.0)가 작업을 처리해 78초 만에 1.4.6에서 1.4.10으로 올라갔습니다. 백업 볼륨에 그 작업 ID의 암호화 DB
+덤프와 설정 파일이 생겼고, 앱 컨테이너는 새 이미지로 다시 만들어졌으며 PostgreSQL·Redis 컨테이너는 그대로였습니다.
+이어서 설치 때와 PATH가 다른 셸에서 1.4.10 CLI로 `railwait manager upgrade`를 실행해 관리 서비스를 0.1.0에서
+1.4.10으로 1초 만에 바꿨습니다. 1.4.8 CLI라면 관리 서비스가 멈춘 채 남았을 조건입니다. LaunchAgent 정의는 설치 때
+그대로였고, 장기 서비스 12개 healthy, 화면 번들의 버전 1.4.10, 설정 스냅숏의 관리 서비스 시작 시각이 heartbeat와
+같아 **서버 설정** 화면을 쓸 수 있는 상태임을 확인했습니다.
+
+1.5.0을 게시한 뒤(16:04 KST)에는 두 설치 방식의 업데이트를 임시 설치로 먼저 확인했습니다. 공식 1.4.10 CLI로 만든 임시
+관리형 설치는 웹 **앱 업데이트** 버튼과 같은 API 요청으로 69초 만에 1.5.0이 됐고, 공식 1.5.0 CLI로 관리 서비스를 바꾼
+뒤 웹 **서비스 다시 시작** 요청이 32초 만에 끝났습니다. GitHub `main`(1.4.10)을 받아 만든 임시 Git 설치는
+`git pull --ff-only origin main`과 `bash ./scripts/ops.sh experimental`로 이 Mac의 기본 bash 3.2에서 51초 만에 1.5.0이
+됐고, 관리자 계정과 화면 설정이 그대로였습니다. 두 임시 설치는 확인 뒤 모두 지웠습니다.
+
+이어서 이 설치를 1.5.0 CLI로 계획을 확인해 1.4.10에서 1.5.0으로 올렸습니다. 이미지를 미리 받아 둔 덕에 관리 작업은
+39초 만에 끝났고, 장기 서비스 12개 healthy와 일회성 2개의 종료 코드 0, 화면 번들 1.5.0, `/runtime-config.js` 200을
+확인했습니다. 1.5.0 CLI로 `manager upgrade`를 실행해 관리 서비스도 1.4.10에서 1.5.0으로 바꿨습니다. LaunchAgent 정의는
+그대로이고, `capabilities.json`의 기능 목록에 `restart`가 있으며 시작 시각이 heartbeat와 같아 **서비스 다시 시작**과
+**설정 파일 위치**를 쓸 수 있습니다. 업데이트 직후의 KORAIL 재로그인은 17:05에 `macro_err1`(`marker_code_8002`)로
+막혔고, 보호 대기 규칙대로 30분 뒤인 17:35에 다시 로그인됐습니다. 같은 날 18:09에 웹 **서버 설정** 적용으로 앱 서비스가
+다시 시작됐을 때도 첫 로그인이 막혔다가 18:40에 다시 로그인됐습니다.
+
+이날 KORAIL 로그인 제출을 어댑터(`korail-browser-adapter`) 시작 시각과 맞춰 보면, 막힌 세 번(12:01, 17:05, 18:10)은 모두
+`ephemeral` 프로필로 새로 뜬 브라우저가 시작 후 38~43초 만에 낸 첫 로그인이었습니다. 17:05는 직전 로그인 제출(13:03)과
+4시간 간격이었으므로 로그인 간격만으로는 설명되지 않습니다.
+
+이어서 20:12에 이 설치를 `dedicated_auto` 영속 프로필로 바꿨습니다([관리형 설치에서 영속 프로필 켜기](#관리형-설치에서-영속-프로필-켜기)).
+빈 프로필로 시작한 첫 로그인(20:13, 시작 후 44초)은 역시 막혔고 30분 뒤 20:43에 성공했습니다. 프로필 파일 시각으로 보면
+20:43의 Chrome도 제출 직전에 새로 띄운 프로세스였으므로, 새로 뜬 브라우저라는 것만으로는 차단을 설명할 수 없습니다. 이날
+막힌 네 번은 모두 재시작 직전까지 5분 주기 확인이 직전 세션을 살려 둔 상태에서 다른 브라우저로 낸 새 로그인이었고, 성공한
+로그인은 모두 직전 세션의 마지막 사용 뒤 30분쯤 지난 뒤였습니다. 직전 세션이 KORAIL 서버에 살아 있는 동안의 새 로그인이
+막힌다고 보면 모든 관측이 들어맞지만, 확정하지는 않았습니다.
+
+20:49에 두 번째로 다시 시작하자 프로필에 남은 세션이 그대로 이어졌습니다. 어댑터 시작 20초 뒤 첫 확인에서
+`official_session present=true`와 `authenticated`가 나왔고, 로그인 화면 이동과 자격증명 제출은 없었습니다. 이어진 5분 주기
+확인도 `authenticated`였고, 재시작 뒤 5분 동안 KORAIL 좌석 조회 75건이 모두 성공했습니다. `dedicated_auto`에서는 다시
+시작해도 새 로그인을 하지 않으므로, 업데이트·다시 시작·앱 범위 설정 적용 뒤 30분 보호 대기를 피할 수 있습니다. 이 설치는
+`dedicated_auto`로 운영합니다.
+
+같은 날 23:11에 8080의 관리형 앱을 1.5.0에서 공식 1.5.2로 업데이트했습니다. 작업은 76초에 완료됐고,
+장기 서비스 12개가 healthy였으며 migration과 log-init은 코드 0으로 종료했습니다. 관리 서비스도 1.5.2로
+교체했고 heartbeat와 기능 목록의 시작 시각이 일치했습니다. 23:12:51에 시작한 새 KORAIL 어댑터는 기존
+`dedicated_auto` 볼륨으로 첫 공식 세션 확인에 31초 만에 성공했습니다. 이후 5분 주기 확인도 인증 상태였고,
+첫 인증 뒤 5분 동안 좌석 조회 75건이 모두 성공했습니다. 23:31까지 자격증명을 다시 제출한 기록은 없었습니다.
+
+11월 20일 01:22 KST에 [공식 1.5.3](https://github.com/hostkimjang/korail-auto-waitlist/releases/tag/v1.5.3)을
+게시했습니다. 8080은 서명된 계획으로 1.5.2에서 1.5.3으로 올렸고 관리 서비스도 같은 버전으로 교체했습니다.
+업데이트는 01:24에 성공했으며 장기 서비스 12개는 healthy, migration과 log-init은 코드 0으로 종료했습니다.
+새 KORAIL 어댑터는 기존 `dedicated_auto` 볼륨을 사용해 시작 약 21초 뒤 공식 세션 확인과 API 예열에 성공했습니다.
+첫 인증 뒤 5분 동안 좌석 조회 135건이 모두 성공했습니다. 01:29 주기 확인도 인증 상태였고, 01:30까지 로그인 양식을
+다시 제출한 기록은 없었습니다.
+
+운영 DB에 남은 미결제 종료 대기의 공식 좌석 관측을 읽기 전용으로 대조했습니다. 1.5.2는 과거 `LIMITED` 관측을
+재예매 조건으로 인정했습니다. 1.5.3은 동일한 관측을 받아도 사용자 승인까지 예매를 차단했습니다. 그 대기는 배포 후
+`WATCHING`에서 01:30까지 공식 매진 상태를 새로 관측했고 예매 시도 수는 그대로였습니다. 운영의 자동 예매 설정은
+꺼져 있었습니다. 자동 예매가 켜진 조건에서 기한 경과 뒤의 좌석 재발견, 무승인 재예매 차단, 승인 뒤 1회 요청은
+격리된 가짜 철도사로 검증했습니다.
+
 ## 최근 운영 서버 배포 확인
-
-보호 응답 후속 감사에서는 예약 경로가 HTTP 200의 검증된 `business_macro_err1` 신호를 놓치는 공통 코드
-결함을 수정했습니다. `reservation_protection.py`가 업무 JSON·HTTP 상태·화면 본문·보호 surface를 구분하며,
-보호 시점에는 예약 control을 조회하거나 누르지 않습니다. 로그에는 phase·source·trigger·status·닫힌
-resource 종류와 요소 수만 남깁니다. 초기 11:06 판정의 당시 세부 사유는 미기록으로 복원할 수 없습니다.
-
-자동 예매는 서버에서 실행되므로 웹을 여는 기기의 OS와 서버 브라우저의 OS를 구분해야 합니다. 현재
-맥미니 adapter의 실제 실행 환경은 Lima의 Linux ARM64입니다. 공통 코드 수정은 Windows·Mac 클라이언트에
-동일하게 적용됩니다. macOS 네이티브 Chrome에서는 철도 요청 없는 회귀 111건을 별도로 통과했습니다.
-기존 Windows 네이티브·Oracle Linux의 `macro_err1` 기록도 있지만 모두 같은 내부 사유라고 확정하지는
-않습니다. 신규 3개 OS CI 매트릭스는 원격 실행 전이며, 로컬 커밋만으로 완료 처리하지 않습니다.
-
-2026년 11월 12일 맥미니 자동 예매 장애의 코드 결함을 수정했습니다. 예매 도중 재등장한 이미지형 공개
-공지가 예약 안내창을 가리는 상황을 실제 DOM 구조로 확인했고, 예약 문맥에서도 검증된 공지 닫기만
-처리하도록 연결했습니다. 가려진 버튼의 클릭 반환을 예약 요청으로 오인하지 않도록 hit target과 실제
-네이티브 click 수신도 확인하며, 정상 안내 조치 중단에서는 인증 세션을 보존해 공식 재확인을 이어갑니다.
-최종 전체 API 회귀 5,614건과 Ruff E/F/I·format ratchet·mypy(174개 소스)를 통과했습니다.
-전체 프로필 재빌드·강제 재생성 뒤 12개 healthy, migration·log-init 종료 0, API·두 adapter readiness·HTTPS·
-JS·CSS HTTP 200, heartbeat 갱신과 API·KORAIL adapter 소스 306개씩 일치를 확인했습니다. 세부 검증·제약은
-[자동 예매 장애 기록](INCIDENTS.md#2026년-11월-12일--예매-도중-재등장한-공지와-가려진-버튼-클릭)을 따릅니다.
-
-후속 검증에서 늦게 뜬 공지가 좌석 선택·예약 안내·예매 버튼을 가로막는 경합도 확인해 모든 대상 입력에
-hit target·이벤트 수신 검증을 적용했습니다. 12:12 KST에는 정상 scheduler·worker로 오늘 대전→서울
-KTX 74편(22:16 출발) 일반실 1명의 실제 예약이 성립했습니다. 공식 미결제 목록의 항목 1개와 정확한 대상·
-좌석을 대조한 결과가 `CONFIRMED_PAYMENT_REQUIRED`이며 후속 공식 확인도 같은 결과였습니다.
-결제 기한은 같은 날 12:22 KST이고 결제는 실행하지 않았습니다. 실예약은 앱 취소로 숨기거나 삭제하지 않았습니다.
-기한 경과 후 12:24 KST 공식 후속 확인은 `not_found`였으며, 최종 로그인 확인은 인증 성공·세션 재사용 가능입니다.
-
-11:06 KST 280편의 `provider_blocked`는 당시 로그에 세부 trigger가 없어 운영사 차단의 내부 사유를
-확정하지 못했습니다. 현재는 보호 출처·닫힌 trigger를 별도로 기록합니다. 보호 대기를 지켰고 설정·계정·
-IP 변경이나 보호 우회 없이 위 예약이 성공했습니다. 결과 불명 기록은 성공·부재로 덮어쓰지 않으며,
-검증 대기 206·210·38·9038·68·280·70·72·128·226편은 일시정지했습니다. 아래 오전 기록은 각 점검 시점의 이력입니다.
-
-2026년 11월 12일에는 맥미니에 독립 인스턴스를 신규 구축했습니다. 사용자가 최초 관리자 등록을 마친 뒤
-등록 gate를 닫고, Lima Linux의 `ops.sh experimental`로 전체 프로필을 다시 빌드·재생성했습니다.
-장기 서비스 12개 healthy, migration·log-init 종료 0, API·두 adapter readiness와 Windows에서의 HTTPS
-접속을 확인했습니다. 구성과 경로는 [맥미니 신규 설치](#맥미니-신규-설치)를 따릅니다.
-
-같은 날 09:33~09:35 KST 읽기 전용 점검에서도 장기 서비스 12개 healthy, migration·log-init 종료 0,
-스키마 `0042_protection_halt`, API·두 adapter readiness HTTP 200과 worker·scheduler heartbeat 갱신을
-확인했습니다. 실제 Tailnet HTTPS의 웹·JS·CSS·인증 상태 응답은 200이고, 미인증 보호 API는 401입니다.
-모든 컨테이너의 restart count와 OOM 종료는 0이며 실행 이미지가 현재 태그와 일치합니다. API·KORAIL
-adapter의 Python 소스도 각각 305개 모두 현재 작업 트리와 일치합니다. 최근 공식 좌석 관측은
-`AVAILABLE`로 갱신되고, 5분 이상 지연된 활성 감시·미종료 예약 시도·알림 발송 대기는 0건입니다.
-
-다만 정상 예매 완료는 확인하지 못했습니다. 대전→서울 138편(03:08)과 258편(09:25, 11:34 출발)의
-두 예약 요청은 모두 `UNKNOWN`입니다. 두 시도에서 요청 직후 공식 안내창이
-`phase=post_request kind=unknown control_shape=binary_choice action=none`으로 관측됐고,
-sidecar는 `action_required / official_action_required`로 종료했습니다. 현재 구현은 요청 뒤 결제 필요를
-확정하지 못한 세션을 폐기하며, 이어진 공식 확인 로그에는 `confirmation_session_unavailable`이 남습니다.
-안내창의 실제 문구·선택지는 수집하지 않았으므로 어떤 동의나 조치가 필요한지는 미확정입니다.
-138편은 후속 확인 6회 뒤 `EXHAUSTED_UNRESOLVED`·`OFFICIAL_EVIDENCE_INSUFFICIENT`로 남았고,
-258편은 `OFFICIAL_READ_UNAVAILABLE`로 재확인 중입니다. 09:34의 상주 세션도 `stale`·재사용 불가였으므로
-DB의 09:13 `authenticated` 이력만으로 현재 인증 성공이나 예약 성립을 판단하지 않습니다.
-SRT 계정은 연결되지 않았습니다. 알림은 전달 성공 이력이 있지만 구독 만료 실패 1건이 있어 실제 기기
-수신은 별도 확인이 필요합니다. 이번 점검은 새 예약·재예매·결제·서비스 재시작 없이 수행했습니다.
-
-이후 사용자의 실제 자동 예매 테스트 요청으로 09:56 KST에 오늘 10:58 출발 KTX 24편
-대전→서울 일반실 성인 1명의 자동 예매를 한 번 실행했습니다. 결과 불명인 기존 258편을 재요청하지 않고,
-공식 조회의 새 좌석 근거가 있는 다른 열차에 production 등록·상태 전이 명령으로 대기를 만들었습니다.
-정상 scheduler·worker가 `SCHEDULED → WATCHING → SEAT_FOUND → RESERVING`을 처리했고,
-`authenticated_session_ready → target_rechecked → seat_selected → reservation_requested`까지 도달했습니다.
-요청 뒤 다시 미분류 선택형 공식 안내창(`post_request / unknown / binary_choice / action=none`)에서
-`action_required / official_action_required`로 끝났고, 공식 확인도 세션 부재로
-`INCONCLUSIVE / OFFICIAL_READ_UNAVAILABLE`였습니다. 최종 결과는 `UNKNOWN`이며 결제보류·예약 성립은
-미확정입니다. 예약 요청 뒤 이 안내창에서 막히는 현상을 실제 새 시도에서도 재현한 것이며 성공 검증이 아닙니다.
-테스트 대기 `dd8e60dd-e09c-415d-8be9-b39e070df431`는 직후 `PAUSED`로 전이해 다음 감시 시각과 관측 잠금이
-비어 있고, 실제 예약 시도는 정확히 1건입니다. 결제와 추가 예약은 실행하지 않았습니다. 중복 방지와 후속 공식
-확인을 위해 이 실제 시도 기록·읽기 전용 재확인 일정은 보존합니다. 테스트 프로세스는 정상 종료했고,
-장기 서비스 12개는 계속 healthy입니다. 당시 결과 불명 예약 시도는 기존 두 건을 포함해 총 3건이었습니다.
 
 v1.3.1(작업 처리·일정 실행 Redis heartbeat와 설문형 공지 인식)은 11월 10일 22시대에 로컬(집컴)에
 배포·확인했다. `experimental-rail` 프로필 전체를 `--force-recreate --wait`으로 재생성해 장기 서비스
@@ -242,9 +466,31 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
 
 - `AUTH_INITIAL_REGISTRATION_ENABLED`
 
-실제 시간표 검색에 필요한 값:
+선택 값:
 
-- 공공 시간표: `TAGO_SERVICE_KEY`
+- 브라우저 샌드박스: `KORAIL_BROWSER_DISABLE_SANDBOX`(기본 `false`). `--no-sandbox`는 headful Chrome의
+  "지원되지 않는 플래그" 배너를 띄우고 그 배너는 화면 스크립트가 관측할 수 있는 뷰포트 델타라서, 기본 기동 인자에는
+  없습니다. Chrome 샌드박스 자체가 기동하지 못하는 환경에서만 `true`로 켭니다(`true` 외 값은 끔으로 취급).
+- 공공 시간표·역 목록: `TAGO_SERVICE_KEY`. 없으면 새 대기 등록의 역 목록은 앱에 포함된 스냅샷
+  (`catalog_origin=bundled_snapshot`)을 쓰고, 열차 시간표는 코레일·SRT 공식 조회만 씁니다. 키가 있으면 TAGO와
+  코레일 공개 역 안내로 역 목록을 24시간마다 다시 수집하고, 공식 조회가 안 될 때 TAGO 시간표로 대신합니다.
+  관리형 설치는 `railwait configure --path <설치 폴더>`로 넣습니다.
+- Chromium sandbox 우회: `KORAIL_BROWSER_DISABLE_SANDBOX`. 정확한 값 `true`로 설정할 때만 Pydoll과
+  직접 CDP 기동 인자에 `--no-sandbox`를 추가하며, 기본(미설정·다른 값)은 sandbox를 켜 둡니다. 코레일
+  -8002 매크로 거부가 `--no-sandbox`를 자동화 신호로 반응하므로(2026-11-30 동일 계정 A/B 실측) user
+  namespace를 만들지 못해 Chrome 기동이 실패하는 환경에서만 켭니다. 격리 브라우저 테스트는 별도
+  `KORAIL_BROWSER_TEST_DISABLE_SANDBOX`를 사용합니다.
+
+### KORAIL 로그인 설정
+
+| 환경변수 | 필수 여부와 형식 | 미설정 시 기본값 | 용도 |
+| --- | --- | --- | --- |
+| `KORAIL_BROWSER_INPUT_HUMANIZED` | 선택, `true` 또는 `false` | `true` | Pydoll 로그인 입력 경로를 선택합니다. `false`는 라이브러리 입력 경로로 되돌리는 설정입니다. |
+| `KORAIL_BROWSER_LOGIN_DIAG` | 선택, `true` 또는 `false` | `false` | 현재 로그인 문서에서 추가 진단을 실행합니다. |
+
+정리 전 운영 어댑터에서 확인한 값은 둘 다 `true`였습니다. 이 값은 제품 기본값과 구분하며, 이번 정리로
+운영 설정을 변경하지 않았습니다. 어댑터는 앞뒤 공백과 대소문자를 정리한 뒤 값을 읽으며, `true`나 `false`로
+해석할 수 없으면 기동에 실패합니다.
 
 ### 역 카탈로그 전수 점검
 
@@ -276,11 +522,38 @@ KORAIL-only·TAGO-only 이름을 모두 보여 주지만 TAGO-only 역을 자동
 TAGO 시간표 API의 양방향 대표 구간에서 응답 역명과 열차 행을 확인해야 합니다. KORAIL 코드를 TAGO
 `depPlaceId`·`arrPlaceId`로 복사하거나, 옛 역의 ID를 개명 alias로 추정하지 않습니다.
 
+### 내장 역 목록 스냅샷 갱신
+
+TAGO 키가 없거나 첫 수집이 실패할 때 쓰는 역 목록은
+`apps/api/src/rail_waitlist/timetable_management/data/bundled_station_catalog.json`입니다. 현재 파일은
+2026-11-18에 실제 설치에서 수집한 목록(식별 역 350개, 표시 역 279개)입니다. 역이 새로 생기거나 이름이
+바뀌었거나 역 목록 cache schema version을 올렸다면, TAGO 키가 있는 설치에서 최신 수집이 끝난 cache 행을
+읽기 전용으로 내보낸 뒤 다시 만듭니다.
+
+```bash
+docker exec <postgres 컨테이너> sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At -c "SELECT json_build_object(
+  '"'"'schema_version'"'"', schema_version, '"'"'station_count'"'"', station_count,
+  '"'"'retrieved_at'"'"', retrieved_at, '"'"'refresh_after'"'"', refresh_after, '"'"'payload'"'"', payload)
+  FROM station_catalog_cache WHERE cache_key = '"'"'tago_station_catalog_all'"'"'"' > cache.json
+cd apps/api
+uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ../../cache.json
+```
+
+스크립트는 노드 ID 중복, 표시 역이 식별 역에 포함되는지, 0개가 아닌지, TAGO·코레일 역 안내 출처와 수집
+시각이 있는지를 모두 확인한 뒤에만 파일을 바꿉니다. 바뀐 파일은 관련 API 테스트와 함께 커밋하고,
+내보낸 `cache.json`은 지웁니다.
+
 선택 기능에 필요한 값:
 
 - Web Push: `WEBPUSH_VAPID_PRIVATE_KEY`, `WEBPUSH_VAPID_PUBLIC_KEY`, `WEBPUSH_VAPID_SUBJECT`
 - 모니터링: `GRAFANA_ADMIN_PASSWORD`
 - 암호화 백업: `BACKUP_AGE_IDENTITY`, `BACKUP_AGE_RECIPIENT`
+
+설치 CLI는 새 설치에서 `KORAIL_RESERVATION_ONCE_ENABLED`·`SRT_RESERVATION_ONCE_ENABLED`를 켜 두고, 설치한 뒤에는
+`railwait configure reservation on|off --path <설치 폴더>`로 두 값을 함께 바꿉니다. 이 명령은 작업 종료 대기·암호화
+백업·재시작을 거치는 계획을 보여 주고, 출력한 `--plan` 명령으로 적용합니다. 스위치가 꺼진 설치에서는 웹의 새 대기
+화면이 자동 예매를 고르지 못하게 하고, 이미 자동 예매로 걸린 대기에는 알림만 보낸다고 표시합니다. Git 설치는
+`.env.example`의 기본값(꺼짐)을 그대로 두므로 `.env`를 직접 바꾼 뒤 아래와 같이 프로필 전체를 다시 만듭니다.
 
 `KORAIL_RESERVATION_ONCE_ENABLED`는 KORAIL 단발 예매 전체 기능 스위치이며 지연승낙 동의를 대신하지
 않습니다. 정확한 `이용안내/확인`과 예약 결과의 `안내메세지/확인`은 기본 허용 목록으로 처리합니다. 그 밖의
@@ -292,6 +565,29 @@ TAGO 시간표 API의 양방향 대표 구간에서 응답 역명과 열차 행�
 전체 서비스를 운영 스크립트로 다시 빌드·생성합니다. 기존예약 선택, 다중 대화상자, 제목·본문·버튼 구조를
 확인할 수 없는 대화상자에는 이 설정을 적용하지 않습니다.
 
+`KORAIL_BROWSER_INPUT_HUMANIZED`는 Pydoll 어댑터 전체의 로그인 입력 경로를 선택하는 설정입니다. 기본값은
+`true`이며, 라이브러리 입력 경로로 되돌릴 때만 `false`를 사용합니다. 기본 경로는 자격증명 입력에 오타를
+일부러 넣지 않습니다. 어느 경로를 쓰든 아래의 필드별 1회 재입력과 제출 제한은 그대로입니다.
+
+입력 이벤트 계약은 격리 테스트에서 확인했습니다. 정리 전 운영에서 인증에 성공한 사례는
+[1.5.4 업데이트 노트](../CHANGELOG.md)에 따로 기록했습니다. 이 사례는 보호 응답이 재발하지 않는다는 뜻이
+아니며, 진단 정리 커밋의 실제 로그인 검증도 아닙니다. 설정을 변경했다면
+`docker compose -f compose.yml --profile experimental-rail config --quiet`로 검증하고, 승인된 운영 절차에
+따라 반영합니다.
+
+로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
+비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출
+재시도가 아니며, 실패 단계 코드·게이트·제출 정책은 그대로입니다. 지우기도 입력과 같은 서명으로
+보냅니다 — 기본 경로에서는 Ctrl+A·Backspace 키 이벤트(우리가 소유한 raw CDP humanize 층), 라이브러리
+경로로 되돌린 운영에서는 pydoll 자신의 `clear()`를 쓰고, 지운 뒤에도 실제로 비어 있는지 같은 검증
+JS로 확인합니다. 다시 입력한 뒤에도 불일치하면 기존처럼 `login_input_mismatch`로 fail-closed하고
+자격증명 POST를 보내지 않습니다. 복구 결과는 `KORAIL login input retype field=… outcome=…`
+(고정 어휘 recovered/clear_failed/still_mismatch) 로그와 페이지 채증 payload의
+`input.retype`/`input.probe`에 남고, 포렌식은 원문 대신 길이와 위치 불일치 개수만 기록합니다
+(`expected_value_length`, `fresh_value_length`, 회원번호 필드 한정 `mismatch_position_count`).
+비밀번호는 길이 비교만 채증되고 위치 개수는 남기지 않습니다. 이 계약이 실제 운영사 로그인에서 1자
+유실을 몇 번 복구하는지는 배포 후 운영 확인 항목입니다.
+
 공식 앱 인계는 일반 선택 기능과 달리 경로별 실기기 QA를 통과한 배포에서만 켭니다. 기본값은 모두 꺼져 있습니다.
 
 - 코레일+ 예매: `VITE_KORAIL_BOOKING_DEEPLINK_ENABLED`, `VITE_KORAIL_BOOKING_VALIDATED_VERSION`
@@ -299,9 +595,9 @@ TAGO 시간표 API의 양방향 대표 구간에서 응답 역명과 열차 행�
 - SRT 예매 홈: `VITE_SRT_MAIN_DEEPLINK_ENABLED`, `VITE_SRT_MAIN_VALIDATED_VERSION`
 - SRT 승차권 확인: `VITE_SRT_TICKET_DEEPLINK_ENABLED`, `VITE_SRT_TICKET_VALIDATED_VERSION`
 
-각 enabled 값은 대응하는 검증 버전이 함께 있어야 동작합니다. 코레일+ 예매·승차권, SRT 예매 홈·승차권 확인을 독립적으로 켭니다. SRT ticket은 `srapp://main`에 고정 문자열 extra `btnNo=2`만 전달합니다. 이 경로는 웜 실행에서 `승차권 확인` 화면을 열어도 기존 WebView 목록을 다시 조회하지 않을 수 있으므로, 결제 카드에는 방금 예약이 비어 보일 때 하단 `승차권 확인`을 한 번 더 누르라는 안내를 표시합니다. 공개 refresh extra가 없는 상태에서 두 번째 intent나 내부 클릭을 자동화하지 않습니다. 검증된 intent는 사용자 클릭에서 외부 anchor로 열어 앱이 없을 때 공식 HTTPS fallback이 PWA를 덮지 않고 Custom Tab에서 열리게 합니다. SRT main은 웜 실행에서 현재 SRT 화면을 유지할 수 있으므로 목적 화면 행렬을 통과하기 전 켜지 않습니다. 이 값들은 Vite 빌드 입력이므로 변경 후 전체 Compose 이미지를 다시 빌드·생성해야 합니다. PWA가 설치 앱 버전을 확인하는 기능은 아니며 앱 업데이트가 확인되면 해당 플래그를 먼저 끄고 재검증합니다. 절차와 합격 기준은 [Android 공식 앱 인계 검증](ANDROID_APP_HANDOFF_QA.md)을 따릅니다.
+각 enabled 값은 대응하는 검증 버전이 함께 있어야 동작합니다. 코레일+ 예매·승차권, SRT 예매 홈·승차권 확인을 독립적으로 켭니다. SRT ticket은 `srapp://main`에 고정 문자열 extra `btnNo=2`만 전달합니다. 이 경로는 웜 실행에서 `승차권 확인` 화면을 열어도 기존 WebView 목록을 다시 조회하지 않을 수 있으므로, 결제 카드에는 방금 예약이 비어 보일 때 하단 `승차권 확인`을 한 번 더 누르라는 안내를 표시합니다. 공개 refresh extra가 없는 상태에서 두 번째 intent나 내부 클릭을 자동화하지 않습니다. 검증된 intent는 사용자 클릭에서 외부 anchor로 열어 앱이 없을 때 공식 HTTPS fallback이 PWA를 덮지 않고 Custom Tab에서 열리게 합니다. SRT main은 웜 실행에서 현재 SRT 화면을 유지할 수 있으므로 목적 화면 행렬을 통과하기 전 켜지 않습니다. 1.4.8부터 웹 컨테이너가 시작할 때 이 값들을 `.env`에서 읽어 `/runtime-config.js`로 내보내므로, 공식 서명 릴리스 설치도 `.env`를 따르고 값을 바꾼 뒤 `web` 서비스만 다시 만들면 됩니다. CLI 관리형 설치는 웹의 **설정 → 서버 설정**에서 바꾸면 재생성까지 처리합니다. 스위치가 `true`·`false`가 아니거나 버전이 영문·숫자와 `.+_-` 64자 이내가 아니면 그 값은 버려지고 웹 컨테이너 로그에 `railwait-web: ignored …`가 남습니다. Git 설치는 빌드 때도 같은 값을 넣으므로 브라우저가 `/runtime-config.js`를 받지 못한 경우(오프라인)에만 빌드 값으로 동작합니다. PWA가 설치 앱 버전을 확인하는 기능은 아니며 앱 업데이트가 확인되면 해당 플래그를 먼저 끄고 재검증합니다. 절차와 합격 기준은 [Android 공식 앱 인계 검증](ANDROID_APP_HANDOFF_QA.md)을 따릅니다.
 
-딥링크 QA 값을 Bash의 임시 `export NAME=value`나 PowerShell 프로세스의 `$env:NAME="value"`에만 넣으면 그 프로세스가 끝난 뒤 다음 build에서 Compose 기본값 `false`가 적용됩니다. 같은 장비에서 재부팅·재빌드 뒤에도 유지할 QA 값은 커밋하지 않는 로컬 `.env`에 기록합니다. 빌드 직전 `docker compose --profile experimental-rail config --format json`의 `services.web.build.args`를 확인하고, 빌드 뒤 배포 JavaScript에 enabled 값과 대응 검증 버전이 들어갔는지 확인합니다. 기존 Chrome 탭과 실행 중 PWA는 이미 로드한 JavaScript를 자동 교체하지 않으므로 배포 뒤 완전히 새로고침하거나 닫고 다시 엽니다.
+딥링크 QA 값을 Bash의 임시 `export NAME=value`나 PowerShell 프로세스의 `$env:NAME="value"`에만 넣으면 그 프로세스가 끝난 뒤 다음 재생성에서 Compose 기본값 `false`가 적용됩니다. 같은 장비에서 재부팅·재생성 뒤에도 유지할 QA 값은 커밋하지 않는 로컬 `.env`에 기록합니다. 재생성 뒤 `docker compose exec web wget -qO- http://127.0.0.1:8080/runtime-config.js`나 브라우저의 `/runtime-config.js`에서 enabled 값과 대응 검증 버전을 확인합니다. 이 응답에는 이 여덟 값만 있으며, 비밀값까지 출력하는 `docker compose config --format json`은 쓰지 않습니다. 기존 Chrome 탭과 실행 중 PWA는 페이지를 연 때의 값을 계속 쓰므로 재생성 뒤 완전히 새로고침하거나 닫고 다시 엽니다.
 
 비밀값을 바꿀 때는 기존 데이터와의 호환성을 먼저 확인하세요. 특히 `SECRET_ENCRYPTION_KEY`를 잃어버리면 저장된 철도 계정과 알림 비밀값을 복구할 수 없습니다.
 
@@ -336,7 +632,7 @@ tailscale serve --bg http://127.0.0.1:80
 
 앱 화면은 현재 요청이 Tailscale Serve, Funnel, 일반 HTTPS 또는 다른 reverse proxy를 통과했는지 신뢰성 있게 판정하지 않습니다. 따라서 접속 경로를 확인하지 않은 `Tailscale 보호됨` 배지를 표시하지 않습니다. 실제 보호 여부는 `tailscale serve status`, Tailnet ACL과 외부 노출 설정으로 확인하세요.
 
-HTTPS 주소를 사용하면 `AUTH_COOKIE_SECURE=true`로 설정하고, 허용 출처도 실제 접속 주소와 일치시킵니다.
+HTTPS 주소를 사용하면 `AUTH_COOKIE_SECURE=true`로 설정하고, 허용 출처도 실제 접속 주소와 일치시킵니다. 1.4.5부터는 이 컴퓨터의 loopback 주소(`localhost`·`127.0.0.1`·`[::1]`)로 연 화면이 그 주소와 정확히 같은 Origin을 보내면 허용 출처에 없어도 받아들이고, 평문 HTTP면 세션 쿠키에 Secure를 붙이지 않습니다. 다른 기기나 LAN 주소로 접속하려면 지금처럼 허용 출처에 등록합니다.
 
 ### 공개 도메인
 
@@ -350,67 +646,6 @@ HTTPS 주소를 사용하면 `AUTH_COOKIE_SECURE=true`로 설정하고, 허용 �
 - `AUTH_COOKIE_SECURE=true`
 
 관리자 등록 기능을 닫지 않은 상태로 인터넷에 공개하지 마세요.
-
-## 맥미니 신규 설치
-
-2026년 11월 12일 맥미니에 새 데이터베이스·Redis·비밀값으로 독립 인스턴스를 구축했습니다. 기존 Oracle
-데이터와 설정을 복제하는 이전 작업이 아닙니다. 소스는 `410c8c1`(1.3.2)에 아래 ARM64 Python 환경 수정을
-더한 상태이며, 전체 build·이미지 회귀·실행 검증을 마쳤습니다.
-
-- 대상 환경: Codex의 `kimjangui-Macmini.local`, Tailscale SSH `kimjang@100.69.162.83`.
-- Codex 프로젝트 경로: `/Users/kimjang/Documents/GitHub/korail-auto-waitlist`.
-  실제 checkout은 `/Users/kimjang/Library/Application Support/MacMiniHomeServer/services/korail-auto-waitlist`에
-  두고 위 경로를 symlink로 연결합니다. 현재 Lima는 `services`만 공유하므로 운영 명령은 실제 경로에서 실행합니다.
-- Docker context는 `lima-homeserver`, Compose 이름은 `rail-waitlist-macmini`입니다. KORAIL 서버 자원을 기존
-  홈서버의 `macmini-tailscale-access` 컨테이너·VPN 상태 볼륨과 구분합니다. 공유 폴더에서 앱 UID 100의
-  로그 파일 쓰기를 확인했습니다. Caddy는 VM loopback `8080`·`8443`에 바인드합니다.
-- macOS 기본 Bash 3.2는 `scripts/ops.sh`의 `mapfile`을 지원하지 않습니다. 다음처럼 Lima Linux의 Bash로
-  실제 공유 경로의 운영 스크립트를 실행합니다. symlink 경로로 실행해 bind mount가 미공유 경로를 가리키지
-  않게 합니다.
-
-  ```sh
-  /opt/homebrew/bin/limactl shell homeserver -- bash "/Users/kimjang/Library/Application Support/MacMiniHomeServer/services/korail-auto-waitlist/scripts/ops.sh" experimental
-  ```
-
-- [시작하기](GETTING_STARTED.md#2-필수-값-설정하기)의 여섯 필수 비밀값은 각각 새 URL-safe 난수로 만들어
-  맥미니의 mode 600 `.env`에만 저장합니다. 시간표용 TAGO 키는 기존 Windows 로컬 설정의 키를 SSH로
-  전달했고, Web Push P-256 키 쌍은 새로 생성했습니다. 비밀값은 채팅·로그·Git에 넣지 않습니다.
-- Playwright Noble ARM64 기본 이미지의 시스템 Python은 PEP 668로 보호됩니다. 브라우저 Dockerfile은
-  `python3-venv`로 `/opt/venv`를 생성하고 runtime·test의 Python, pip와 CLI를 그 환경에서 실행합니다.
-  시스템 Python 설치 제한을 해제하지 않습니다. test 이미지의 전용 smoke 계약은 실제 interpreter,
-  의존성 import 경로와 uvicorn·pytest CLI 실행을 확인합니다. ARM64 test 이미지에서 이 계약을 포함한
-  브라우저 회귀 415건이 통과했습니다. runtime의 `/readyz`도 sandbox를 켠 Pydoll non-headless Chrome의
-  실제 시작·종료를 확인한 상태입니다.
-- HTTPS 접속 주소는 `https://macmini-server.tail374278.ts.net`입니다. 기존 Tailscale 컨테이너의 Serve에
-  `http://127.0.0.1:8080` 프록시를 추가했고 SSH 22 포트 전달을 보존했습니다. `--bg` 설정으로 저장하며
-  Funnel은 사용하지 않습니다. 앱의 허용 origin과 보안 쿠키 설정도 이 HTTPS 주소에 맞춥니다.
-- 새 설치의 KORAIL profile은 `.env.example` 기본값인 `ephemeral`을 사용합니다. 철도 계정·인증 상태를
-  가져오지 않았고 최초 기동에서는 KORAIL·SRT의 예약 1회 gate를 기본값 `false`로 두었습니다.
-  이후 사용자의 자동 예매 활성화 요청에 따라 맥미니의 비공개 `.env`에서
-  `KORAIL_RESERVATION_ONCE_ENABLED=true`·`SRT_RESERVATION_ONCE_ENABLED=true`를 적용했습니다.
-  전체 프로필 build·정상 종료 후 강제 재생성, 장기 서비스 12개 healthy, migration·log-init 종료 0,
-  API·worker·scheduler·experimental-rail의 두 gate와 공개 provider capability의 `reservation_once=true`,
-  API·두 adapter readiness 및 실제 HTTPS 응답 200을 확인했습니다. `.env.example`의 기본값은 유지합니다.
-  개별 대기의 자동 예매 선택과 운영사별 활성·인증 계정 조건이 함께 필요하며 결제는 직접 진행합니다.
-  활성화 당시 KORAIL 계정은 인증 상태였고 SRT 계정은 미연결이었습니다.
-  기존 자동 예매 대기 한 건은 새 관측 뒤 예약 요청 단계까지 진행했으나 `UNKNOWN`·
-  `RESERVATION_REQUEST_RESULT_UNKNOWN`으로 끝났습니다. 최초 공식 확인은 `INCONCLUSIVE`·
-  `official_read_unavailable`였으므로 좌석 확보나 예약 성공으로 보지 않으며, 기존 중복 방지와
-  읽기 전용 공식 재확인 절차를 유지합니다.
-- 사용자가 HTTPS 화면에서 최초 관리자 등록을 마쳤습니다. `AUTH_INITIAL_REGISTRATION_ENABLED=false`를
-  적용하고 운영 스크립트로 재생성한 뒤, 실제 API 프로세스의 설정과 `configured=true`·
-  `registration_allowed=false` 응답을 확인했습니다.
-- 최종 검증: `config --quiet`, 사용 프로필 전체 build·강제 재생성, migration·log-init 종료 0, 장기 서비스
-  12개 healthy, 스키마 `0042_protection_halt`, API·KORAIL·SRT `/readyz` HTTP 200, worker·scheduler
-  heartbeat와 TTL 120초 이내 갱신을 확인했습니다. Mac·VM의 loopback과 Windows의 실제 HTTPS 화면·JS·CSS·
-  인증 상태 API도 HTTP 200입니다. 컨테이너 이미지가 현재 태그와 일치하고 bind source가 실제 공유 경로인
-  것도 확인했습니다.
-- TAGO 도시 코드 16개 응답, 자동 예열된 새 역 캐시의 identity 350개·표시 역 279개와 VAPID 공개·비밀 키의
-  일치까지 확인했습니다. 후속 점검에서 KORAIL 계정 연결·공식 좌석 관측 성공은 확인했지만 예약 시도 세 건은
-  결과 불명입니다. 이 중 새 실제 테스트 한 건은 결과 확인 후 일시정지했습니다. 공식 예약 성립·SRT 계정 연결과 조회·OS Push 실제 기기 수신·새 앱 스택의 재부팅 후
-  복구는 별도 운영 확인 항목입니다. 최신 예매 진단은 이 문서 맨 위 기록을 따릅니다.
-- 이번 Dockerfile·회귀 테스트·운영 문서 변경은 Windows와 맥미니 작업 트리에 미커밋 상태로 보존합니다.
-  다음 Git 업데이트 전에는 변경을 확인하고 보관한 뒤 진행합니다.
 
 ## 업데이트와 재배포
 
@@ -503,6 +738,7 @@ worker, API와 두 sidecar에는 5분의 `stop_grace_period`가 적용됩니다.
 - API의 `/healthz`, `/readyz`가 정상인지
 - 최근 로그에 반복되는 오류가 없는지
 - 브라우저에서 새로고침한 화면 아래 푸터의 릴리스 버전·업데이트 날짜가 [업데이트 노트](../CHANGELOG.md) 맨 위 항목과 같은지
+- API 서버의 `/openapi.json` 응답에서 `info.version`이 배포한 API 패키지 버전과 같은지
 
 푸터 버전은 웹 이미지를 다시 만든 시점의 값입니다. 재배포 뒤에도 이전 버전이 보이면 먼저 새로고침해 보고, 그래도 같으면 `web` 서비스가 새 이미지로 재생성됐는지 확인합니다. 설치형 PWA는 navigation을 network-first로 처리하므로 온라인 상태에서 다시 열면 새 버전을 받습니다.
 
@@ -521,6 +757,37 @@ worker, API와 두 sidecar에는 5분의 `stop_grace_period`가 적용됩니다.
 Linux의 `experimental` 명령은 `docker compose up --wait --wait-timeout 180`을 사용하므로 성공 종료 시 선택 프로필의 장기 서비스가 실행·healthy 상태입니다. 제한 시간 안에 준비되지 않으면 서비스 상태 표를 출력하고 원래 오류 코드를 반환합니다. 이 판정은 migration·log-init의 성공 종료나 실제 운영사 접근 성공을 대신하지 않으므로 `status`, 일회성 작업의 `exited 0`, 각 sidecar의 `/readyz`와 실제 읽기 조회 결과를 별도로 기록합니다.
 
 문서나 공개 이미지 파일만 바꾼 경우에는 전체 서비스 재배포가 필요하지 않습니다.
+
+### 관리형 설치에서 영속 프로필 켜기
+
+기본 `ephemeral` 프로필은 어댑터가 다시 시작할 때마다 KORAIL 세션을 잃어 새로 로그인하고, 이 로그인이 막히면 30분
+보호 대기가 생깁니다(11월 19일 관측은 [관리형 설치 검증 기록](#관리형-설치-검증-기록)). 서버에서 상시 운영한다면
+`dedicated_auto` 영속 프로필로 바꿔 재시작 뒤에도 세션을 이어 쓸 수 있습니다. 공식 서명 릴리스 묶음에는 Git 설치의
+`korail-browser-profile-bootstrap` 서비스가 없으므로, 관리형 설치에서는 설치된 브라우저 이미지로 같은 일회성 작업을
+실행합니다. 이 작업은 브라우저와 네트워크 없이 프로필 볼륨에 표식 파일과 0700 권한만 준비합니다.
+
+1. 설치 기록 `.railwait/install.json`에서 `compose_project`(아래 `<프로젝트>`)와 `docker_context`를 확인하고, 지금 설치한
+   릴리스의 `releases/<버전>/compose.release.yml`에서 `korail-browser-adapter`의 `image`(아래 `<브라우저 이미지>`)를 찾습니다.
+2. 프로필 볼륨을 준비합니다. `KORAIL dedicated browser profile initialized`가 출력되면 됩니다. 이 단계 없이 3단계만 하면
+   어댑터가 프로필 표식을 찾지 못해 KORAIL 브라우저를 시작하지 못합니다(`browser_profile`).
+
+   ```bash
+   docker --context <docker_context> run --rm --pull never --init --network none --read-only --user pwuser \
+     --cap-drop ALL --security-opt no-new-privileges:true \
+     -e KORAIL_BROWSER_PROFILE_DIR=/var/lib/rail-waitlist/korail-browser-profile \
+     -v <프로젝트>_korail_browser_profile:/var/lib/rail-waitlist/korail-browser-profile \
+     --entrypoint /usr/local/bin/start-korail-browser-profile-bootstrap <브라우저 이미지>
+   ```
+
+3. 설치 폴더 `.env`의 `KORAIL_BROWSER_PROFILE_MODE`를 `'dedicated_auto'`로 바꿉니다. 웹 **서버 설정**의 **고급: .env 직접
+   편집**으로 바꿔도 되며, 이때는 적용하면서 앱 서비스를 다시 시작하므로 4단계가 필요 없습니다.
+4. `railwait restart --path <설치 폴더>`나 웹의 **서비스 다시 시작**으로 반영합니다.
+
+처음 다시 시작하면 프로필이 비어 있으므로 저장 계정으로 한 번 새로 로그인하고, 이 로그인은 막혀 30분 뒤에 성공할 수
+있습니다. 그 뒤로는 다시 시작해도 프로필에 남은 세션을 먼저 확인해(`official_session present=true` 또는
+`stage=restored_session present=true`) 자격증명을 다시 제출하지 않습니다. 세션이 서버에서 만료됐으면 같은 driver가
+저장 계정으로 다시 로그인합니다. 프로필 볼륨에는 로그인 세션이 들어 있으므로 진단 첨부나 복제에 넣지 않습니다. 원래대로
+돌리려면 `.env`를 `'ephemeral'`로 되돌리고 다시 시작합니다.
 
 ### Git으로 새 버전 받아 재가동하기
 
@@ -679,23 +946,21 @@ Prometheus와 Grafana를 실행합니다. Grafana는 별도 관리자 비밀번�
 
 인증이 만료되면 해당 운영사의 예매 시도를 중단하고 다시 확인하도록 안내합니다. 비밀번호와 쿠키는 로그에 남기지 않습니다.
 
-API는 시작할 때 활성 철도 계정의 로그인 session을 예열하고, 이후 10초마다 sidecar의 비밀값 없는 session 상태를
-확인합니다. 같은 계정 generation의 `READY` session이 마지막 공식 인증 확인 시각 `last_verified_at`에서 계산한
-절대 유효기간을 갱신 임계값보다 많이 남겨 두고 있으면 아무 요청도 보내지 않습니다. 검색·예약 시각을 기록하는
-`last_used_at`과 실패한 시도는 이 기한을 연장하지 않습니다. session이 없거나 오래됐거나 계정 generation이
-다르거나, sidecar 재시작으로 메모리 session이 사라졌거나, 남은 시간이 임계값 이하이면 예열합니다. KORAIL은
-기존 session을 공식 same-origin 요청으로 한 번
-확인해 유효하면 검증 시각과 로컬 재사용 기한을 갱신합니다. 유효하지 않거나 응답이 로그인 상태를 확정하지
-못하면 그 session을 폐기하고 같은 호출 안에서 곧바로 새 로그인을 한 번 시도합니다. 따라서 공식 `loginCheck`
-응답이 불확실하다는 이유만으로 계정이 다음 주기까지 미인증으로 남지 않습니다.
+API 세션 관리자는 시작할 때와 이후 10초 주기마다 sidecar의 비밀값 없는 세션 상태를 확인합니다. 만료 전 갱신과
+`COLD`·`STALE` 복구 모두 예열 또는 복구 정합성 처리 직전에 운영사별 세션 수요를 `LIMIT 1`로 한 번 확인합니다. 수요가 없거나
+DB 조회가 실패하면 그 주기만 건너뜁니다. 대기 중인 보호·재시도 제한이 없다면 새 수요는 다음 주기에 반영됩니다.
+예약 실행과 사용자가 직접 요청한 계정 확인에는 이 수요 게이트를 적용하지 않습니다. KORAIL은 예열 시 기존 세션을
+공식 요청으로 먼저 확인합니다. 유효하면 검증 시각과 재사용 기한을 갱신하고, 로그아웃이거나 판독이 불가능하면
+세션을 폐기한 뒤 사이드카의 보호와 제출 간격이 허용할 때만 새 로그인을 한 번 시도합니다.
 
 코레일 서버는 로컬 재사용 기한(최대 7200초)보다 먼저 유휴 로그인 세션을 만료시킵니다. 11월 2일 재시작 직후
 약 1시간 반 미사용 세션의 `loginCheck`가 `outcome=logged_out`이었고, 밤사이 약 110분 주기 갱신 6회도 모두
 실제 로그인 제출로 끝났습니다. 그래서 API 세션 관리자는 `KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초,
-0 또는 300~3600, 0이면 끔)마다 공식 `loginCheck`만으로 세션을 확인합니다. 자격증명은 제출하지 않으며, 자동
-예약(`RESERVE_ONCE_BEFORE_PAYMENT`) KORAIL 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·
-`cooldown` 중 하나로 있을 때만 확인합니다. 양성이면 같은 session의 재사용 기한이 늘어나 예약 직전 새 로그인이
-필요 없고, 로그아웃이면 위 갱신과 같이 새 로그인으로 바꾸되 아래 제출 간격 하한 안이면 미룹니다. api 로그의
+0 또는 300~3600, 0이면 끔) 기준으로 공식 `loginCheck`를 실행할 수 있습니다. 백그라운드 수요는 자동 예약
+(`RESERVE_ONCE_BEFORE_PAYMENT`) 감시가 `scheduled`·`watching`·`official_waitlist`·`seat_found`·`cooldown`에
+있을 때, 또는 정책과 무관하게 모든 감시가 `auth_required`로 인증 복구를 기다릴 때만 인정합니다. 인증 대기 중인
+감시를 포함해야 세션 복구와 알림 감시 재개가 멈추지 않습니다. 건강한 알림 전용 감시나 대기 감시만 있는 설치에서는
+수요가 0이므로 백그라운드 로그인도 0회입니다. api 로그의
 `Provider runtime session keepalive due provider=korail last_verified_age_seconds=N`(확인이 실제로 시작될 때만
 기록)과 adapter 로그의
 `KORAIL login session probe completed outcome=...`로 확인합니다. 기본값 300초는 레츠코레일 로그인 안내의
@@ -729,6 +994,8 @@ KORAIL `loginCheck`는 정상 JSON을 `text/html`로 반환하기도 합니다. 
 비공개 상관 근거를 제한적으로 보존한 뒤 해당 session을 폐기하며, 같은 session으로 새 예약을 시작하지
 않습니다. 이후 확인은 새로 검증한 session의 bounded read-only reconciliation으로만 진행합니다.
 
+로그인 진입과 제출은 사람 동작에 맞게 지연합니다. 자격증명을 제출하는 로그인은 로그인 URL로 바로 가지 않고 먼저 코레일 메인 페이지를 연 뒤 8~20초 머무른 다음 로그인 화면으로 이동합니다. 아이디·비밀번호 입력을 마친 뒤에도 로그인 버튼을 누르기 전에 10~40초를 무작위로 기다립니다(t_1b26de04 감사에서 확인된 매크로 신호 제거). 두 대기 모두 실제 대기이므로 로그인 첫 제출까지 종전보다 수십 초 늦어질 수 있지만, 코레일에 가는 요청은 진입 페이지 로드 1회만 늘고 로그인 시도·조회 횟수는 바뀌지 않습니다. 대기 구간은 어댑터 로그의 로그인 단계 타임스탬프 간격으로 확인할 수 있습니다.
+
 같은 KORAIL 계정을 로컬과 운영 서버처럼 둘 이상의 활성 배포에서 동시에 사용하지 마세요. 한쪽의 새 로그인이
 다른 쪽에서 진행 중인 session을 무효화할 수 있습니다. 환경을 바꿔 시험해야 한다면 먼저 기존 환경의 scheduler를
 정지하고 active·reserved·scheduled 작업과 rail queue가 모두 비었는지 확인합니다. 이어 API의 provider session
@@ -736,35 +1003,41 @@ manager, provider worker와 sidecar를 포함해 해당 환경의 provider I/O �
 로그인합니다. 개인 로컬 환경이라면 volume을 보존한 채 해당 Compose profile 전체를 정지하는 것이 가장 단순한
 경계입니다. 이는 2026년 8월 16일 장애의 가능한 촉발 요인이지만 당시 원인으로 확정된 것은 아닙니다.
 
-예열 실패의 backoff는 실패가 어디서 났는지에 따라 다릅니다. 운영사가 자격증명을 거부한 `auth_required`는
-60초부터 최대 900초까지 지수 backoff하고, 보호 응답은 1800초부터 최대 7200초까지 두 배씩 늘려 다시 시도합니다.
-코레일 탐지가 로그인 제출 간격으로 차단하므로 차단 직후 짧은 재시도는 위험만 키웁니다. 11월 1~2일 실측에서
-보호 뒤 900초 재시도는 3회 중 2회 재차단됐고 1800초 재시도는 2회 모두 통과했습니다. 반대로
-어댑터 전송 실패나 DB 반영 실패처럼 운영사의 자격증명 확인에 도달하지도 못한 결과는 5초부터 최대 60초까지만
-기다립니다. 계정을 잠글 위험이 없는 실패를 15분씩 묵히지 않기 위한 구분이며, korail-browser-adapter가 복구되면
-session도 1분 안에 되살아납니다. `auth_required`로 저장된 같은 계정 revision은 운영사 판정 기준 최대 5회까지
-자동 복구를 시도한 뒤 멈추고, `provider_blocked`는 횟수 제한 없이 위 보호 간격으로만 다시 시도합니다.
-어댑터가 죽어 있던 동안의 실패는 이 5회 예산을 소비하지 않으므로, 어댑터만 복구되면 비밀번호를 다시 저장하지
-않아도 자동으로 재로그인합니다. 5회를 모두 소진한 뒤에는 저장된 인증 상태가 바뀌거나 자격증명을 다시 저장해야
-자동 복구가 재개됩니다. 이 유지 작업은 로그인 성공을 보장하거나 보호 조치를 우회하지 않습니다. 로그에서
-`Provider runtime prewarm completed`와 outcome을 확인할 수 있지만, 실제 철도사 계정의 장시간 유지와 sidecar
-재시작 뒤 재예열은 운영 환경에서 별도로 확인해야 합니다.
+예열 실패에 따른 대기는 다음과 같이 나뉩니다.
 
-시작 예열·keepalive 같은 비필수 로그인 제출은 직전 공식 로그인 제출(성공·차단 모두, 예약 실행의 로그인
-포함) 뒤 `KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS`(기본 1800초, 0~7200, 0이면 끔) 안에서는 보내지 않습니다.
-제출 시각은 Redis 고정 key `rail-waitlist:korail:login-submission:v1`에 계정 정보 없이 남아 adapter 재시작
-뒤에도 적용됩니다. 미룬 동안 adapter 로그에 `KORAIL login submission deferred reason=provider_access_restricted
-retry_after_seconds=N`이 남고 session은 `stale`로 보여 관측·예약이 그 session을 쓰지 않습니다. 예약 실행과
-사용자가 직접 요청한 계정 확인 로그인은 미루지 않습니다. 이 하한은 2시간 간격 로그인의 차단(6회 중 2회)까지
-막지는 못하며, 재시작 직후 불필요한 제출을 줄이는 주된 수단은 위의 공식 세션 재사용입니다.
+- **API 세션 관리자:** 실제 BACKGROUND 로그인 제출이 관측되고 보호 판정이 반환된 경우에만 2시간 → 6시간 →
+  12시간(상한)으로 대기를 늘립니다. 제출 근거가 없는 보호 판정은 단계를 올리지 않으며, 처음 발생하면 기존
+  30분 → 1시간 → 2시간 정책을 따릅니다. 공식 인증 성공으로 단계를 초기화합니다. 자격증명 거부는 기존대로
+  60~900초 및 동일 revision 최대 5회, 로컬 실패는 5~60초를 적용합니다.
+- **사이드카 `ProviderCooldown`:** 공통 보호 쿨다운과 마지막 제출 이후의 BACKGROUND 제출 간격 하한을 소유합니다.
+  `KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS`(기본 1800초, 0~7200, 0이면 끔)는 그대로입니다. 제출 시각은
+  Redis에 계정 정보 없이 보존됩니다. 사이드카의 `provider_access_restricted`와 `Retry-After`는 해당 요청에 대한
+  하한이며 관리자 계단을 뜻하지 않습니다. 관리자는 사이드카에서 받은 대기와 자체 대기 중 더 늦은 시각을 적용합니다.
+  상태 API의 `next_login_attempt_seconds`는 관리자가 현재 알고 있는 제한의 남은 시간이며, 수요가 없으면 만료 후에도
+  로그인하지 않습니다. REQUIRED는 제출 간격 하한의 예외이지만 사이드카의 공통 보호는 그대로 적용됩니다.
+- **재시작:** DB의 계정 revision에 묶인 보호 정지를 복원합니다. KORAIL은 2시간부터 다시 기다립니다. 누적 단계와
+  이전 마감 시각은 메모리에만 있어 복원하지 않습니다. 보호 정지는 좌석 관측에도 적용되며, 같은 세대의 공식 인증
+  성공으로 해제됩니다. 재시작을 재시도 수단으로 사용하지 마세요.
 
-계정 상태가 실제 `provider_blocked`이면 같은 운영사의 좌석 관측도 sidecar 요청을 만들지 않고 인증 대기로
-전환합니다. keepalive 로그인만 보호 응답을 받아 인증 이력이 `authenticated`로 남아 있는 경우에도, 같은
-계정 revision에 결린 보호 정지가 DB에 저장되어 있어 재시작 뒤에도 좌석 관측 대기가 유지됩니다. 재시작
-직후에도 첫 보호 backoff(1800초)를 먼저 기다리므로, 이 동안 계정 저장이나 컨테이너 재시작으로 반복 로그인을
-유도하지 마세요. 현재 credential generation의 자동 재시도가 성공하거나 재사용 가능한 공식 세션이 확인되면
-정지가 풀리고 관련 작업은 즉시
-다시 스케줄됩니다. `auth_required`만으로는 로그인이 필요 없는 공개 좌석 관측을 전역 중단하지 않습니다.
+KORAIL 세션이 만료되었거나 최근 공식 확인 근거가 없으면 관리 루프는 저장 상태를 `not_checked`로 표시합니다.
+마지막 성공 시각과 보호 revision은 유지합니다. 현재 확인 근거는 로컬에서 재사용 가능한 같은 세대의 `READY` 상태와
+600초 미만(keepalive가 켜져 있다면 설정 간격과 600초 중 더 짧은 값)의 공식 확인입니다. 로컬 재사용 기한이 남아도
+상태 API와 설정 화면은 세션 재확인이 필요하다고 표시할 수 있습니다. 그 상태에서 설정 화면의
+`서버 로컬 재사용 창` 행은 어댑터가 보고한 잔여 시간을 그대로 표시한다; 확인 freshness 지연과
+로컬 창 개방 여부는 별개의 정보이며 창이 닫힌 것도 아닌데 `사용 불가`로 표시하지 않는다. 실제 운영사에서의 로그인 빈도와 보호 해제는
+이 변경에서 검증하지 않았습니다.
+
+저장 상태 판정의 단일 정본은 DB의 `last_auth_status`이고 어댑터 세션 근거는 그 정본을 맞추는 재료다. 2026-12부터
+감시 수요가 없어도 근거가 유효하면 승격한다: 어댑터가 부팅 예열이나 자체 재로그인으로 같은 세대의 인증에 성공해
+`READY` 근거가 서 있으면, 주기 유지 작업이 로그인 제출이나 복구 예산을 쓰지 않고 저장 상태를 `not_checked`에서
+`authenticated`로 올린다. 이는 어댑터가 이미 증명한 성공을 DB에 기록만 하는 것으로, watch 0건인 사이에 백그라운드
+재로그인이 성공해도 화면·점검이 "미확인"으로 오보되지 않는 이유다. 서버가 거부한 상태(`auth_required`,
+`provider_blocked`)는 수요 게이트를 그대로 지키고, 근거가 사라지면 이전처럼 수요 없이도 `not_checked`로
+fail-closed 복귀한다. DB만 읽는 점검은 별도의 어댑터 조회 없이 이 승격 이후 상태를 본다.
+
+자동 요청의 중단 기준은 [안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)을 따릅니다. 입력 설정과
+진단 여부에 관계없이 보호 응답이 오면 요청을 중단하고 정해진 대기 시간(cooldown)을 지킵니다. 다시 확인할
+필요가 있으면 공식 앱이나 홈페이지를 이용하세요.
 
 ## 알림 채널
 
@@ -1093,6 +1366,22 @@ Playwright DOM 명령이 멈춘 진단 충돌이었습니다. `Network.enable`�
 브라우저 언어를 추가하고, Pydoll 내장 humanize로 로그인 키 간격과 마우스 경로를 사람 입력 범위에
 가깝게 맞춥니다. 외부 입력 흉내 도구나 다른 브라우저 엔진으로는 탐색하지 않습니다.
 
+- **제거 — `KORAIL_BROWSER_CDP_STEALTH`:** Compose와 `.env.example`에서 빠졌습니다. 기존 `.env`나
+  프로세스 환경에 남은 값은 무시합니다. 이 키를 바꿔도 경고나 기동 오류가 나지 않으며 동작도 바뀌지 않습니다.
+- **고정 — 문서 시작 등록 비활성:** Pydoll은 문서 시작 스크립트를 등록하거나 회수하지 않으며 탭별 등록
+  식별자도 추적하지 않습니다. 기존 비활성 INFO 문구는 예전 로그와 같은 기준으로 검색할 수 있도록 남겼습니다.
+  이 기록은 폐기한 환경변수를 읽었다는 뜻이 아닙니다.
+- **유지 — 현재 문서 로그인 진단:** `KORAIL_BROWSER_LOGIN_DIAG`는 로그 표시만 바꾸는 설정이 아닙니다.
+  켜면 새 탭이나 로그인 페이지 이동 후, 제출 직전과 제출 실패 등에서 현재 문서에 진단용 코드를 실행하고
+  `KORAIL LOGIN DIAG stack-stealth` INFO를 남깁니다. 기본값 `false`에서는 이 추가 진단을 실행하지 않지만,
+  별도의 페이지 환경·설치 프로브와 기존 포렌식은 유지합니다. 진단 결과를 인증이나 보호 해제의 근거로 쓰지 않습니다.
+
+문제를 조사할 때는 기존 마스킹 로그와 격리 테스트부터 확인합니다. 추가 진단은 리드가 승인한 범위에서만
+한시적으로 사용합니다. 설정을 바꾸기 전에 승인 범위를 확인하고, 변경 후에는
+`docker compose -f compose.yml --profile experimental-rail config --quiet`로 설정을 검증합니다. 환경변수
+변경은 승인된 절차에서 어댑터를 재생성해야 반영됩니다. 단순 재시작으로는 새 값을 읽지 않습니다. 추가 진단이
+끝나면 승인된 이전 설정으로 복원합니다. 진단을 위해 실제 로그인 제출을 반복하거나 대기 시간을 건너뛰지 않습니다.
+
 로그인 결과의 `auth_required`만으로 비밀번호가 틀렸다고 판단하지 않습니다. 2026년 10월 1일 실제
 입력 일치·버튼 가림 없음·준비 GET의 정상 JSON 응답 뒤 로그인 POST 500이 서버·로컬 Docker·Windows Chrome에서
 확인됐지만 v1.2.5에서는 최종 결과가 인증 필요로 축약됐습니다. v1.2.6은 정상 화면의 로그인 제출 직전에
@@ -1130,15 +1419,120 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 함께 확인하고, readiness나 과거 인증 시각만으로 로그인 복구를 판정하지 않습니다.
 
 `KORAIL login submission failure observation`은 실패 직후 같은 탭의 로그아웃 표시와
-요청별 닫힌 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
-원래 실패를 성공으로 바꾸지 않습니다. `public_callsite`는 확인된 공개 번들의 정확한
+요청별 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
+`failure_layer`는 다음 관측 근거를 요약합니다. 이 값은 인증 판정이나 재시도 간격을 바꾸지 않습니다.
+
+| `failure_layer` | 관측 근거 |
+| --- | --- |
+| `server_rejection` | 공식 보호 마커 또는 응답 오류 코드, 로그인 요청의 HTTP 오류. HTTP 200만으로는 거절로 보지 않습니다. |
+| `browser_failed` | 확인된 거절 없이 Chromium 기동이나 브라우저와의 CDP 연결에 실패했습니다. |
+| `network_failed` | 탐색 전송 오류, 관측한 POST의 전송 실패 또는 응답 미완료입니다. 코드만으로 DNS 등 세부 원인을 확정할 수 없습니다. |
+| `page_load_failed` | 위 증거가 없고 로그인 화면·스크립트·컨트롤 또는 제출을 확인하지 못했습니다. 페이지 자체 장애를 확정하는 값은 아닙니다. |
+
+`failure_layer=page_load_failed`이면 관측 직후 `KORAIL login page load forensics stage=... payload=...`
+로그가 한 줄 더 남습니다(카드 t_fe9a7c4b, 채증 전용 — 판정·재시도 간격을 바꾸지 않으며 다른 계층에서는
+기록되지 않습니다). payload는 세 가지 증거만 담습니다: 페이지 상태 프로브(URL은 `scheme://host/path`만 남기고
+query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색 유형과 경과 시간, 가시성 상태),
+`Page.getNavigationHistory`의 이동 이력(항목 수·현재 색인·닫힌 전이 유형 목록·reload 항목 수·현재 항목 경로),
+그리고 직전 입력 검증이 실패한 경우 대상 입력 재읽기(핸들 연결 여부, 새로 질의한 입력 개수, 값의 길이와
+불리언 — 값 원문은 남기지 않음). 현재 문서의 탐색 유형 `reload`나 이력의 reload 항목은 "제출 직전 페이지가
+리로드됐다"는 근거이고, 핸들이 분리된 채 새 입력이 비어 있으면 "페이지는 그대로이고 필드만 초기화됐다"는
+근거이며, URL이 `/ticket/login`에서 벗어나면 리다이렉트 근거입니다. 프로브는 수동적 읽기인
+`Runtime.evaluate`와 `Page.getNavigationHistory`를 각 최대 1회 보내고 Page domain을 켜거나 이벤트
+리스너를 등록하지 않으며, 읽지 못하면 `capture_errors`의 닫힌 token으로 강등됩니다. 이 줄에도 비밀번호·
+로그인 ID·query token 등 비밀 원문과 브라우저 오류 원문은 나타나지 않습니다. payload에는 또한
+`issued_by_us`가 붙습니다 — 이 드라이버가 직접 issued한 이동(레이블·정규화 경로·채증 시점 기준 경과
+밀리초, 최근 10건)만 나열해, 관찰된 이동을 우리 코드가 일으켰는지 페이지가 스스로 일으켰는지 구분합니다
+(t_81565dc5 RE로 ~29초 재호출은 DynaPath발 리로드가 아님이 확인되어 기원 분리가 채증 목적에 추가됐습니다).
+저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
+원인을 확정하는 판단은 배포 후 리드가 진행합니다.
+
+DynaPath 설치 상태는 자산 저널과 설치 프로브에서 각각 확인합니다. 아래 두 기록은 로그인 문제를 조사할
+때만 사용하며 인증 판정이나 재시도 간격에는 영향을 주지 않습니다. `x-dynapath-deferred`가 없다는 사실만으로
+래퍼 설치 여부나 로그인 실패를 판단하지 않습니다.
+
+`KORAIL dynapath asset journal flow=... payload=...` — 두 로그인 내비게이션 동안만
+`Network.requestWillBeSent`를 수동적으로 청취하고 URL **경로**에 `dyna`가 포함된 요청(최대 24건, 도착
+순서)만 기록합니다. 항목은 host, 경로(query 제외, 240자 절단), `query_present` 불리언, 자원 유형 token,
+내비게이션 시작 기준 경과 밀리초뿐이며, 자산 URL의 query 원문은 어떤 필드에도 남지 않습니다. 필터는
+모듈 파일명이 아니라 경로에 `dyna` 포함만으로 걸쇠를 잡습니다 — 로더 파일명은 세대에 따라 로테이션
+(`…41P.js` → `…Y1BB.js`, 동일 세대 내에서는 고정, t_0252daec ④ 실측)되어 파일명 키걸림은 로테이션에
+깨집니다. 이 줄의 자산 목록에 로더 항목이 없으면 '로더가 요청되지조차 않았다'(분기 ①)는 근거이고,
+dynaPath.do 응답과 로더의 배열 순서는 로드 순서 근거입니다. Network domain이 꺼져 있던 경우에만 켰다
+끄고, 리스너 등록·내비게이션·플러시 실패는 예외를 던지지 않고 `capture_errors`의 닫힌
+token(`observer_setup_failed`/`navigation_failed`/`observer_teardown_incomplete`)으로 강등됩니다.
+
+`KORAIL dynapath install probe flow=... payload=...` — 로그인 페이지 내비게이션 직후 수동적
+`Runtime.evaluate` 프로브 1회를 보내 닫힌 결과만 남깁니다: `dp_typeof`(`window.dp`의 typeof, `readonly`는
+getter 보호를 구분한 값), `XMLHttpRequest.prototype`의 `open`·`send`와 `window.fetch` 각각의
+`present`/`arg_count`/`to_string_length`/`native` 조(함수 원문 문자열은 남기지 않음), `window`에 노출된
+`dyna*`·`dp*` 모양 키의 식별자 이름만(최대 12개, 값 원문 없음). 셋 다 `native=true`이고
+`dp_typeof=undefined`면 '랩퍼 미설치'(분기 ①) 근거이고, 어느 하나 `native=false`가 보이면 설치 후 장식
+조건 미통과(분기 ②) 쪽으로 방향이 기웁니다. 프로브 실패는 payload에 `install_probe_unreadable`
+token만 남기고 로그인 동작에 무영향입니다.
+
+같은 줄에는 페이지 환경 수치 `env` 필드도 함께 남습니다(t_d4c8a242): `has_focus`·`visible` 불리언,
+가시 상태일 때만 측정한 2초간 rAF 콜백 수 `raf_count`와 간격 평균·최댓값(`raf_mean_ms`·`raf_max_ms`),
+그리고 513ms `setTimeout` 4회 사슬의 실제 간격 `timer_deltas_ms` — 이 셋은 41P 피드가 수집하는
+자동화 감지 후보(rAF 기아, focus 비트, 하트비트 클래밍핑; t_0252daec)와 백그라운드 재로그인 조사에서
+반복 지목된 환경(t_b4602fc5)을 그대로 겨냥합니다. 숫자와 불리언만 남기고 비밀 원문은 없으며, 측정
+불가·시간 초과 시에는 `env: null`과 `env_probe_unreadable` token만 남고 설치 증거와 서로 독립적으로
+무영향입니다. 환경 측정 자체는 약 2.1초(백그라운드 스로틀링 탭에서는 약 4초)가 걸리고 최악에는 8초에
+시간 초과로 끝납니다 — 로그인 내비게이션 직후에 추가되는 유일한 지연이며 제출 판정은 이 값을 읽지
+않습니다. 이 8초 예산은 설치 프로브의 ≤2초 예산과 분리해 호출 지점에서 명시적으로 전달하며, 2.1초
+실지연으로 재현하는 회귀 테스트가 못을 박습니다 — 두 예산을 합치면 프로브의 4×513ms 사슬이 끝나기
+전에 잘려 매 로그인에서 `env`가 `null`이 됩니다.
+
+두 줄의 `flow=` token은 제출 목적을 구분합니다(`background` = prewarm·keepalive 등 백그라운드 재로그인,
+`required` = 저장(verify-login)·예약 직전 로그인, `unknown` = 목적 바인딩 밖). 같은 token은
+`KORAIL login submission failure observation`과 `terminal observation` 줄에도 붙어, t_fe9a7c4b의
+`request_dynapath_deferred` 분류와 결합하면 prewarm 실패 표본과 저장 성공 표본에서 장식이 각각 어떻게
+다른지 분리 대조할 수 있습니다. 운영 쿼리·함수 원문·비밀 원문은 두 줄에 나타나지 않으며, 실채증으로
+①/②를 확정하는 판단은 배포 후 prewarm을 재실행하는 리드가 진행합니다.
+
+브라우저 환경 기준선(t_d4c8a242)은 네트워크를 차단한 테스트 컨테이너의 `about:blank`에서 1회 측정해
+카드에 기록했습니다(포커스·가시성 있음, rAF 120회/2초에 평균 16.67ms·최대 19.5ms, 500ms 타이머 4회의
+실제 간격 500.1~500.2ms) — 스로틀링 없는 기준 수치이며, 이 기준으로만 운영 페이지의 환경이나 보호
+응답의 원인을 판단하지 않습니다. 같은 측정식은 위 설치 프로브 줄의 `env` 필드로 운영 로그인 내비게이션
+직후에도 배선되어 있고(타이머는 41P 하트비트 주기인 513ms), 운영 페이지의 실제 `env` 값은 배포 후
+prewarm 재실행으로 채증합니다(리드 수행). 운영사의 보호 모듈 내부 데이터는 수집하지 않습니다.
+
+로그인 제출 경로는 컨트롤 탐색 직전과 입력값 검증 직전에 로그인 탭을 pydoll 공개
+`Tab.bring_to_front`로 활성화합니다(카드 t_f1dcf1fe). 백그라운드 탭은
+`document.visibilityState=hidden`으로 로그인 폼을 재렌더해 입력값을 사라지게 하며, t_fe9a7c4b
+실채증(1건)이 이 지점을 가리킵니다. 활성화 시도마다
+`KORAIL login tab activation observation stage=... payload=...` 로그 한 줄이 남습니다. payload는
+닫힌 필드만 담습니다: 관찰 지점(`pre_control_scan`/`pre_value_attestation`),
+`activated | failed | timed_out | no_seam`, 활성화 직전·직후 즉시 재측정한 가시성 상태와
+`hidden_to_visible` 불리언.
+
+pydoll은 CDP error 응답을 예외로 던지지 않고 그대로 반환하므로, 드라이버는 `bring_to_front`의
+반환값을 검사하여 `error` 필드가 있거나 비정상적인 반환이 있으면 `failed`로 기록하고, 정상
+응답만 활성화된 것으로 간주합니다(카드 t_c49fbbe9). 활성화 여부가 불확실하면 자격 증명 제출
+단계로 넘어가지 않습니다. `failed`·`timed_out` 상황이거나, 활성화 직후 재측정 결과가 여전히
+`hidden`인 경우(`hidden_to_visible=false`) 모두 POST와 클릭을 건너뜁니다. 컨트롤 탐색 직전에
+건너뛴 제출은 기존 `login_method_tab` stage로, 입력값 검증 직전에 건너뛴 제출은 기존
+`login_input_mismatch` stage로 기록하며, 새로운 stage 코드는 생성되지 않고 입력 재실행이나
+강제 재시도도 수행하지 않습니다(입력 방식·재시도 정책·게이트 불변). 다만 `visible→visible`은
+탭이 이미 전경에 있었다는 뜻이므로 활성화 실패의 근거가 아니라 정상적인 진행입니다. 재측정이
+`None`으로 읽히지 않은 것 또한 실패 근거가 아니라 측정 불능 상태이므로, 이전과 마찬가지로
+입력값 검증이 fail-closed 방식으로 처리됩니다. "측정 불가(`visibility_after=null`)"와
+`hidden_to_visible=false`는 구분해야 합니다. 전자는 프로브(probe) 자체가 실패한 것이고, 후자는
+활성화 후에도 전경 전환이 되지 않았음이 확인된 것입니다. 활성화 집합은 시도 단위로 정리되어
+이전 시도의 `tab_activation`이 다음 시도의 채증에 섞이지 않으며, 해당 제출이 실패하면 그 시도의
+집합만 `page_load_failed` 채증 payload의 `tab_activation` 필드에 병합됩니다. 배포 후에도
+`hidden_to_visible`이 계속 `false`이라면 활성화로 인한 foreground 전환이 안 되는 것이지,
+전환되었음에도 값이 사라지는 것이 아닙니다. 후자의 경우라면 `tab_activation`의
+`visibility_after=visible`과 `input.fresh_value_length`의 조합이 새로운 근거가 됩니다.
+
+`public_callsite`는 확인된 공개 번들의 정확한
 호출 위치에만 맞춥니다. 공개 파일은 검증한 CDN host·port·path로 비교하고 query 원문은
 버립니다. `initiator_public_frames`에는 공개 source ID·query 존재·줄·UTF-16 열만 최대
 8개 남기며 잘림·잘못된 좌표는 불완전한 initiator로 처리합니다.
 `initiator_kind`·`initiator_frame_count`·`initiator_source_scopes`는 빈 스택과 등록되지
 않은 스크립트를 구분하는 닫힌 관측입니다. 출처는 검증한 공개 번들·코레일 origin·
 공식 CDN·제3자·빈 값/불명 범위만 기록합니다. 비동기 stack은 판정용 최대 64프레임과
-출력용 공개 좌표 최대 8개를 구분합니다. `response_media`는 CDP MIME에서 JSON·HTML·
+출력용 공개 좌표 최대 8개를 구분합니다. `public_bundle_pin_drift`는 공식 CDN의 `/bundle/bundle.<hash>.js` 같은 해시 번들 프레임이 관측되었으나 그 해시가 분류기가 검증한 번들과 다를 때만 `true`입니다. 이 값이 `true`면 좌표 기준 판정은 무력화되며, 해시 문자열이나 URL은 남기지 않고 불리언만 남깁니다. `request_security_header_names`는 요청 header 이름에서 닫힌 목록(`m-token`, `x-dynapath-m-token`)의 존재만 기록하고 값은 남기지 않습니다. 이름이 없는 빈 목록과 header를 수집하지 못해 확인 불가한 `null`을 구분합니다. `request_dynapath_deferred`와 `response_dynapath_deferred`는 DynaPath 장식 header(`x-dynapath-deferred`)의 분류만 남깁니다: 순수 숫자값은 실값(`numeric:<숫자>`, t_81565dc5에서 날짜 비교 수치가 확인돼 판단 근거로 보존), 그 외 모양은 길이만(`opaque:<길이>`), header 수집 불가와 부재(`missing`)를 구분합니다 — 불투명 토큰 원문은 어떤 경우에도 남지 않습니다. `response_media`는 CDP MIME에서 JSON·HTML·
 텍스트·기타·불명만 분류합니다. 완료된 단일 HTTP 200 JSON은 최대 64 KiB를 메모리에서
 한 번 읽어 허용된 인증 결과와 `macro_err1`만 판정한 뒤 폐기합니다. 로그에는 최대 두 단계·
 32개의 필드 이름과 `accepted | rejected | challenge | protection | not_login_result | unavailable`
@@ -1147,18 +1541,41 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 응답 값 중에서는 최상위 `errCode`만 영숫자·`_.-` 32자 이내일 때 `response_err_codes`에 남기고, 다른 모양은
 `<unrecognized>`로 바꿉니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은 로그인 응답 본문을 닫기 전에
 한 번 읽어 `KORAIL login protection response stage=... trigger=... response_auth_outcome=...
-login_err_codes=('macro_err1',)`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
+login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사용 `loginCheck` 응답에 `errCode`가 있으면
 `KORAIL login session probe response outcome=... login_err_codes=(...)`로 같은 값을 남깁니다. `errMsg`·
-`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다.
+`errEngMsg`·`dynaPathResultCode` 같은 다른 값과 쿠키·token은 기록하지 않습니다. 최상위 `dynaPathResultCode`는 ASCII 숫자 1~4자리(선택적 `-` 부호)인 문자열이나 같은 범위의
+정수만 `response_dyna_path_result_code`에 남기며, 그 밖의 값은 `<unrecognized>`로 바꿉니다. `-8002`가 서버 응답에 담겼는지 확인하기 위한 진단이며, 길이(`response_body_length`)는 디코딩한 본문의
+바이트 수입니다. 본문 원문·헤더·요청 ID 값은 남기지 않습니다. 화면 마커가 먼저 걸린 보호 판정에서도 이미 받은
 확인 결과는 `errCode` 유무와 관계없이 `KORAIL login session probe completed outcome=...`(`authenticated`,
 `logged_out`, `source_unavailable`, `rate_limited`, `protected`)로 한 줄씩 남깁니다. 세션 재사용이 거부됐을 때
 공식 로그아웃(서버 측 만료)인지 판독 불가인지 이 로그로 구분합니다.
-요청 본문도 값과 필드 이름을 남기지 않고 부재·해석 불가·무관·부분 로그인·추가 필드 포함·
-정확 로그인이라는 형태만 기록합니다.
+요청 본문도 값과 필드 이름을 남기지 않고 부재(`absent`)·오류 모양(`invalid`)·미지 형식(`unknown_shape`)·무관(`unrelated`)·부분 로그인(`partial_login`)·추가 필드 포함(`login_with_additions`)·정확 로그인(`exact_login`)이라는 형태만 기록합니다. `unknown_shape`은 본문이 망가진 것이 아니라 형식 자체가 분류기 목록에 없다는 뜻으로, multipart 파일 항목이 닫힌 폼 필드 패턴을 벗어나거나 본문이 불투명한 값인 경우를 포함합니다. 64 KiB·32개 필드 초과, JSON이라고 선언되고 해석에 실패하는 본문, 닫지 못한 multipart 경계는 계속 `invalid`입니다. SPA의 multipart 요청은 64 KiB·32개 필드 이내에서 경계와
+필드 이름만 확인합니다. 기존 필드에 `Device`·`Version`을 더한 정확한 집합은 `exact_login`입니다. 정확한 로그인 필드 집합을 실은 요청은 제출 형태(폼·JSON·multipart)나 검증된 공개 번들의 호출 위치와 무관하게 그 필드 집합만으로 완료된 HTTP 200 JSON 응답을 닫힌 인증 결과로 읽는 대상에 포함됩니다.
+이는 관측용 분류이며, 제출하는 본문과 응답 판정은 변경하지 않습니다.
 
-`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다.
-검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있어야 동적 경로를
-`login_submission`으로 분류합니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
+#### 로그인 보호 거절 증적
+
+- `KORAIL Chromium launch argv`는 Pydoll이 `Popen`에 넘긴 실제 인자를 프로세스 생성 직후 한 번 기록합니다.
+  알려진 실행 파일 이름과 허용한 플래그만 남기며 실행 파일 전체 경로·프로필 경로·프록시 값·그 밖의 인자는 가립니다.
+  기동 계약 플래그(`--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--no-first-run`,
+  `--no-default-browser-check` 등)는 허용 목록에 있어 그대로 표시되므로 `-8002` 조사 시 플래그 유무를 이 로그로
+  바로 확인할 수 있습니다. 인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
+- `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.
+  비밀번호 표시 전환과 무관하게 아이디·비밀번호를 포함한 입력칸, 편집·임베드 요소는 가립니다. 입력값은 읽지 않으며,
+  캡처 전후 마스킹을 확인할 수 없거나 탭이 응답하지 않으면 저장하지 않습니다. 추가 이동이나 로그인 제출은 없습니다.
+- 저장 경로는 `APP_LOG_FILE`과 같은 디렉터리의 `login-protection-<KST 시각>.png`입니다. 컨테이너
+  `/logs/korail-browser-adapter/`는 호스트 `logs/korail-browser-adapter/`에 바인드됩니다. 파일은 생성부터 `0600`이며,
+  기본 최신 20장을 보존합니다(프로세스 환경 `KORAIL_BROWSER_PROTECTION_SCREENSHOT_RETENTION`, 1~100장).
+  `screenshot=unavailable`이면 `KORAIL login protection screenshot outcome=...`에서 원인을 확인합니다.
+  페이지 문구가 담긴 운영 자료이므로 파일을 외부 공유·로그 수집·백업에 포함하지 마세요.
+- 로그인 없이 공개 화면 렌더링만 확인할 때는 새 임시 프로필을 쓰는 수동 진단을 한 번 실행합니다. 주소에 인증 정보나
+  쿼리 문자열을 넣지 마세요. 운영 중인 계정의 실패 화면을 대신하는 검증은 아닙니다.
+
+```bash
+docker compose exec korail-browser-adapter python -m rail_waitlist.korail_page_screenshot_probe --url https://www.korail.com/ticket/login --output /logs/korail-browser-adapter/probe.png
+```
+
+`path_family=business_dynamic`이나 `handleLogin` 이름만으로 자격증명 요청을 확정하지 않습니다. 원칙은 검증한 현재 공개 번들의 정확한 `login_submit` 좌표와 완결된 initiator가 함께 있을 때 동적 경로를 `login_submission`으로 분류하는 것입니다. 예외적으로 경로가 검증되지 않고(`dyna_wrapper` 또는 `official_other`) 좌표 근거도 없을 때만, 완결된 initiator에서 관측한 `handleLogin` 프레임과 정확한 로그인 필드 집합 본문이라는 약한 증적 두 가지가 모두 일치하면 `login_submission`으로 분류합니다. DynaPath 계층이 로그인 wire 경로를 번들의 논리 경로와 다른 불투명한 경로로 우회시키고 번들 해시 교체는 좌표 기준선을 무력화하기 때문이며, 두 증적 중 하나가 없거나 initiator가 불완전하면 적용하지 않습니다. `/dynaPath.do`와 `/dyna/…` 토큰 스크립트 경로군은 `dyna_wrapper`로 기록하고 토큰을 포함한 경로 문자열은 남기지 않습니다. `terminal`은 HTTP 성공 여부와 별도로 통신 완료·실패·미완료를
 나타냅니다. `evidence_complete=false`나 불완전한 initiator에는 역할 추정을 적용하지 않습니다.
 과거 요청 묶음 500을 현재 로그인 endpoint의 결과로 소급하지 말고 회원 통합 확인 같은 후속 요청과
 구분합니다. 별도 인증 GET이나 로그인 재제출을 만들지 않습니다.
@@ -1198,7 +1615,11 @@ API·worker와 공유 KORAIL 브라우저는 같은 Redis key
 `rail-waitlist:korail:provider-admission:v1`를 확인합니다. 계정값·쿠키·응답 본문은 저장하지 않으며
 닫힌 이유·UTC 종료 시각·실제 로그인 실패 횟수만 보존합니다. Redis 시각과 원자 갱신으로 더 늦은
 종료 시각을 유지합니다. 실제 로그인 업무 5xx는 300→600→900초, 조회의 공식 서버 오류는 최소
-300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출 제한은
+300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 연속된
+보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다(승격 단계는
+`rail-waitlist:korail:protection-escalation:v1`에 7일간 영속, 새 공식 인증 성공만 리셋). 철도 계정을
+연결 해제(DELETE)하면 대기·승격 단계·제출 마커가 함께 삭제돼 새 크리덴셜 저장이 이전 백오프로
+지연되지 않습니다. 호출 제한은
 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 따르며, 1.2.15부터 예전의 900초 하한은 쓰지 않습니다.
 더 긴 설정이나 기존 대기는 줄이지 않습니다.
 cache를 반환하기 전과 잠금·browser gate를 획득한 뒤, 세션 확인 실패 후 재인증하기 전에도 다시
@@ -1398,6 +1819,10 @@ attempt의 최종 재확인 해소 상태는 `reconciliation_resolution`으로 �
   해소됐으므로 `manual_check_required=false`이며, 오래된 terminal 행을 live 목록에 계속 보존하지 않습니다.
 - `exhausted_unresolved`: 여섯 번째 확인까지 결론을 내리지 못했거나 마지막 확인 한 번만 `NOT_FOUND`여서
   자동 부재 확정에 부족합니다. `next_reconcile_at`은 비우고 무한 확인을 중단합니다.
+
+미결제 보류 종료 뒤에는 이전 정책의 자동 재예매 키와 새 좌석 관측 모두 사용자 승인 전 예매를 열지 않습니다.
+작업의 좌석 감시가 재개된 경우 최신 `payment_hold_ended` 수동 승인 사유와 `manual_rearm_revision`을
+확인합니다. 현재 보류를 확인한 요청만 승인하며, 오래된 화면에서 보내거나 확인 값이 없으면 HTTP 409를 반환합니다.
 
 현재 `UNKNOWN` confirmation이 `INCONCLUSIVE`인 상태로 재확인을 세 번 마치면, 여섯 번째까지의 자동
 read-only 확인을 계속하면서도 홈에 제한적인 사용자 재확인을 제공할 수 있습니다. canonical
@@ -1726,6 +2151,37 @@ backup→데이터 변경→restore round-trip을 수행합니다. 복원 임시
 
 ## 문제 해결
 
+### Windows 한 줄 설치가 연결이 닫혔다며 멈출 때
+
+Windows PowerShell 5.1에서 `irm …/install.ps1 | iex`가 `요청이 중단되었습니다. 예기치 않게 연결이 닫혔습니다.`
+(영문 Windows에서는 `The request was aborted: The connection was closed unexpectedly.`)로 멈추면, 받으려는 파일이
+그 Release에 없어서(404) 생긴 오류일 수 있습니다. 같은 문구는 실제 프록시나 네트워크 문제에서도 나옵니다.
+
+- [최신 Release](https://github.com/hostkimjang/korail-auto-waitlist/releases/latest)의 자산 목록에 `install.ps1`이
+  있는지 확인합니다. 없다면 그 Release가 한 줄 설치를 지원하기 전 버전이므로 새 릴리스 게시를 기다리거나 실행
+  파일을 직접 받아 설치합니다.
+- 같은 PowerShell 창에서 `[Net.ServicePointManager]::SecurityProtocol = 'Tls12'`을 실행한 뒤 같은 명령을 다시
+  실행하면 실제 상태 코드(예: `(404) 찾을 수 없음`)를 볼 수 있습니다. 2026-11-18 Windows 11(PowerShell 5.1, 기본값
+  `SystemDefault`) 한 대에서는 기본 설정일 때만 404가 연결 종료로 보였고, 다른 주소의 200 응답은 정상이었습니다.
+  원인은 확인하지 못했습니다.
+
+이 실패는 `install.ps1`을 받기 전에 일어나므로 스크립트를 고쳐서는 해결할 수 없습니다. 스크립트가 받은 뒤 CLI
+실행 파일 다운로드에 실패하면 그때는 실패한 주소를 함께 보여 줍니다.
+
+### Windows 설치가 자동 시작 단계에서 멈출 때
+
+Windows 설치 4단계 **자동 시작**이 `user service command failed: exit status 1`로 멈추고 웹 **앱 업데이트**에
+"관리 서비스와 Docker 실행 상태를 확인해 주세요"만 보이면, 1.4.6 이하 CLI가 만든 작업 정의를 작업 스케줄러가
+거부한 것입니다(`The task XML is malformed. (1,40)::오류: 인코딩을 전환할 수 없습니다`). 앱은 정상이고 관리
+서비스만 등록되지 않은 상태입니다.
+
+- 한 줄 설치 명령으로 새 CLI를 받은 뒤 같은 설치 명령을 다시 실행합니다. 새 CLI는 거부된 정의와 그 옆에서 한 번도
+  실행되지 않은 관리 실행 파일을 교체하고 작업을 다시 등록합니다.
+- 화면에 나온 재개 명령은 PowerShell에서 맨 앞의 `&`부터 줄 끝까지 그대로 복사해 실행합니다. 경로부터 복사하면
+  `CommandNotFoundException`이 납니다.
+- `railwait manager status --path <설치 폴더>`가 `관리 서비스 실행 중`을 보여 주면 웹 **앱 업데이트**도 다시
+  동작합니다.
+
 ### 서비스가 시작되지 않음
 
 1. `docker compose -f compose.yml config --quiet`
@@ -1749,12 +2205,74 @@ Linux 운영 계정의 `umask`가 `0077`처럼 제한적이면 fast-forward 갱�
 일반 파일 모드(`0644`) 또는 실행 파일 모드(`0755`)로 복원한 뒤 `config --quiet`와 공식 운영 스크립트를
 처음부터 다시 실행합니다. `.env`, `secrets/`, `logs/`, Compose volume에는 이 복구를 적용하지 않습니다.
 저장소 전체에 `chmod -R`을 실행하거나 `down -v`, volume 삭제로 복구하지 마세요. 이 환경 차이를 자동으로
-정규화하는 배포 전 검사는 아직 구현하지 않았습니다.
+정규화하는 배포 전 검사는 Git 설치의 운영 스크립트에는 아직 없습니다. 로컬 패키지 설치를 갱신하는
+`scripts/update-local-install.sh`는 worktree를 umask 022로 만들고, 적용 전에 새 이미지를 실행 사용자로 점검해
+같은 문제를 막습니다.
+
+### 로컬 패키지 업데이트가 멈췄을 때
+
+`railwait update --package …`나 `scripts/update-local-install.sh`의 적용이 실패하면 작업이 `failed` 또는
+`recovery_required`로 남습니다. `failed`는 새 작업 차단 전에 멈춘 경우라 서비스와 보존 패키지가 그대로입니다.
+Windows에서 보존 패키지 교체가 거부된 경우도 새 작업 차단 전이라 `failed`로 끝납니다.
+`recovery_required`는 유지보수 gate를 닫은 뒤 멈췄거나 보존 패키지를 이전 패키지로 되돌리지 못한 경우이며 CLI가
+자동으로 되돌리지 않습니다. 이때 앱 서비스가 멈춰 있을 수 있으므로 다음 순서로 기록된 이전 버전을 다시 띄웁니다.
+작업이 `replacing_package`나 `draining` 단계에서 멈췄다면 서비스는 바뀌지 않았으므로, 1단계 뒤 `railwait status`가
+이전 버전으로 healthy이면 2·3단계를 건너뛰고 4단계로 갑니다. 이때 gate가 이미 열려 있으면 gate는 바꾸지 않습니다.
+
+1. 새 CLI로 `railwait status --path <설치 폴더> --job <작업 ID>`를 실행해 멈춘 단계를 확인하고,
+   `.railwait/install.json`의 `release`가 이전 버전인지 봅니다. 설치 기록은 새 서비스 확인이 끝난 뒤에만 바뀝니다.
+   작업 기록에 `previous_package`가 남아 있으면 보존 패키지를 바꾼 뒤 프로세스가 강제 종료됐거나 되돌리기가 거부된
+   것입니다. Windows라면 패키지 파일을 잡고 있는 프로그램을 먼저 닫습니다. `.railwait/local-package`가 있으면(새 패키지이거나
+   일부만 지워진 상태) 다른 이름으로 옮겨 두고 `previous_package` 폴더를 `.railwait/local-package`로 되돌린 다음 진행합니다.
+2. 실패한 one-shot 로그(`docker logs <compose_project>-migration-1`)로 DB를 바꾸기 전에 멈췄는지 확인합니다.
+   migration이 일부라도 실행됐다면 이 절차를 진행하지 말고, `backups` 볼륨의 업데이트 직전 암호화 백업을 기준으로
+   복구 방법을 따로 정합니다.
+3. 설치 폴더에서 CLI와 같은 인자로 이전 버전을 다시 띄웁니다. 값은 모두 `install.json`에 있고, CLI처럼
+   `COMPOSE_DISABLE_ENV_FILE=1`을 둡니다. `.env` 내용은 출력하지 않습니다.
+
+   ```console
+   docker --host <docker_endpoint> compose --project-name <compose_project> \
+     --project-directory <설치 폴더>/releases/<이전 버전> --env-file <설치 폴더>/.env \
+     -f <설치 폴더>/releases/<이전 버전>/compose.release.yml --profile <프로필> <명령>
+   ```
+
+   `<명령>`으로 `up --no-deps --force-recreate --abort-on-container-exit --exit-code-from migration migration`,
+   같은 형식의 `log-init`, 그다음 `up -d --force-recreate --no-deps --wait --wait-timeout 180 <서비스…>`를 차례로
+   실행합니다. 서비스 목록은 `expected_images`에서 `postgres`·`redis`·`migration`·`log-init`을 뺀 이름입니다.
+4. `railwait status --path <설치 폴더>`가 이전 버전으로 healthy인지 확인한 뒤
+   `.railwait/manager/control/maintenance.json`을 같은 `generation`의 `"closed": false`로 바꿉니다. 같은 폴더의
+   임시 파일에 쓰고 `0644`로 바꾼 다음 이름을 바꿔 원자적으로 교체합니다. 위 Compose 인자에 `run --rm --no-deps -T api
+   python -m rail_waitlist.maintenance --status`를 붙여 `"closed": false`인지 확인합니다.
+5. 실패한 작업이 남긴 `releases/<새 버전>` 폴더는 설치 기록이 쓰지 않는 것을 확인한 뒤 지웁니다. 남아 있으면 다음
+   업데이트가 번들 비교에서 멈춥니다. 원인을 고친 뒤 업데이트를 처음부터 다시 실행합니다.
+
+volume 삭제나 `down -v`로 복구하지 마세요. 이 절차를 자동화한 복구 명령은 아직 없습니다.
+
+### 앱 업데이트 버튼이 반응하지 않을 때
+
+1.4.5까지는 서버가 업데이트 요청을 거부하면 화면이 그 안내를 곧바로 지워, 버튼이 반응하지 않는 것처럼 보였습니다.
+1.4.6부터는 거부 사유와 할 일이 화면에 남습니다. 요청이 받아들여지면 설치 폴더의 `.railwait/manager/status/jobs/`에
+작업 기록이 생기므로, 기록이 없으면 API 로그에서 `POST /api/v1/system/update`의 응답 코드를 확인합니다.
+
+1.4.3·1.4.4에서 원격 접속을 켠 설치를 이 컴퓨터의 로컬 주소로 열었다면, 서버가 그 요청을
+`untrusted or missing Origin`(403)으로 거부합니다(1.4.5에서 고침). 원격 접속(HTTPS) 주소로 로그인해 업데이트하거나
+설치 CLI로 올립니다.
+
+```bash
+railwait update --path <설치 폴더> --dry-run
+railwait update --path <설치 폴더> --target <표시된 버전> --plan <표시된 계획 ID>
+```
+
+CLI도 관리 서비스에 같은 업데이트 작업을 제출하므로 서명 확인, 작업 종료 대기, 암호화 백업, 적용, 상태 확인을 똑같이
+거칩니다. 계획 ID는 15분 동안 유효합니다.
 
 ### 로그인할 수 없음
 
 - 최초 관리자 등록이 이미 끝났는지 확인합니다.
-- 접속 주소가 `AUTH_ALLOWED_ORIGINS`에 등록한 주소와 정확히 같은지 확인합니다.
+- 접속 주소가 `AUTH_ALLOWED_ORIGINS`에 등록한 주소와 정확히 같은지 확인합니다. 1.4.5부터 이 컴퓨터의 loopback
+  주소(`localhost`·`127.0.0.1`·`[::1]`)는 등록하지 않아도 됩니다.
+- 원격 접속을 켠 1.4.4 이하 설치에서 이 컴퓨터의 로컬 주소로 설정을 저장하면 `untrusted or missing Origin`이
+  나옵니다. HTTPS 주소로 로그인해 웹의 **앱 업데이트**로 1.4.5 이상을 적용합니다.
 - HTTPS에서 `AUTH_COOKIE_SECURE=true`인지 확인합니다.
 - 서버 시간을 확인합니다.
 
@@ -1793,24 +2311,51 @@ v1.2.7은 일반 검색 폼의 역 선택 직전에도 현재 공지를 처리�
 재클릭하지 않습니다. 조회 제출은 반복하지 않습니다.
 자세한 재현과 수정 근거는 [운영 장애 기록](INCIDENTS.md)에 있습니다.
 
-v1.3.3부터 공지창의 클래스·닫기 아이콘 변경은 기존 공지 content 또는 명확한 오늘 그만 보기 표식으로
-판단합니다. 기존 공지 layer의 `popClose숫자` 외에는 라벨 없는 checkbox를 신뢰하지 않습니다.
-표시 문구와 aria-label·aria-labelledby·title이 서로 충돌하거나 입력·동의·결제·예약 행동이 섞이면
-닫지 않습니다. 설문 등 추가 버튼은 허용된 공개 행동과 공지 체크박스가 함께 있어야 합니다.
-새 공지 구조는 예약 중에도 같은 기준으로 처리하지만 예약 동의창은 별도 정책에 남습니다.
-일반 모달을 `닫기` 단어 하나만으로 처리하거나 닫기 없는 창에 Esc/native close를 시도하던 fallback은
-제거했습니다. 구조 변경은 `search_notice_changed`, 클릭 결과 불명은 `search_notice_close_unknown`으로
-기록하고 더 누르지 않습니다. 진단에는 제어의 닫힌 유형·태그·공개 표식만 남습니다.
+v1.3.1부터 `1일간 그만보기` 체크박스가 있는 공지에서는 닫기 버튼 외에 `설문 참여하기` 같은 버튼이
+하나 더 있어도 닫기를 인식합니다(2026-11-10 관측: 제5차 국가철도망 구축계획 설문 팝업의 `search_notice_unrecognized`).
+인식 조건은 기존 창 구조 검증 뒤에 `창닫기/닫기` 문구 버튼이 정확히 1개이고, 버튼이 2개일 때는 체크박스 마커가
+있을 때만 허용하는 방식입니다. 클릭 대상은 항상 닫기 버튼이며 나머지 버튼은 누르지 않습니다. 체크박스 없는 2버튼 창
+(예약 선택 등)은 전처럼 `search_notice_unrecognized`로 닫지 않습니다.
 
-설정의 닫지 못한 팝업 관측이 생기면 단계·처리 방식·제어 개수·위험 태그를 먼저 확인하세요.
-공개 프로모션의 새 구조로 확인한 경우 개인정보 없는 최소 HTML fixture를 추가하고 정상 닫기와
-결제·동의·버튼 교체·겹침 거부 회귀를 함께 검증한 수정안을 검토합니다. 진단 결과만으로
-운영 코드를 스스로 고치거나 미확인 창의 자동 클릭 범위를 넓히지 않습니다.
+v1.3.2부터는 창 구조 자체가 완전히 바뀐 팝업을 위해 완화 인식 단계를 추가했습니다. 검증된 창이 없으면
+입력상자·선택상자·폼이 없고 닫기 문구(창닫기·닫기·close·X) 단추가 정확히 1개인 모달(aria-modal 또는
+네이티브 `<dialog>`)을 그 단추로 닫고, 대화형 컨트롤이 전혀 없는 단일 모달에는 Esc를 한 번 보내 페이지
+자신의 닫기 동작(네이티브 dialog는 close())을 기다렸다가 사라진 화면을 확인한 뒤에만 다음 동작을
+진행합니다. 닫기 단추가 2개 이상이거나 닫기 단추가 숨겨진 채 다른 동작 버튼이 있는 창, 입력이 섞인 창,
+Esc에 응답하지 않아 남는 창은 fail-closed로 `search_notice_unrecognized`·`search_notice_persisted`로
+중단합니다. 닫지 못한 채 실패하면 `KORAIL_NOTICE_OBSERVATION_REDIS_URL`이 설정된 adapter에서 원문을
+뺀 구조 요약(클래스·닫기 단추 레이블·입력 요소) 1줄을 Redis에 48시간 저장하고, 설정의 로그·진행 상태
+"닫지 못한 팝업" 카드에 관측 시각·단계·닫기 시도 방법·시도 횟수와 함께 표시합니다. 원문·링크·쿠키는
+저장하지 않습니다. 어댑터는 이 key 하나에만 쓰는 전용 ACL 계정을 두지 않고 기본 Redis 계정으로
+붙입니다(저장되는 내용이 원문 없는 구조 요약이라 권한 절감보다 단순함을 택했습니다). `KORAIL_NOTICE_OBSERVATION_REDIS_URL`는 `.env`로 덮어쓸 수 있고 기본값은 `redis://redis:6379/0`입니다.
 
-구조 요약은 설정의 로그·진행 상태 "닫지 못한 팝업" 카드에 관측 시각·단계·처리 방식·횟수와 함께
-표시합니다. Redis에는 48시간 보존하며 본문·링크·쿠키·임의 클래스명·버튼 원문은 저장하지 않습니다.
-어댑터는 이 key 하나에만 쓰는 전용 ACL 계정이 아닌 기본 Redis 계정으로 연결합니다.
-`KORAIL_NOTICE_OBSERVATION_REDIS_URL`는 `.env`로 덮어쓸 수 있고 기본값은 `redis://redis:6379/0`입니다.
+v1.4.1부터 공지는 화면에 실제로 그려진 창에서 판정합니다. 2026년 11월 17일 코레일이 공지 체크박스에
+`title="1일간 그만보기 선택"`을 더하자, 모든 라벨이 어휘와 정확히 같아야 한다는 이전 규칙이 공지를 거부해 KORAIL
+조회가 모두 `search_notice_unrecognized`로 멈췄습니다. 이제 눈에 보이는 라벨을 기준으로 하고 접근성 이름의
+`선택`·`체크` 같은 장식은 허용합니다. 공지 근거(코레일 공지 틀 또는 그만 보기 표시)가 있으면 설문·이벤트 단추나
+링크가 늘어도 닫기 단추만 눌러 닫습니다. 판정 기준은 [안전 원칙](POLICY_AND_SAFETY.md)을 따릅니다.
+
+설정의 `닫지 못한 팝업` 카드는 마지막으로 닫지 못한 창의 단계, 판정 경로(`기존 공지 틀 판정`·`변형 공지 판정`),
+닫기 횟수와 자동으로 닫지 않은 이유를 보여 줍니다. 구조 요약은
+`div aria-modal=true dialog evidence=layer+reminder 1 controls [close] inputs [reminder] panel 560x840 blocking`처럼
+창 종류, 공지 근거, 단추·입력 유형, 화면에 그려진 패널 크기와 화면을 가리는지만 담습니다. 다음 공식 조회가 성공하면
+KORAIL 어댑터가 이 기록을 지우므로, 카드가 남아 있으면 그 뒤로 성공한 KORAIL 조회가 없었다는 뜻입니다.
+
+| 이유 코드 | 화면 문구 | 먼저 확인할 것 |
+| --- | --- | --- |
+| `no_public_evidence` | 코레일 공지 틀이나 '오늘 그만 보기' 표시가 없는 창 | 새 공지 형식인지, 로그인·오류·보호 안내인지 |
+| `no_close_control` | 닫기·창닫기·X 단추를 찾지 못함 | `확인`만 있는 안내인지, 닫기 이름이 새 어휘인지 |
+| `ambiguous_close_label` | 닫기 단추 이름에 결제·동의 같은 다른 행동이 섞임 | 닫기와 다른 행동이 한 단추에 묶였는지 |
+| `close_unavailable` | 닫기 단추가 가려졌거나 누를 수 없는 상태 | 다른 창이 위에 겹쳤는지, 단추가 비활성인지 |
+| `reminder_label_conflict` | 체크박스 이름이 '그만 보기'와 다름 | 동의·수신 체크박스인지, 새 그만 보기 문구인지 |
+| `input_field` | 입력·선택 칸이 있는 창 | 입력 양식이 있는 안내인지 |
+| `form_submission` | 양식 제출과 연결된 창 | 제출 단추가 있는 양식인지 |
+| `embedded_frame` | 공지 본문 밖에 다른 화면이 삽입된 창 | 결제·인증 화면 삽입인지 |
+| `nested_dialog` | 창 안에 다른 창이 겹쳐 있음 | 공지 안에 다른 대화상자가 열렸는지 |
+
+새 형식을 지원할 때는 카드의 구조 요약과 이유를 근거로 공개 검색 화면을 로그인 없이 다시 열어 실제 DOM과 화면을
+확인하고, 고정 fixture 회귀를 먼저 추가합니다. 정상 동작은 어댑터 로그의
+`event=search_notice_dismissed strict=N fallback=M` 다음 `event=provider_query_completed outcome=success`로 확인합니다.
 
 ### 운행·예매 상태 관측 안내가 보임
 
@@ -1855,9 +2400,21 @@ v1.3.3부터 공지창의 클래스·닫기 아이콘 변경은 기존 공지 co
 
 반복해서 요청하지 마세요. 서비스는 `macro_err1`처럼 공식 사이트가 돌려준 보호 응답도 비밀번호 오류와
 구분해 `provider_access_restricted`로 기록하고, 설정된 보호 대기(기본 60초) 동안 로그인·좌석 조회를 함께
-멈춥니다. 자동 로그인은 그 뒤 900초부터 최대 7200초 간격으로만 다시 시도합니다.
+멈춥니다. 자동 로그인은 30분(1800초) 뒤 처음 다시 시도하고, 다시 막히면 1시간, 그 뒤로는 2시간(7200초) 간격으로만
+시도합니다. 성공하면 KORAIL 좌석 관측이 이어집니다.
 계정을 다시 저장하거나 서비스를 재시작해 대기를 우회하지 말고 공식 앱이나 홈페이지에서 직접 확인하세요.
 문제가 계속되면 실험 기능을 끄세요.
+
+기본 `ephemeral` 프로필은 브라우저가 새로 뜰 때마다 빈 프로필로 시작하므로, 앱 업데이트, 앱 서비스를 다시 시작하는
+설정 적용, **서비스 다시 시작**은 모두 KORAIL에 새로 로그인합니다. 다시 시작 직후의 이 로그인은 KORAIL이 막는 경우가
+많습니다(위 [관리형 설치 검증 기록](#관리형-설치-검증-기록)의 11월 19일 관측). 서버에서 상시 운영한다면 `dedicated_auto`
+영속 프로필로 바꿔 다시 시작한 뒤에도 세션을 이어 쓸 수 있습니다.
+[관리형 설치에서 영속 프로필 켜기](#관리형-설치에서-영속-프로필-켜기)를 참고하세요. 막히면 **설정 → 철도 계정**의 상주
+세션이 **운영사 보호 대기**와 다음 로그인 시도 시각을 보여 줍니다(1.4.10 이하 화면은 `시작 전`). 그동안 KORAIL 좌석
+관측은 멈추며 시각이 되면 자동으로 다시 로그인합니다. 이 상태에서 다시 시작하면 다음 시도가 다시 30분 뒤로 밀리므로
+기다리세요. API 로그의
+`Provider runtime prewarm completed provider=korail outcome=provider_blocked` 뒤에 `outcome=authenticated`가 남으면
+회복된 것입니다.
 
 ## 검증
 
@@ -1867,7 +2424,20 @@ v1.3.3부터 공지창의 클래스·닫기 아이콘 변경은 기존 공지 co
 | --- | --- |
 | `bash ./scripts/ops.sh verify` | `./scripts/ops.ps1 verify` |
 
-GitHub Actions에서는 Ubuntu에서 Bash 구문, `ops.sh config`, 운영 명령의 stop 순서·실패 복구·profile·복원 무파괴 계약 테스트, API, 웹, PostgreSQL 경합 계약을 확인하고 KORAIL Chromium 컨테이너 검증은 별도 workflow로 분리합니다. 핵심 검증은 Web의 Node Playwright와 API의 Python Playwright가 잠근 서로 다른 Chromium revision과 OS 의존성을 각각 설치하며, 한쪽의 `npx playwright install` 결과를 다른 쪽에서 재사용하지 않습니다. Pydoll fixture는 운영 `Dockerfile.browser`와 같은 Google Chrome stable을 사용하며, CI에서 실행 파일과 버전을 확인한 뒤 경로를 명시합니다. Chrome이 없으면 실패하고 bundled Chromium으로 대체하지 않습니다. Python Playwright의 잠긴 Chromium 설치와 직접 CDP 검증은 그대로 유지합니다. `experimental-browser-verify`는 `linux/amd64`에서 외부 요청 없이 고정 fixture로 실제 Chromium 실행 경계를 확인합니다. `linux/arm64` 이미지 빌드 계약, OCI ARM64 네이티브 non-headless 실행과 배포 sidecar의 실제 읽기 조회는 별도 검증으로 완료했습니다. 핵심 API의 loopback fixture direct-CDP 테스트는 일회용 GitHub-hosted VM의 해당 검증 step에서만 정확한 test opt-in으로 Chromium 내부 sandbox를 끕니다. 실험 브라우저 테스트 이미지와 격리 full-stack E2E는 Chromium 내부 sandbox를 끄는 대신 비루트 사용자, 읽기 전용 루트, capability 제거와 권한 상승 금지 경계를 유지하고 전용 fixture 네트워크만 사용합니다. 운영 Chromium 서비스에는 이 실행 래퍼와 opt-in 환경값을 적용하지 않습니다.
+GitHub Actions에서는 Ubuntu에서 Bash 구문, `ops.sh config`, 운영 명령의 stop 순서·실패 복구·profile·복원 무파괴 계약 테스트, API, 웹, PostgreSQL 경합 계약을 확인하고 KORAIL Chromium 컨테이너 검증은 별도 workflow로 분리합니다. 핵심 검증은 Web의 Node Playwright와 API의 Python Playwright가 잠근 서로 다른 Chromium revision과 OS 의존성을 각각 설치하며, 한쪽의 `npx playwright install` 결과를 다른 쪽에서 재사용하지 않습니다. Pydoll fixture는 운영 `Dockerfile.browser`와 같은 Google Chrome stable을 사용하며, CI에서 실행 파일과 버전을 확인한 뒤 경로를 명시합니다. Chrome이 없으면 실패하고 bundled Chromium으로 대체하지 않습니다. Python Playwright의 잠긴 Chromium 설치와 직접 CDP 검증은 그대로 유지합니다. `experimental-browser-verify`는 `linux/amd64`에서 외부 요청 없이 고정 fixture로 실제 Chromium 실행 경계를 확인합니다. `linux/arm64` 이미지 빌드 계약, OCI ARM64 네이티브 non-headless 실행과 배포 sidecar의 실제 읽기 조회는 별도 검증으로 완료했습니다. 핵심 API의 loopback fixture direct-CDP 테스트는 일회용 GitHub-hosted VM의 해당 검증 step에서만 정확한 test opt-in으로 Chromium 내부 sandbox를 끕니다. 실험 브라우저 테스트 이미지와 격리 full-stack E2E는 Chromium 내부 sandbox를 끄는 대신 비루트 사용자, 읽기 전용 루트, capability 제거와 권한 상승 금지 경계를 유지하고 전용 fixture 네트워크만 사용합니다. 운영 Chromium 서비스에는 이 실행 래퍼와 opt-in 환경값을 적용하지 않습니다. 릴리스의 `verify-api`, repository-verify, experimental-browser-verify의 Reservation controls는 테스트 전에 같은 VM에서 Chrome을 `about:blank`로 한 번 띄워, 새 러너의 첫 시작이 Pydoll의 시작 제한 시간을 넘기지 않게 합니다(sandbox는 Linux에서만 끔). 두 Playwright의 `--with-deps`가 받는 Ubuntu 패키지는 공용 액션 `.github/actions/playwright-apt-cache`가 러너 이미지 계열·CPU별로 캐시합니다. apt는 캐시에서 넘겨받은 파일도 서명된 패키지 목록의 해시와 맞을 때만 쓰고 다르면 다시 받으므로, 캐시는 내려받는 시간만 줄입니다.
+
+### 전체 API pytest는 컨테이너 러너 기준 (make verify-api-container)
+
+API 전체 테스트 검증은 컨테이너 러너(`make verify-api-container`)를 기준으로 합니다. `apps/api/Dockerfile.test`는 검증 전용 이미지로, pytest의 `test`·`browser` extra 의존성과 `uv.lock`이 잠근 Playwright 1.55.0 Chromium 바이너리, Pydoll fixture용 Google Chrome stable을 이미지에 굽고, 컨테이너 안에서 `pytest -n auto --dist loadfile`로 전체 스위트를 돌립니다. 호스트에 uv나 Playwright 브라우저가 없어도 동작하며(호스트 의존 0), 컨테이너는 네트워크 없이(`--network none`) 띄우므로 fixture·mock만 사용하고 철도 실계정에 접촉하지 않습니다. 이 이미지는 검증 전용이고 배포 산출물이 아니며, 운영 런타임 이미지(`Dockerfile`)와 브라우저 사이드카(`Dockerfile.browser`) 레이어는 그대로입니다. ruff·format ratchet·mypy는 기존 호스트 `make verify-api` 경로를 유지합니다. 통합 브랜치와 워크트리 어디서나 저장소 루트 컨텍스트로 같은 이미지를 빌드합니다.
+
+유지보수 환경에서 `~/.hermes/scripts/korail-test-container.sh`를 쓸 때는 `--worktree` 뒤에 저장소 아래
+`.worktrees/`에 있는 작업 디렉터리의 절대 경로를 지정합니다. 해당 디렉터리의 API 소스·테스트와
+`compose.yml`·`.env.example`을 읽기 전용으로 마운트합니다. 선별 검증에는 `tests/…` 경로와 pytest 옵션을
+넘기고, 테스트 인자를 생략하면 전체 스위트를 실행합니다. 컨테이너에서 외부 네트워크나 철도 실계정을
+쓰지 않습니다. 로그인 설정은 [체크리스트의 선별 명령](../CHECKLIST.md#로그인-진단-정리-회귀-검증)으로
+확인할 수 있습니다.
+
+호스트 `make verify-api`의 pytest는 호스트에 설치된 uv와 Playwright 브라우저에 의존합니다. Chromium 바이너리가 없는 호스트에서는 브라우저 자동화·공지 조회 테스트군이 환경 이유로 실패·오류가 나므로, 호스트 실행 pytest는 부분 검증으로만 취급합니다. "전체 pytest 통과"를 보고하려면 컨테이너 러너 결과를 함께 확인합니다.
 
 실제 외부 알림 채널, 공개 도메인, 철도사 계정, 실기기 동작은 자동 테스트와 별도로 확인합니다. Windows Chrome·Edge와 Android PWA를 각각 연결한 뒤 전체 활성 기기 수와 한 상태 변화의 세 기기 동시 수신은 아직 운영 환경에서 확인해야 합니다. Android에서는 PWA를 제거·재설치한 뒤 마스커블 런처 아이콘의 여백과 이전 아이콘 캐시를 먼저 확인합니다. 이어서 알림창 수신, 화면 위 팝업, 실행 중 PWA 포커스, 종료된 PWA 열기와 캐시된 첫 화면 표시 시간, 접속 중 `실시간 알림`을 확인합니다. 공식 인계는 기본 HTTPS 새 창 동작을 KORAIL·SRT 각각 확인하고, 코레일+ booking·ticket과 SRT main·ticket은 별도 QA 문서의 경로별 ADB·목적 화면·설치/미설치 브라우저 행렬을 통과하기 전까지 활성화하지 않습니다. SRT main과 고정 extra `btnNo=2` ticket을 서로 다른 목적지로 확인합니다. iPhone·iPad에서는 16.4 이상 홈 화면 설치, 사용자 탭에서의 권한 요청, foreground 간략 팝업, background 알림센터 수신, 알림 클릭 뒤 기존 PWA 포커스와 미실행 PWA 열기를 각각 확인합니다. Apple banner·Focus 결과는 foreground 팝업 검증과 구분합니다.
 

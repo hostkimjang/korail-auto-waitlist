@@ -317,8 +317,50 @@ def test_cooldown_until_uses_the_classified_duration(
     assert actual == expected
 
 
+MANAGEMENT_PATH_PREFIXES = (
+    "/api/v1/system/update",
+    "/api/v1/system/settings",
+    "/api/v1/system/restart",
+)
+MANAGEMENT_SCHEMAS = frozenset(
+    {
+        "UpdateStatus",
+        "UpdateSubmission",
+        "UpdateJob",
+        "UpdateAccepted",
+        "SettingsStatus",
+        "SettingsField",
+        "SettingsSubmission",
+        "SettingsFieldValues",
+        "SettingsAccepted",
+        "InstallLocation",
+        "RestartSubmission",
+        "RestartAccepted",
+    }
+)
+
+
 def test_provider_failure_owner_move_does_not_change_openapi() -> None:
-    schema = app.openapi()
+    # Keep the existing API fingerprint; management routes have separate contract tests.
+    original = app.openapi()
+    schema = {
+        **original,
+        # Use the original fingerprint version; the release test checks the reported value.
+        "info": {**original["info"], "version": "0.1.0"},
+        "paths": {
+            name: value
+            for name, value in original["paths"].items()
+            if not name.startswith(MANAGEMENT_PATH_PREFIXES)
+        },
+        "components": {
+            **original["components"],
+            "schemas": {
+                name: value
+                for name, value in original["components"]["schemas"].items()
+                if name not in MANAGEMENT_SCHEMAS
+            },
+        },
+    }
     encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
 
     assert len(schema["paths"]) == 37
@@ -349,7 +391,25 @@ def test_provider_failure_owner_move_does_not_change_openapi() -> None:
     assert schema["paths"]["/api/v1/seat-status/status"]["get"]["description"] == (
         "Expose every hold that prevents seat I/O, including authentication protection."
     )
-    assert len(encoded) == 93254
+    # 1.4.4 added only the backward-compatible StationCatalog.catalog_origin field.
+    assert schema["components"]["schemas"]["StationCatalog"]["properties"]["catalog_origin"] == {
+        "default": "collected",
+        "enum": ["collected", "bundled_snapshot", "mock"],
+        "title": "Catalog Origin",
+        "type": "string",
+    }
+    # 1.5.0 added only the backward-compatible protection wait fields to the runtime status.
+    runtime = schema["components"]["schemas"]["RailProviderRuntimeStatusRead"]["properties"]
+    assert runtime["protection_halted"] == {
+        "default": False,
+        "title": "Protection Halted",
+        "type": "boolean",
+    }
+    assert runtime["next_login_attempt_seconds"] == {
+        "anyOf": [{"minimum": 0.0, "type": "number"}, {"type": "null"}],
+        "title": "Next Login Attempt Seconds",
+    }
+    assert len(encoded) == 94118
     assert hashlib.sha256(encoded).hexdigest() == (
-        "a04ffb747e6aef9c745750f7a15f841a931ac7c6612090b7924ebf83a088abbe"
+        "358de4934b06f573f9c8694d39558fc0a242a358ceb919754e1cbbe3998f5079"
     )

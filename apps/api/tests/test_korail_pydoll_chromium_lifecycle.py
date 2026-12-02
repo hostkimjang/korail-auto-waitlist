@@ -274,6 +274,7 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     expected_sandbox: bool,
 ) -> None:
     monkeypatch.setenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", sandbox_value)
+    monkeypatch.delenv("KORAIL_BROWSER_DISABLE_SANDBOX", raising=False)
     monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
     monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
     monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
@@ -284,11 +285,35 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert options.headless is False
     assert ("--no-sandbox" in options.arguments) is expected_sandbox
     assert options.arguments.count("--disable-save-password-bubble") == 1
+    # The automation suppression is part of the canonical launch contract: a CDP
+    # Chrome must not announce navigator.webdriver to KORAIL's macro scoring.
+    assert options.arguments.count("--disable-blink-features=AutomationControlled") == 1
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
     assert browser_facade._set_chromium_binary is set_chromium_binary
     assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
     assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium
+
+
+@pytest.mark.parametrize(
+    ("disable_value", "expected_sandbox"),
+    [("", False), ("true", True)],
+)
+def test_canonical_options_honor_the_production_sandbox_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    disable_value: str,
+    expected_sandbox: bool,
+) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_DISABLE_SANDBOX", disable_value)
+    monkeypatch.delenv("KORAIL_BROWSER_TEST_DISABLE_SANDBOX", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert options.arguments.count("--no-sandbox") == (1 if expected_sandbox else 0)
 
 
 def _dedicated_profile(tmp_path: Path) -> Path:
@@ -496,6 +521,35 @@ async def test_start_failure_or_cancellation_closes_owned_browser(
         assert events[-2:] == ["browser:stop", "browser:close"]
 
 
+@pytest.mark.parametrize("legacy", [None, "false", "true", "invalid"])
+@pytest.mark.parametrize("diag", [False, True])
+@pytest.mark.asyncio
+async def test_retired_document_start_switch_does_not_register_scripts(
+    monkeypatch: pytest.MonkeyPatch, legacy: str | None, diag: bool
+) -> None:
+    if legacy is None:
+        monkeypatch.delenv("KORAIL_BROWSER_CDP_STEALTH", raising=False)
+    else:
+        monkeypatch.setenv("KORAIL_BROWSER_CDP_STEALTH", legacy)
+    monkeypatch.setenv("KORAIL_BROWSER_LOGIN_DIAG", str(diag).lower())
+    commands: list[tuple[str, object]] = []
+
+    class RecordingTab(_Tab):
+        async def _execute_command(self, command: dict[str, object]) -> object:
+            commands.append((self.name, command["method"]))
+            return {}
+
+    events: list[str] = []
+    browser = _Browser(events, RecordingTab("old", events))
+    browser.next_tab = RecordingTab("new", events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+    await lifecycle.replace_tab()
+    await lifecycle.close()
+
+    assert commands == ([("old", "Runtime.evaluate"), ("new", "Runtime.evaluate")] if diag else [])
+
+
 @pytest.mark.asyncio
 async def test_replace_tab_rolls_back_failure_then_commits_before_retiring_old() -> None:
     events: list[str] = []
@@ -680,3 +734,51 @@ async def test_probe_uses_same_gui_options_and_cleanup_without_network_listener(
 
     assert options.headless is False
     assert events == ["browser:enter", "browser:start", "browser:exit"]
+
+
+def test_browser_launch_logs_the_real_argv_once_and_masked(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    processes: list[list[str]] = []
+
+    class FakePopen:
+        def __init__(self, command: list[str], **kwargs: object) -> None:
+            self.pid = 123
+            processes.append(list(command))
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    runtime = lifecycle_module._load_pydoll_runtime()
+    options = runtime.options_factory()
+    chrome = runtime.browser_factory(options=options)
+    binary = "/ms-playwright/chromium-1/chrome-linux/chrome"
+    args = [
+        "--headless",
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--proxy-server=https://fixture-user:fixture-pass@proxy.example",
+        "--password",
+        "fixture-separated secret",
+        "--user-data-dir=/tmp/fixture-private-profile",
+    ]
+    with caplog.at_level(logging.DEBUG):
+        chrome._browser_process_manager.start_browser_process(binary, 9333, args)
+
+    argv_lines = [row.getMessage() for row in caplog.records if "launch argv" in row.getMessage()]
+    assert len(argv_lines) == 1
+    text = caplog.text
+    assert "--headless" in argv_lines[0]
+    assert "--remote-debugging-port=9333" in argv_lines[0]
+    # The canonical static flags must survive masking: the 2026-11-30 -8002
+    # forensics lost time because they were indistinguishable [REDACTED] tokens.
+    assert "--disable-blink-features=AutomationControlled" in argv_lines[0]
+    assert "--no-first-run" in argv_lines[0]
+    assert "--no-default-browser-check" in argv_lines[0]
+    assert "--proxy-server=[REDACTED]" in argv_lines[0]
+    assert "--user-data-dir=[REDACTED]" in argv_lines[0]
+    for secret in ("fixture-user", "fixture-pass", "fixture-separated", "fixture-private-profile"):
+        assert secret not in text
+    assert processes == [[binary, "--remote-debugging-port=9333", *args]]

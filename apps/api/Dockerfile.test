@@ -1,0 +1,91 @@
+# Verification-only API test runner. The host `make verify-api` path needs uv
+# plus locally installed Playwright browser binaries, and a host without them
+# silently leaves the browser-dependent test groups unverified. This image
+# bakes the pytest (test + browser extras) dependencies and the pinned
+# Playwright Chromium into the image so the full API suite runs with zero host
+# dependencies: `make verify-api-container`. ruff/mypy/format-ratchet stay on
+# the host verify-api path.
+#
+# Build context is the repository root, not apps/api: repo-root-scoped contract
+# tests (compose.yml, .env.example, infra seccomp, web e2e runner) resolve their
+# fixtures through parents[3], so the image mirrors the repository layout under
+# /app. Not a deploy artifact; the runtime (Dockerfile) and browser sidecar
+# (Dockerfile.browser) images are untouched by this file.
+#
+#   docker build -f apps/api/Dockerfile.test -t rail-waitlist-api-test:local .
+#   docker run --rm --init --shm-size=1g --network none rail-waitlist-api-test:local
+
+FROM ghcr.io/astral-sh/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+
+# Tag matches the playwright==1.55.0 pin in uv.lock, so the bundled Chromium
+# revision is the one the venv's Playwright expects and `playwright install`
+# only tops up system dependencies instead of downloading a second browser.
+FROM mcr.microsoft.com/playwright/python:v1.55.0-noble AS test
+
+COPY --from=uv /uv /usr/local/bin/uv
+
+ARG TARGETARCH
+
+# Browser fixtures follow the browser sidecar contract: Korean fonts and
+# LANGUAGE for KORAIL rendering, stable Google Chrome for Pydoll/direct-CDP
+# paths (same family as the runtime image), and TZ=Asia/Seoul so service-date
+# logic sees the same KST clock as the operator host and Compose services.
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    VIRTUAL_ENV=/opt/venv \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/opt/venv/bin:$PATH" \
+    TZ=Asia/Seoul \
+    LANGUAGE=ko_KR:ko \
+    KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH=/usr/bin/google-chrome
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        fonts-noto-cjk \
+        python3-venv \
+        tzdata \
+        xvfb \
+    && case "${TARGETARCH}" in \
+        amd64|arm64) ;; \
+        *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 64 ;; \
+    esac \
+    && curl -fsSLo /tmp/google-chrome-stable.deb \
+        "https://dl.google.com/linux/direct/google-chrome-stable_current_${TARGETARCH}.deb" \
+    && apt-get install -y --no-install-recommends /tmp/google-chrome-stable.deb \
+    && rm -f /tmp/google-chrome-stable.deb \
+    && ln -sf /usr/share/zoneinfo/Asia/Seoul /etc/localtime \
+    && python3 -m venv /opt/venv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app/apps/api
+COPY apps/api/pyproject.toml apps/api/uv.lock apps/api/README.md apps/api/alembic.ini apps/api/ruff-format-legacy.txt ./
+COPY apps/api/Dockerfile apps/api/Dockerfile.browser ./
+COPY apps/api/migrations ./migrations
+COPY apps/api/src ./src
+COPY apps/api/scripts ./scripts
+COPY apps/api/tests ./tests
+COPY compose.yml compose.korail-gui.yml .env.example /app/
+COPY infra/docker /app/infra/docker
+COPY apps/web/scripts/run-fullstack-e2e.mjs /app/apps/web/scripts/run-fullstack-e2e.mjs
+
+RUN uv sync --locked --no-dev --extra test --extra browser --no-editable --no-cache \
+    && playwright install --with-deps chromium \
+    && chown -R pwuser:pwuser /ms-playwright
+
+# Isolated no-sandbox launch wrapper, identical to the korail-browser-adapter-test
+# profile. Tests never reach real rail accounts: fixtures/mocks only and the
+# Makefile runner attaches the container with --network none.
+COPY apps/api/scripts/start-korail-browser-test.sh /usr/local/bin/start-korail-browser-test
+RUN chmod 0755 /usr/local/bin/start-korail-browser-test \
+    && install -d -o pwuser -g pwuser -m 0700 \
+        /var/lib/rail-waitlist/korail-browser-profile
+
+USER pwuser
+ENV KORAIL_BROWSER_TEST_DISABLE_SANDBOX=true \
+    KORAIL_BROWSER_IMAGE_TEST=true \
+    KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH=/usr/local/bin/start-korail-browser-test
+
+CMD ["pytest", "-n", "auto", "--dist", "loadfile", "-q", "-p", "no:cacheprovider"]

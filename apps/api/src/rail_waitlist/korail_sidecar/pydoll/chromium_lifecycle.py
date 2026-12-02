@@ -13,8 +13,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from ...file_logging import sanitize_log_text
 from ..browser_contracts import BrowserSourceUnavailable
-from ..chromium_launch import isolated_test_chromium_arguments
+from ..chromium_launch import chromium_sandbox_arguments
+from .cdp_stealth import capture_stack_stealth_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +124,8 @@ class _ChromiumOptions(Protocol):
 class _PydollTab(Protocol):
     network_events_enabled: bool
 
+    async def _execute_command(self, command: dict[str, object]) -> object: ...
+
     async def enable_network_events(self) -> object: ...
 
     async def disable_network_events(self) -> object: ...
@@ -177,6 +181,41 @@ PydollResponseEventLoader = Callable[[], object]
 PydollResponseCallback = Callable[[dict[str, Any]], None]
 
 
+def chromium_launch_argv_text(command: list[str]) -> str:
+    """Project the exact Popen argv through a closed value allowlist, without changing it."""
+    safe_flags = {
+        "--headless",
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-save-password-bubble",
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-sync",
+        "--restore-last-session",
+        "--profile-directory=Default",
+    }
+    masked_flags = {"--proxy-server", "--user-data-dir", "--profile-directory", "--password"}
+    binaries = {"chrome", "chromium", "chromium-browser", "google-chrome", "Google Chrome"}
+    binary = Path(command[0]).name if command else ""
+    safe = [binary if binary in binaries else "[REDACTED]"]
+    for arg in command[1:]:
+        name, separator, value = arg.partition("=")
+        if arg in safe_flags or (
+            name == "--remote-debugging-port"
+            and separator
+            and value.isascii()
+            and value.isdecimal()
+            and 0 < len(value) <= 5
+        ):
+            safe.append(arg)
+        elif name in masked_flags:
+            safe.append(f"{name}=[REDACTED]" if separator else name)
+        else:
+            safe.append("[REDACTED]")
+    return sanitize_log_text(" ".join(safe))
+
+
 def _load_pydoll_runtime() -> PydollChromiumRuntime:
     try:
         from pydoll.browser import Chrome
@@ -185,11 +224,16 @@ def _load_pydoll_runtime() -> PydollChromiumRuntime:
     except ImportError as error:
         raise BrowserSourceUnavailable("browser_import") from error
 
+    # Pydoll 2.23.1 logs raw argv at DEBUG before invoking our process creator.
+    logging.getLogger(BrowserProcessManager.__module__).setLevel(logging.WARNING)
+
     def create_process(command: list[str]) -> subprocess.Popen[bytes]:
         # Pydoll 2.23.1 captures both streams but never drains them. Chromium can
         # block on a full stderr pipe before answering CDP. Raw browser output
         # is not an application diagnostic and may contain provider material.
-        return subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        logger.info("KORAIL Chromium launch argv: %s", chromium_launch_argv_text(command))
+        return process
 
     def create_browser(*, options: _ChromiumOptions) -> _PydollBrowser:
         # Pydoll's default chooses an unchecked port from a small fixed range and
@@ -247,6 +291,11 @@ def configure_chromium_options(
         "profile.password_manager_leak_detection": False,
     }
     chromium_options.add_argument("--disable-save-password-bubble")
+    # KORAIL scores credential submissions as macro traffic; a CDP-controlled Chrome
+    # otherwise reports navigator.webdriver=true on every request. This flag is the
+    # dependency-free suppression (no UA override: a mismatched UA would itself be a
+    # fingerprint inconsistency on the real headful Chrome we ship).
+    chromium_options.add_argument("--disable-blink-features=AutomationControlled")
     profile = (
         dedicated_browser_profile_directory(headless=headless) if allow_dedicated_profile else None
     )
@@ -255,7 +304,7 @@ def configure_chromium_options(
         chromium_options.add_argument("--profile-directory=Default")
         chromium_options.add_argument("--disable-sync")
         chromium_options.add_argument("--restore-last-session")
-    for argument in isolated_test_chromium_arguments():
+    for argument in chromium_sandbox_arguments():
         chromium_options.add_argument(argument)
     set_chromium_binary(chromium_options)
 
@@ -369,6 +418,15 @@ class PydollChromiumLifecycle:
     def network_events_enabled_by_owner(self, value: bool) -> None:
         self._network_events_enabled_by_owner = value
 
+    async def _observe_new_tab(self, tab: _PydollTab) -> None:
+        # Preserve the INFO marker used by operators; the env key is retired.
+        self._event_logger.info("KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH")
+        await capture_stack_stealth_evidence(
+            lambda command: tab._execute_command(command),
+            stage="install_current_document",
+            event_logger=self._event_logger,
+        )
+
     async def start(self) -> object:
         """Start Chromium and commit the first tab only after listener attachment succeeds."""
         if self._phase is not PydollChromiumPhase.NEW:
@@ -382,6 +440,7 @@ class PydollChromiumLifecycle:
             self._browser = browser
             await browser.__aenter__()
             tab = await browser.start()
+            await self._observe_new_tab(tab)
             callback_id: int | None = None
             enabled_by_owner = False
             if self._attach_listener_on_start:
@@ -393,6 +452,10 @@ class PydollChromiumLifecycle:
             return tab
         except BaseException as error:
             await self.close(raise_on_failure=False)
+            if isinstance(error, Exception):
+                self._event_logger.info(
+                    "KORAIL Chromium startup failure observation failure_layer=browser_failed"
+                )
             if isinstance(error, BrowserSourceUnavailable):
                 raise
             if not isinstance(error, Exception):
@@ -411,6 +474,7 @@ class PydollChromiumLifecycle:
         enabled_by_owner = False
         try:
             new_tab = await browser.new_tab()
+            await self._observe_new_tab(new_tab)
             callback_id, enabled_by_owner = await self.attach_network_listener(new_tab)
         except BaseException:
             try:

@@ -4,47 +4,16 @@
 
 ## 현재 우선순위
 
-- [x] 공개 프로모션 구조 변경 대응: 공지 표식과 정확한 닫기 이름·버튼 identity를 재검증하고 검색·예약
-  문맥에 함께 적용. 결제·동의·폼·알 수 없는 입력과 중첩 창을 거부하며 Esc/native close 추측 제거
-- [x] 실패 구조 관측의 개인정보 최소화: 임의 버튼 문구·클래스 대신 제어 유형·표식·위험 태그만 보존하고
-  창 변경·클릭 결과 불명 단계도 기록. 새 구조는 fixture·회귀·검토 후 지원하며 자동 수정·배포하지 않음
-- [x] v1.3.3 공지 구조·예약 보호·웹 회귀 검증. 수행 범위와 의존성/운영 한계는
-  [검증 기록](docs/NOTICE_ADAPTATION_VERIFICATION.md)을 따름
-- [ ] v1.3.3의 향후 변경된 공식 프로모션 자연 발생 확인. 고정 HTML 회귀를 실제 예약·결제 성공으로 기록하지 않음
+- [x] DynaPath 응답 결과코드 값 보존(t_808380fb): 팝업의 `CODE : -8002`가 채증된 어댑터 로그 어디에도
+  응답 필드 값으로 남아 있지 않아 서버 산출 여부를 검증할 수 없었다. 로그인 보호 판정에서 이미 받은 응답
+  본문의 최상위 `dynaPathResultCode` 값을 닫힌 토큰으로 보존해 진단 필드 `response_dyna_path_result_code`와
+  디코딩 본문 길이 `response_body_length`를 `requests=[…]` JSON에 남기고, 전용 1줄
+  `KORAIL login dynapath response evidence stage=... http_status=... response_body_length=...
+  dyna_path_result_code=...`(필드 부재는 `absent`, 본문 미읽기는 `unavailable`)을 기록한다. 보존 로직 예외는
+  로그인 흐름과 보호 판정을 바꾸지 않는다. 관련 회귀 테스트 신규·기존 계약 갱신 통과
+- [ ] 재배포 뒤 운영 확인: 같은 보호 이벤트의 팝업과 응답을 대조해 `-8002`가 응답에 담겼는지 확인한다.
+  `absent`는 관측한 응답에 해당 필드가 없다는 뜻이며, `unavailable`은 미관측이다.
 
-- [x] 맥미니 신규 구축 준비: SSH 공개키 인증, 최신 `410c8c1` checkout, Lima 공유 경로 배치와 기존
-  GitHub 경로 symlink, 새 비밀값 6개를 담은 mode 600 `.env`, `config --quiet`, 앱 UID 로그 쓰기 확인
-- [x] 맥미니 ARM64 PEP 668 설치 실패 수정: 브라우저 runtime·test를 `/opt/venv`로 격리하고 실제 interpreter·
-  의존성·CLI 회귀를 추가. ARM64 이미지의 전체 브라우저 회귀 통과
-- [x] 맥미니 신규 서버 기동: 전체 프로필 build·재생성, 장기 서비스 12개 healthy, migration·log-init 종료 0,
-  API·adapter readiness·heartbeat·실제 HTTPS와 정적 파일 확인. TAGO·새 VAPID 설정과 역 캐시 예열 확인.
-  사용자의 최초 관리자 등록 후 등록 gate를 닫고 전체 재생성·실제 설정 확인
-- [x] 맥미니 자동 예매 활성화: 비공개 `.env`의 KORAIL·SRT 예약 gate를 true로 적용하고 전체 프로필 build·
-  정상 종료 후 재생성. 장기 서비스 12개 healthy, migration·log-init 종료 0, 실제 API·worker·scheduler·
-  experimental-rail 설정과 provider capability, API·두 adapter readiness·실제 HTTPS 응답 200 확인
-- [x] 맥미니 현재 서버 읽기 점검: 12개 healthy, readiness·heartbeat·HTTPS·정적 파일·미인증 API 차단,
-  실행 이미지 일치와 API·KORAIL adapter 소스 일치 확인. KORAIL 계정 연결과 최근 공식 좌석 관측 성공 확인
-- [x] 맥미니 실제 자동 예매 1회 테스트 실행: 공식 좌석 근거가 있는 10:58 출발 KTX 24편 대전→서울 일반실
-  성인 1명을 정상 scheduler·worker로 처리. 로그인 확인·열차 재확인·좌석 선택·예약 요청 뒤 미분류 공식
-  안내창과 세션 부재로 `UNKNOWN` 재현. 테스트 대기는 `PAUSED`, 예약 시도 정확히 1건, 추가 감시 없음,
-  프로세스 정상 종료·12개 서비스 healthy 확인. 결제 미실행이며 예약 성공 검증으로 보지 않음
-- [x] 맥미니 자동 예매 코드 결함 수정: 예매 중 재등장한 이미지형 공개 공지만 안전하게 닫고 예약 안내는
-  기존 정책으로 처리. 버튼 hit target·네이티브 click 수신 확인과 정상 안내 중단 세션 보존을 추가하고
-  최종 전체 API 5,614건·Ruff E/F/I·format ratchet·mypy 통과. 전체 프로필 재빌드·재생성과
-  12개 healthy·readiness·HTTPS·설치 소스 일치를 확인. 구현과 실제 예약 성공 확인을 구분
-- [x] 맥미니 실제 예약 성립 확인: 12:12 KST 정상 scheduler·worker로 KTX 74편(오늘 대전→서울 22:16)
-  일반실 1명 예약을 만들고 공식 미결제 목록의 `CONFIRMED_PAYMENT_REQUIRED` 및 후속 공식 확인 성공.
-  예매 버튼 가림 감지·공지 닫기 뒤 요청 1회 전달 확인. 결제 미실행, 12:22 기한 뒤 12:24 공식 `not_found` 확인
-- [ ] 기존 `UNKNOWN` 공식 확인: 280편 보호 판정의 당시 세부 trigger는 미기록으로 사유 미확정.
-  과거 시도는 성공·부재로 덮어쓰지 않고, 206·210·38·9038·68·280·70·72·128·226편 검증 대기는
-  일시정지하고 중복 방지·공식 재확인 기록을 보존. 206편은 출발 시각 경과로 `EXPIRED`
-  상세 원인과 확인 범위는 [장애 기록](docs/INCIDENTS.md#2026년-11월-12일--예매-도중-재등장한-공지와-가려진-버튼-클릭)을 따름
-- [x] 보호 판정 후속 수정: 예약 중 HTTP 200의 검증된 `macro_err1` 누락을 재현·수정하고 출처·단계·닫힌
-  trigger 진단 추가. macOS 네이티브 Chrome의 외부 철도 요청 없는 회귀 111건 통과. 기존 Windows·Oracle
-  보호 기록과 맥미니의 실제 Linux 컨테이너 실행을 구분해 플랫폼 확인 범위 문서화
-- [ ] 신규 Ubuntu·macOS·Windows 네이티브 Chrome CI 매트릭스의 원격 실행 결과 확인: 로컬 검증·커밋과 구분
-- [ ] 맥미니 OS Push 실제 기기 수신, SRT 계정 연결·조회, 새 앱 스택의 재부팅 후 복구는 별도 운영 확인
-  세부 절차는 [운영 가이드](docs/OPERATIONS.md#맥미니-신규-설치)를 따름
 - [x] 감시 중 `운행·예매 상태 관측 오류 · 재시도 예정`이 계속 남던 원인 수정: 11월 7일(토) 대전→서울 하루 KTX 계열
   107편이 결과 모델의 100편 상한에 걸려 replay 조회가 매번 `unexpected_backend_error`로 끝남(성공 조회 5,637건의
   최대 편수 97). 상한을 300편으로 올리고, 분류되지 않은 예외는 클래스 이름만 `error_type`으로 남김. 관련 회귀 테스트 통과
@@ -205,6 +174,16 @@
   Chrome은 ko-KR·맑은 고딕이었다. 로그인 driver의 type_text·click에 Pydoll humanize를 적용해 클릭 전
   mousemove 0회·고정 54ms 키 간격(실측)을 궤적 이동·지터가 있는 입력으로 교체했다. 관련 pytest 542건·
   ruff·mypy 통과, 배포 후 실제 로그인 표본 확인은 미완료
+- [x] KORAIL 보호 거절에서 입력칸을 가린 PNG 저장·경로 기록, Chromium 실제 인자 마스킹, 실패 계층 분류를
+  모의 테스트로 확인. letsKorail SPA multipart 본문은 필드 집합만 분류하며 제출·보호 판정은 그대로 유지
+- [x] 채증 분류기에 DynaPath 경로군(`dyna_wrapper`)과 미지 본문 형식(`unknown_shape`)을 추가해 정상 로그인
+  POST의 `invalid` 오탐을 분리하고, 번들 pin 불일치를 불리언 경보로, `m-token` 계열 header 이름 존재 여부만
+  값 없이 채증하도록 했다. pin 좌표 무력화 시 역할은 완결된 initiator의 `handleLogin`과 정확 로그인 필드
+  집합이 함께 있을 때만 복원하며, 관련 pytest 292건·ruff·ratchet 통과
+- [ ] 분류기 pin 번들(`fcfd32491c1f6e0b2541`)과 라이브 번들(`4faff098392f70fa629a`)의 callsite 좌표 재도출,
+  실제 보호 거절 채증에서의 `unknown_shape`·header 실재 여부 확인은 운영 표본 대기
+- [ ] 운영 컨테이너에서 공개 화면의 수동 진단과 실제 보호 거절 시 로그 바인드의 마스킹된 PNG 생성 확인.
+  이 확인을 위해 철도 계정 로그인을 새로 시도하지 않음
 - [x] Windows 호스트 Chrome 154의 새 임시 profile에서 앞선 actionability 시간 초과를 CDP
   `Debugger.enable` 계측 충돌로 분리. 계측 제거 뒤 문자별 키 입력·exact 값·버튼 actionability·일반 클릭과
   공식 제출까지 통과했지만 HTTP 200 JSON `macro_err1` 보호 응답으로 끝남. 조회·예약 0회, 공유 대기
@@ -257,6 +236,607 @@
   현재 계정의 공식 인증 성공 확인
 - [ ] 공식 인증 복구 뒤 필요한 과거 기록만 공식 예약·발권 내역과 대조. 인증 실패나 빈 목록으로 부재 확정 금지
 - [ ] 아직 출발하지 않은 새 검증 대상을 승인하고 fresh 공식 좌석 관측부터 결제 전 단회 예약까지 확인
+- [x] 로그인 행동 휴먼화(t_1b26de04 macro_err1 감사 근거): 로그인 진입이 URL 직행 대신 메인 화면을 먼저
+  읽고 8~20초 랜덤으로 체류한 뒤 로그인 레이어로 이동하고, 자격증명 입력을 마친 뒤 제출 클릭 전에
+  10~40초 균등 랜덤으로 대기합니다. 대기는 실제 대기이고 타임아웃 계약은 그대로이며, 상한·하한은
+  모듈 상수로 문서화했습니다. 신규 회귀 테스트(내비게이션 순서 main→login, 체류 구간 랜덤 주입,
+  제출 대기 선후 순서)를 추가했고 전체 pytest 컨테이너 러너 6052건 통과로 검증했습니다
+- [ ] 재배포 뒤 운영 로그에서 로그인 제출 첫 시도 지연이 수 초~수십 초임을 확인하고 보호 응답
+  (-8002·macro_err1) 증가가 없는지 관찰
+- [x] 로그인 입력 pointermove 밀도 상향(t_4b23d091, t_0252daec 계측 근거): 벤더 게이트의 요소별 입력
+  카운터는 pointermove 밀도로 성장하므로(무입력 1항→휴먼 스트림 214항), raw CDP 입력 층의 전이를
+  22~32포인트 곡선 경로로 조밀화하고 필드 입력 전 앰비언트 드리프트(클릭 없는 정차)를 추가했습니다.
+  전체 흐름 `mouseMoved` 4~5회→73~83회, 41P 아티팩트 211→214항으로 pydoll 휴먼 베이스라인과 일치.
+  pressure·포인터 페어링은 양측 동일 값이라 의도적으로 미채택. mock CDP 계약 49건, 관련 컨테이너 스위트
+  491건 통과와 컨테이너 A/B 하네스(`logs/t_4b23d091-density/`)로 검증했고, 사용자 승인 뒤 이 모듈을
+  오버레이한 일회용 하네스로 실로그인을 1회 채증했습니다(`logs/t_4b23d091-live/`): 조밀 스트림으로
+  `authenticated`, macro_err1·8002 0건
+- [x] 기본 기동 인자에서 `--no-sandbox` 제거: 이 플래그의 "지원되지 않는 플래그" 배너는 headful 전용이고
+  개발자도구 배너와 같은 뷰포트 델타 계열 신호라 기본 기동은 Chrome 자체 샌드박스를 유지합니다.
+  샌드박스 자체가 기동하지 못하는 환경만 `KORAIL_BROWSER_DISABLE_SANDBOX=true`로 켭니다(`true` 외 값은
+  끔). compose와 `.env.example`에 추가했고 기본 인자에 플래그가 없다는 회귀 테스트로 고정했습니다
+
+## 2026년 11월 19일 Windows 관리 서비스 교체·제거, 더블클릭 확인, Docker 오류 안내 (v1.5.2)
+
+- [x] Windows 확인 결과(Windows 11 26H2, Docker Desktop 27.3.1, 1.5.1 CLI, Windows 채팅): CLI 받기·해시, 인자 없는
+  `railwait`와 명령별 도움말, 알 수 없는 명령 안내, 1.4.10 `manager install`(UTF-16 정의, `conhost --headless` 아래
+  heartbeat `ready`), `railwait open`(탐색기 `/select,`) 통과. 더블클릭은 탐색기 대신 같은 콘솔 조건(`Start-Process`, 콘솔에
+  `railwait.exe` 하나)으로 마법사 시작만 확인. `manager upgrade`(30.6초 뒤)와 `uninstall --delete-data --yes`(31.5초 뒤)는
+  실패. 웹 교체 안내·다시 시작, `restart`, `configure`와 `backups` 볼륨은 그 PC의 Docker 네트워크 주소 풀이 가득 차 임시
+  설치가 3단계에서 멈춰 확인하지 못함
+- [x] 원인: Windows 작업의 동작은 `conhost.exe --headless <설치>\.railwait\bin\railwait.exe manager serve`인데,
+  `schtasks /End`는 conhost만 끝내고 관리 프로세스는 `serve.lock`과 heartbeat를 계속 유지함(railwait와 무관한 `ping`
+  작업에서도 재현). `manager upgrade`, 설치 마법사 4단계, 교체 실패 뒤 되돌리기, `uninstall`이 모두 같은 30초 대기에서
+  멈춤. `uninstall`은 작업과 정의를 먼저 지워 남은 프로세스를 로그오프 전까지 멈출 수 없었고, 안내한 재실행 명령에는
+  `--yes`가 빠져 있었음. 설치 관리 파일 확인은 Compose의 네트워크 생성 실패(`all predefined address pools have been fully
+  subnetted`)를 버리고 파일 공유 문제로 안내함
+- [x] 수정: 교체·제거는 멈춘 지 3초 뒤에도 `serve.lock`이 남으면 heartbeat의 PID를 열어, 실행 파일이 이 설치의
+  `.railwait\bin\railwait.exe`(파일 동일성, 읽지 못하면 대소문자 무시 경로)이고 생성 시각이 heartbeat 시작 시각 직전(2초
+  오차, 10분 이내)일 때만 `TerminateProcess`. 맞지 않으면 아무것도 끝내지 않고 PID·실행 파일 경로·이유를 알림. 이미 설치된
+  1.4.x~1.5.1 관리 서비스도 이 경로로 교체·제거됨. `uninstall`은 끝낸 프로세스를 출력하고, 실패하면 확인되지 않은 PID 대신
+  관리 실행 파일 경로로 끝낼 대상을 안내하며 `--yes`까지 담은 재실행 명령을 보여 줌. macOS·Linux는 서비스 관리자가 관리
+  프로세스를 직접 멈추므로 동작이 같음
+- [x] 수정: 탐색기에서 더블클릭한 `railwait.exe`가 설치를 마친 기록을 찾으면 1단계 전에 설치 폴더, 앱 버전, 관리 서비스
+  버전과 실행 여부, 접속 주소, 진행하면 바뀔 내용(관리 서비스 교체, 멈춘 관리 서비스 시작, Tailscale 접속 확인)을 보여 주고
+  1 웹 앱 열기(기본)·2 설치 다시 확인·0 닫기 중에서 고르게 함. 더블클릭한 창은 닫기를 고른 경우를 빼고 완료·실패·취소 뒤
+  Enter를 기다림. 터미널의 `railwait install`과 한 줄 설치 재실행은 예전처럼 질문 없이 이어감
+- [x] 설치를 마친 폴더에서 설치 명령을 다시 실행하거나 더블클릭 화면에서 **설치 다시 확인**을 고르면 새 설치용 안내
+  (`간편 설치 · …`)를 빼고 재사용 안내만 보여 줌(Windows 확인에서 지적)
+- [x] 수정: Docker 명령의 stderr는 끝 64KiB만 메모리에 받아 네트워크 주소 범위 소진(`could not find an available,
+  non-overlapping IPv4 address pool` 포함)·포트 충돌·저장 공간 부족·Docker 연결 실패만 알아보고 고정 안내로 바꾼 뒤 지움.
+  원문은 오류에 넣지 않음. 설치 관리 파일 확인과 파일 공유 확인은 이런 오류를 파일 공유 안내로 바꾸거나 다시 시도하지
+  않음. 설치·업데이트·다시 시작의 모든 Docker 명령에 적용
+- [x] 자동 검증: CLI gofmt, vet(linux·windows/amd64·darwin/arm64), Linux 전체 테스트·race, darwin 테스트 바이너리 8개를
+  macOS에서 실행, 6대상 교차 빌드. 새 테스트는 교체·제거가 남은 관리 프로세스를 끝내고 이어가는지, 확인되지 않은
+  프로세스는 남기고 경로로 안내하는지, 기존 설치 선택 화면과 요약, Docker 오류 분류와 원문 비노출을 확인. 실제 자식
+  프로세스로 확인하는 Windows 전용 종료 테스트는 이 Mac에서 타입 검사만 함
+- [x] Windows에서 `f4a0f6d` 확인(Windows 채팅, Windows 11 26H2, Docker Desktop 27.3.1, Go 1.27.4, 버전 1.5.2로 빌드):
+  `go test ./...` 8개 패키지와 Windows 전용 종료 테스트 통과. 공식 1.5.1 CLI로 만든 임시 설치(포트 18152)는 예전처럼
+  14.7초 뒤 파일 공유 안내로 멈추고 관리 파일 확인을 3번 반복했는데, 새 빌드는 8.6초 뒤 주소 범위 소진 안내로 멈추고 확인을
+  1번만 함. 1.5.1 `manager install` 뒤 새 빌드의 `manager upgrade`가 작업 스케줄러가 남긴 PID 169352를 끝내고 3.9초 만에
+  1.5.1 → 1.5.2(새 conhost 아래 heartbeat `ready`, `capabilities.json` 1.5.2). `uninstall --delete-data --yes`가 PID 165184를
+  끝내고 6.6초 만에 끝나 프로세스·파일·예약 작업·프로젝트 자원이 남지 않음. 같은 콘솔 조건의 기존 설치 확인 화면은 `0`
+  무변경(docker 호출 0), `2` 3단계 `기존 서비스가 정상 상태가 아닙니다` 뒤 Enter 대기, `1` 브라우저에 로컬 주소 열기 뒤
+  Enter 대기. 기존 8080 설치는 그대로
+- [x] CI: `f4a0f6d`의 CLI 교차 플랫폼 검증(main run 44523744384, Windows 네이티브 테스트에서 `internal/platform` 통과)과
+  저장소 검증이 `main`·작업 브랜치에서 모두 통과
+- [ ] 후속: 출력이 콘솔이 아닐 때(파일 리디렉션) 설치 화면이 80칸에서 단어 중간을 끊어 `docker network ls` 같은 명령
+  이름이 잘림(1.5.1부터 같은 동작, 콘솔 화면은 정상)
+- [x] 1.5.2 서명 릴리스 게시(run 44528879146, 커밋 `b8ba462`, 2026-11-19 22:08 KST): 30개 작업이 시작부터 게시까지 약
+  10분 만에 통과(스택 검증 포함, 이번에는 Ubuntu 미러 지연 없음). 최신 Release `v1.5.2`, 자산 19개와 `latest/download`의
+  `install.sh`·`install.ps1`·`release-manifest.json`이 200, `compatible_from` 1.4.3~1.4.6·1.4.10·1.5.0·1.5.1, DB revision
+  `0042_protection_halt`, 공개키 `qeR7…5nM=`로 OpenSSL 서명 검증 통과, darwin-arm64 CLI SHA-256 일치·`railwait 1.5.2
+  darwin/arm64`, 한국어 Release 노트. 운영 설치(8080)의 관리 서비스가 22:12에 1.5.2를 업데이트 가능으로 표시. 바뀐 것은
+  CLI뿐이라 운영 설치는 앱·관리 서비스 1.5.0에 둠
+- [x] Windows에서 공식 1.5.2 자산 확인(Windows 채팅): `railwait-windows-amd64.exe`(13,443,072바이트)의 SHA-256이
+  `.sha256`과 일치하고 `latest/download`도 같은 파일. `version`이 `railwait 1.5.2 windows/amd64`, 인자 없는 실행은 명령
+  목록. 실시간 보호·동작 모니터링·클라우드 보호를 켠 상태에서 받고 실행해도 Defender 탐지 기록이 늘지 않았고, 직접 검사도
+  `found no threats`
+- [ ] 후속: Windows CLI에 Authenticode 서명이 없음. 브라우저로 받을 때의 SmartScreen 반응과, 공식 1.5.2로 예약 작업을
+  등록할 때 Defender 동작 탐지(11월 19일 1.4.10에서 `Behavior:Win32/Persistence.A!ml` 격리, `f4a0f6d` 확인용 빌드는 탐지
+  없음)는 확인하지 않음
+
+## 2026년 11월 19일 서비스 다시 시작·설정 파일 위치와 CLI 운영 명령 (v1.5.0)
+
+- [x] 원인 확인: 1.4.10 업데이트 뒤 **철도 계정**의 KORAIL 상주 세션이 `시작 전`으로 보인 것은 앱을 다시 만든 뒤의
+  재로그인(12:01:30 KST)을 KORAIL이 `macro_err1`로 막아 보호 대기(1800초)에 들어갔기 때문. 이어진 설정 적용이 adapter를
+  다시 시작해 상태가 `cold`였고 화면은 이를 `시작 전`으로 표시함. 12:33 KST 재시도에서 `authenticated`로 회복했고 이후
+  5분 간격 확인도 모두 성공. 로그인 간격 정책은 바꾸지 않음
+- [x] 보호 대기 표시: `/api/v1/provider-runtime-status`가 `protection_halted`와 `next_login_attempt_seconds`(세션 관리자
+  시계를 읽기만 함)를 내보내고, 화면은 `운영사 보호 대기`와 다음 로그인 시도 시각을 보여 줌. 필드가 없는 이전 API는
+  이전처럼 해석. 운영 가이드의 보호 재시도 간격을 코드와 같은 1800→3600→7200초로 바로잡음
+- [x] 서비스 다시 시작: `POST /api/v1/system/restart`가 `requests/<id>.restart.json`을 쓰고 1.5.0 관리 서비스가
+  `restart_services` 계획(`.env` Compose 검사, 종료 대기, PostgreSQL·Redis를 뺀 앱 서비스 재생성, 상태 확인, 재개. 백업과
+  `.env` 변경 없음)으로 처리. 화면은 `status/capabilities.json`이 살아 있는 heartbeat와 시작 시각이 같을 때만 버튼을 열고
+  이전 관리 서비스에는 교체 명령을 안내. 서비스가 비정상이어도 다시 시작할 수 있고, 실패해도 gate를 다시 열어 `failed`·
+  `deferred`로 끝냄(gate 파일을 쓰지 못한 경우만 `recovery_required`). CLI `railwait restart`도 같은 계획을 실행
+- [x] 설정 파일 위치: 기능 목록의 설치 경로, 없으면 스냅숏의 `RAILWAIT_INSTALL_DIR`로 `.env` 경로와 OS별 여는 명령을
+  보여 줌. Git 설치에는 저장소 폴더의 `.env`를 여는 명령과 반영 명령을 안내. CLI `railwait open`
+- [x] 알림 발신자 연락처 설명과 Android **개발자 확인 값 채우기**(문서의 보수적 활성 후보와 같은지 테스트로 비교, 누를
+  때만 채우고 기본값은 꺼짐 유지)
+- [x] CLI 도움말(용도별 명령 목록, `help <명령>`, 명령별 `--help`, 알 수 없는 명령 안내)과 `railwait uninstall`(관리 서비스
+  등록 해제 → 컨테이너·네트워크 제거, 데이터 기본 보존, `--delete-data`는 볼륨과 설치 폴더까지 지우며 최상위·홈 폴더와
+  심볼릭 링크를 거부). 인자 없는 `railwait`는 명령 목록을 보여 주고 Windows 탐색기에서 더블클릭하면 설치 마법사를 시작
+- [x] 자동 검증: API 전체 pytest 5,693건 통과(1건 건너뜀)와 Ruff·format·mypy, 웹 lint·typecheck·vitest 1,133건·build·
+  Sites 4건, Playwright E2E 40건(서버 설정의 새 카드를 320px·200% 상당 폭에서 넘침 없이, 행동 영역 44px 이상으로 확인),
+  CLI gofmt·vet(linux·darwin/arm64·windows/amd64)·Linux 전체 테스트·race, darwin 테스트 바이너리 4개를 macOS에서 실행
+- [x] 실제 설치에서 확인(macOS·Lima Docker, 공식 1.4.10 CLI로 만든 임시 설치, 철도 계정 없음): 새 CLI의 `restart`가 31초
+  만에 `succeeded`, 앱 서비스 10개와 원샷 서비스만 다시 만들고 PostgreSQL·Redis 컨테이너는 그대로. `manager upgrade`
+  뒤 `capabilities.json`의 `manager_started_at`이 heartbeat와 같고 기능 목록이 `settings`·`restart`. API와 같은 형식의
+  `<id>.restart.json`을 관리 서비스가 인증·계획 뒤 30초 만에 `succeeded`로 처리하고 gate를 엶. `uninstall --delete-data`는
+  처음에 `launchctl bootout` 직후의 상태 확인이 서비스를 아직 찾아 아무것도 지우지 않고 멈췄음. 등록 해제 뒤 최대 15초
+  다시 확인하도록 고친 뒤 같은 명령으로 이어서 LaunchAgent·컨테이너·볼륨·네트워크·설치 폴더를 모두 지움(운영 설치
+  8080은 영향 없음)
+- [x] Git 설치의 `ops.sh`가 macOS 기본 bash 3.2에서 바로 실패하던 문제(이번 변경 전부터 있던 결함): `mapfile`과 `set -u`
+  아래 빈 배열 확장을 bash 3.2 호환으로 바꿈. `test-ops.sh` 계약 테스트가 bash 3.2·5.2 컨테이너에서 통과하고,
+  repository-verify가 bash 3.2 실행을 함께 확인
+- [x] Git 설치 업데이트 확인(macOS 기본 bash 3.2, Lima Docker): GitHub `main`(1.4.10)을 받아 `.env.example`로 만든 임시
+  Git 설치(포트 18096)에 관리자와 화면 설정(시간표 새로고침 37초)을 만든 뒤, `git pull --ff-only origin main`과
+  `bash ./scripts/ops.sh experimental`로 51초 만에 1.5.0으로 올림. 단계적 종료(proxy → scheduler → worker 계열 → api) 뒤
+  12개 서비스 healthy, migration·log-init `exited 0`, 같은 관리자로 로그인되고 설정 37초 유지, 화면 번들 1.5.0,
+  `/runtime-config.js` 200. 서버 설정 API는 `managed_install_required`(화면은 Git 설치 안내), `restart_available` false,
+  다시 시작 요청은 `503 restart_manager_unavailable`. `ops.sh down` 뒤 빈 상태에서 `ops.sh experimental`도 통과하고 데이터
+  유지. 1.4.10의 `ops.sh`는 이 Mac에서 실패해 처음 기동은 Compose를 직접 실행함. 확인 뒤 임시 프로젝트의 컨테이너·볼륨·
+  네트워크와 clone을 지움
+- [ ] Windows·Linux 실제 서비스 관리자에서 `uninstall` 등록 해제, Windows 탐색기 `/select,`와 더블클릭 판정, Linux
+  `xdg-open` 확인. Windows는 11월 19일 1.5.1 확인에서 `/select,` 통과, 더블클릭은 같은 콘솔 조건으로만 확인했고
+  `uninstall`은 실패해 v1.5.2에서 고친 뒤 1.5.2 커밋으로 통과(v1.5.2 항목). 남은 것은 실제 탐색기 더블클릭과 Linux 확인
+- [x] CI: PR #12의 저장소 검증(PR·push), CLI 교차 플랫폼, 실험 브라우저 검증 통과. 첫 CLI 교차 플랫폼 실행은 Windows에서
+  제거 안내의 OS별 문구를 고정한 테스트 1건이 실패해 테스트를 OS별로 고침
+- [x] 1.5.0 서명 릴리스 게시(run 44472617804, 커밋 `7cc92a6`, 2026-11-19 16:04 KST): 최신 Release `v1.5.0`, 자산 19개가
+  공개 주소에서 모두 200, manifest `compatible_from` 1.4.3~1.4.6·1.4.10, DB revision `0042_protection_halt`, PostgreSQL
+  `81e77a48…`·Redis `7f7d30b7…`, 공개키 `qeR7…5nM=`로 OpenSSL 서명 검증 통과, darwin-arm64 CLI SHA-256 일치, 한국어
+  Release 노트. 브라우저 amd64 이미지와 스택 검증이 캐시가 비어 30분 가까이 걸렸지만 통과
+- [x] CLI 간편 설치 업데이트 확인: 공식 1.4.10 CLI로 만든 임시 관리형 설치(포트 18095)에서 웹 **앱 업데이트** 버튼과 같은
+  API 요청이 202로 접수돼 69초 만에 1.4.10→1.5.0 `succeeded`. 관리 서비스 교체 전에는 설치 위치가
+  `RAILWAIT_INSTALL_DIR`에서 `darwin`으로 추정돼 보이고 다시 시작 요청은 `409 restart_manager_upgrade_required`.
+  공식 1.5.0 CLI의 `manager upgrade` 뒤 `restart_available` true, 웹 다시 시작 요청이 32초 만에 `succeeded`. 이어서 공식
+  1.5.0 CLI의 `uninstall --delete-data`가 한 번에 끝남(launchd 대기 수정 반영)
+- [x] 1.5.0 CLI의 `uninstall --delete-data`가 업데이트·설정 변경 때 생긴 `<프로젝트>_backups` 볼륨을 남기고도 데이터를
+  지웠다고 알리던 결함: `backups`는 필요할 때만 실행하는 `backup` 프로필 서비스의 볼륨이라 프로필 없는 `down --volumes`가
+  건너뜀. 모든 프로필(`--profile '*'`)로 내리고 남은 이 설치의 볼륨은 이름으로 지우도록 고침. 회귀 테스트(프로필별 볼륨,
+  Compose가 남긴 볼륨) 추가. 공식 1.5.0 임시 설치에 설정 변경으로 `backups`를 만든 뒤 고친 CLI로 제거해 볼륨 6개가 모두
+  지워진 것을 확인. 1.5.1로 게시
+- [x] 운영 설치(포트 8080) 1.4.10→1.5.0: 1.5.0 CLI로 계획 확인 뒤 적용해 39초 만에 `succeeded`(다운로드·종료 대기·암호화
+  백업·교체·확인·재개). 장기 서비스 12개 healthy, 일회성 2개 종료 코드 0, 화면 번들 1.5.0, `/runtime-config.js` 200.
+  `manager upgrade`로 관리 서비스 1.4.10→1.5.0, plist 해시 그대로, `capabilities.json`에 `restart`, 시작 시각이 heartbeat와
+  같음. 1.5.1 게시가 지연돼 앱이 같은 1.5.0으로 올림
+- [x] 1.5.1 서명 릴리스 게시(run 44478437621, 커밋 `d05cd40`, 2026-11-19 17:16 KST): 첫 실행은 브라우저 테스트 418건과
+  전체 스택 E2E까지 통과한 뒤 스택 검증이 45분 제한에 걸려 취소됨. GitHub amd64 러너에서 `archive.ubuntu.com`이 초당
+  70KB대로 느려 apt 단계만 39분 걸림(1.5.0의 amd64 브라우저 이미지도 같은 이유로 29분). 실패한 작업만 다시 실행해 스택
+  검증 7분 만에 통과 뒤 게시. 최신 Release `v1.5.1`, 자산 19개 200, `compatible_from` 1.4.3~1.4.6·1.4.10·1.5.0, DB
+  revision·저장소 이미지는 1.5.0과 같음, OpenSSL 서명 검증 통과, darwin-arm64 CLI SHA-256 일치, 한국어 Release 노트.
+  운영 설치는 앱이 같은 1.5.0에 둠(지금 올리면 KORAIL 보호 대기 중 다시 재로그인하게 됨)
+- [x] 운영 설치(포트 8080) `dedicated_auto` 영속 프로필 시험(11월 19일): 설치된 브라우저 이미지로 프로필 bootstrap을 실행해
+  표식과 소유 잠금을 만들고 `.env`를 `dedicated_auto`로 바꾼 뒤 `railwait restart`(33초). 빈 프로필의 첫 로그인(20:13,
+  시작 후 44초)은 `macro_err1`(`marker_code_8002`)로 막혔고 보호 대기대로 20:43에 성공. 20:49에 다시 시작하자 어댑터
+  시작 20초 뒤 `official_session present=true`·`authenticated`로 세션이 이어져 자격증명을 제출하지 않음. 이어진 5분 주기
+  확인도 `authenticated`, 5분 동안 KORAIL 좌석 조회 75건 모두 성공. 이 설치는 `dedicated_auto`로 운영
+- [x] 8080 앱과 관리 서비스를 공식 1.5.2로 교체. 장기 서비스 12개 healthy, migration과 log-init 종료 0.
+  새 어댑터가 기존 영속 볼륨으로 시작 31초 뒤 인증됨. 5분 주기 확인도 인증 상태였고 첫 인증 뒤 5분간
+  좌석 조회 75건 모두 성공. 23:31까지 로그인 양식 재제출 기록 없음
+- [ ] 후속: 관리형 설치에서 영속 프로필을 기본으로 쓸지 검토. 공식 릴리스 묶음에는 Git 설치의
+  `korail-browser-profile-bootstrap` 서비스가 없어 지금은 운영 가이드의 수동 절차로 준비함. 처음 바꿀 때 빈 프로필의 새
+  로그인 한 번은 여전히 막힐 수 있음
+- [ ] 후속: KORAIL 차단 조건은 미확정. 이날 막힌 네 번(12:01, 17:05, 18:10, 20:13)은 모두 다시 시작 직후 직전 세션이 살아
+  있을 때의 새 로그인이었고, 성공한 로그인은 직전 세션의 마지막 사용 뒤 30분쯤 지난 뒤였음
+- [ ] 후속: 릴리스의 amd64 브라우저 이미지·스택 검증이 Ubuntu 기본 미러 지연에 그대로 노출됨. 미러 선택이나 apt
+  timeout·재시도, 브라우저 기반 레이어 캐시 유지 검토
+
+## 2026년 11월 19일 1.4.6 이하에서 앱 업데이트를 막은 PostgreSQL 이미지 변경 (v1.4.10)
+
+- [x] 원인: `compose.yml`이 PostgreSQL·Redis를 태그로만 지정해 릴리스 도구가 게시 시점의 upstream digest로 고정함.
+  `postgres:16-alpine`이 11월 19일 06:32 KST에 같은 PostgreSQL 16.16으로 다시 빌드돼, 1.4.7~1.4.9 manifest의 digest가
+  1.4.3~1.4.6과 달라짐(Redis는 그대로). updater는 저장소 이미지가 다른 릴리스로 올리지 않으므로 세 릴리스 모두
+  `compatible_from`에 1.4.3~1.4.6을 적고도 그 버전에서 올라올 수 없었음. 운영 설치(포트 8080, 1.4.6)의 1.4.9 업데이트
+  계획이 "저장소 이미지 변경은 일반 앱 업데이트로 적용할 수 없습니다"로 차단돼 발견
+- [x] 수정: PostgreSQL을 1.4.3~1.4.6과 같은 digest(`81e77a48…`, 운영 설치가 실행 중인 이미지), Redis를 모든 릴리스와
+  같은 digest(`7f7d30b7…`)로 `compose.yml`에 고정. `scripts/releases/check_update_sources.py`가 출발 버전마다 게시
+  manifest의 DB revision·설정 schema·두 저장소 이미지를 새 릴리스와 비교해 다르면 실패하고, 릴리스 워크플로가
+  preflight(소스 고정값)와 서명 직전(해석한 이미지)에 실행
+- [x] 검증: 릴리스 도구 테스트 36건(새 9건: 1.4.7과 같은 upstream 재빌드 거부, DB revision·설정 schema 차이, 게시되지
+  않았거나 다른 버전을 적은 manifest, 소스 고정 확인, 태그만 있는 이미지 거부, 명령 종료 코드). 실제 게시 manifest로
+  1.4.3~1.4.6 통과와 1.4.7·1.4.9 거부를 확인. 두 digest 모두 레지스트리에 linux/amd64·arm64가 있음
+- [x] 검토 브랜치 dry run(run 44444779332): 새 검사 단계를 포함해 통과. 첫 시도는 amd64 smoke가 GHCR에서 browser
+  이미지를 받는 `docker create`에서 실패했고(같은 이미지의 arm64는 통과), 실패한 작업만 다시 실행해 통과. PR #10 CI는
+  실험 브라우저 검증과 푸시 쪽 저장소 검증이 통과했고, PR 쪽 저장소 검증은 실제 Chrome을 쓰는 브라우저 자동화 테스트
+  1건의 Playwright 30초 대기 초과(나머지 5,912건 통과)로 실패한 뒤 재실행에서 통과
+- [x] 1.4.10 서명 릴리스 게시(run 44447043176, 커밋 `c324143`, 2026-11-19 11:57 KST): preflight의 출발 버전 검사 통과,
+  자산 19개가 공개 주소에서 모두 200, 최신 Release `v1.4.10`, manifest `compatible_from` 1.4.3~1.4.6·PostgreSQL
+  `81e77a48…`·Redis `7f7d30b7…`·DB revision `0042_protection_halt`·최소 CLI 0.1.0, 공개키 `qeR7…5nM=`로 OpenSSL 서명
+  검증 통과, darwin-arm64 CLI SHA-256 일치. Release 노트 한국어
+- [x] 운영 설치(포트 8080) 1.4.6→1.4.10: 1.4.10 CLI로 계획 확인 뒤 적용, 기존 관리 서비스(CLI 0.1.0)가 78초 만에
+  `succeeded`. 작업 ID의 암호화 DB 덤프·설정 백업 생성, PostgreSQL·Redis 컨테이너 유지, 장기 서비스 12개 healthy,
+  `/runtime-config.js` 200, 화면 번들 버전 1.4.10. 이어서 설치 때와 PATH가 다른 Codex 셸에서 `manager upgrade`로
+  0.1.0→1.4.10을 1초 만에 교체. plist 해시 그대로, 새 pid `ready`, 설정 스냅숏의 `manager_started_at`이 heartbeat의
+  `started_at`과 같음(서버 설정 화면 사용 가능), 카탈로그 `up_to_date`
+- [x] 1.4.7~1.4.9 Release 노트의 "올리기"를 실제로 올라올 수 있는 버전만 적고, 1.4.6 이하는 1.4.10 이상으로 안내하도록 수정
+- [ ] 후속: 같은 PostgreSQL major 안의 저장소 이미지 교체를 지원하는 업데이트. 1.4.7~1.4.9로 새로 설치한 서버가
+  1.4.10 이후로 올라오려면 필요
+
+## 2026년 11월 19일 다른 PATH의 셸에서 관리 서비스 교체가 멈추던 문제 (v1.4.9)
+
+- [x] 원인: macOS LaunchAgent·Linux systemd 정의에는 설치한 셸의 PATH가 들어감. 1.4.8 `manager upgrade`는 관리 서비스를
+  멈추고 실행 파일을 바꾼 뒤 지금 셸의 PATH로 정의를 다시 만들었고, 다른 정의를 덮어쓰지 않는 보호에 걸려 등록·시작이
+  실패함. 이전 실행 파일로 되돌린 뒤의 재시작도 같은 이유로 실패해 관리 서비스가 멈춘 채 남음(앱 컨테이너는 계속 실행)
+- [x] 수정: 디스크의 정의를 없음·현재·예전 형식·PATH만 다름·알 수 없음으로 판정(`manager.InspectServiceDefinition`).
+  PATH만 다른 정의는 다시 쓰지 않고 그대로 등록·시작하고, 알 수 없는 정의는 관리 서비스를 멈추기 전에 교체를 멈춤.
+  설치 명령 재실행은 이때 실행 중인 관리 서비스를 두고 주의만 표시. PATH는 넣은 위치·형식 그대로만 빼므로 다른 환경
+  변수를 손으로 넣은 정의는 알 수 없음으로 남음
+- [x] 검증: Go gofmt·vet(linux·darwin·windows)·Linux 전체 테스트, darwin용 테스트 바이너리로 `cmd/railwait`·
+  `internal/manager`·`internal/platform` 전체를 macOS에서 실행. 새 테스트는 특수문자 PATH의 넣기·빼기 왕복, 정의 판정
+  7가지 경우(손으로 넣은 변수 포함), 다른 셸 PATH 정의의 교체·재시작, 손으로 고친 정의에서 서비스 명령을 하나도 실행하지 않음
+- [x] 실제 launchd 확인(임시 설치, 확인 뒤 LaunchAgent·폴더 삭제): 공식 1.4.8 CLI가 터미널 PATH로 등록한 관리 서비스를
+  PATH가 다른 Codex 셸에서 1.4.9 CLI로 0.5초 만에 1.4.8→1.4.9 교체. plist 해시가 그대로이고 launchd 작업의 PATH는 설치
+  때 값, 새 pid가 `ready`. 값 하나를 고친 plist에서는 교체를 거부하고 기존 관리 서비스(같은 pid, 1.4.8)가 계속 실행.
+  `bootout`으로 멈춘 관리 서비스는 heartbeat가 오래된 뒤 `manager install`이 기존 plist로 다시 등록해 시작
+- [x] 운영 설치(포트 8080)의 plist(1.4.3 설치 때 CLI 0.1.0이 씀)가 PATH를 빼면 1.4.9 렌더링과 바이트 단위로 같음을 확인
+- [ ] 후속: `manager serve`가 SIGTERM을 처리하지 않아 서비스 관리자가 멈출 때 `stopped` heartbeat를 남기지 못함. 멈춘
+  뒤 최대 10초 동안 `manager status`와 설치 명령 재실행이 관리 서비스를 살아 있다고 봄. 교체는 `serve.lock`과 새 시작
+  시각으로 판정해 영향이 없음. 실행 중인 작업의 종료 처리를 함께 정해야 해서 이번 범위에서 제외
+- [x] CI 확인과 1.4.9 서명 릴리스 게시(run 44441821192, 커밋 `2845fe7`, 2026-11-19 11:14 KST): PR #9의 저장소 검증·CLI
+  교차 플랫폼·실험 브라우저 검증 통과 뒤 게시. 자산 19개가 공개 주소에서 모두 200, 최신 Release `v1.4.9`, manifest
+  `compatible_from` 1.4.3~1.4.8·DB revision `0042_protection_halt`·최소 CLI 0.1.0, 공개키 `qeR7…5nM=`로 OpenSSL 서명
+  검증 통과, darwin-arm64 CLI SHA-256 일치. Release 노트를 한국어로 바꾸고 1.4.8 노트의 주의 문단을 수정 완료로 갱신
+- [x] 운영 설치(포트 8080) 업데이트와 관리 서비스 교체: 1.4.9 계획은 PostgreSQL 이미지 차이로 차단돼 1.4.10으로 진행했고,
+  PATH가 다른 셸에서의 교체까지 v1.4.10 항목에서 확인
+- [ ] Windows·Linux 실제 서비스 관리자에서 `manager upgrade` 확인. Windows는 1.5.1 CLI에서 실패해 v1.5.2에서 고친 뒤
+  1.5.2 커밋으로 통과(v1.5.2 항목), Linux는 남음
+
+## 2026년 11월 19일 웹 서버 설정 창과 앱 연결 실행 시점 설정 (v1.4.8)
+
+- [x] 원인: Android 공식 앱 연결 값(`VITE_*` 8개)은 Vite 빌드 입력이라, build args 없이 만드는 공식 이미지에서는
+  `.env`에 적어도 항상 꺼져 있었음. Git 설치만 Compose build args로 반영됨
+- [x] 웹 실행 시점 설정: 웹 컨테이너 시작 스크립트(`apps/web/docker/start.sh`)가 `.env` 값을 검증해
+  `/runtime-config.js`로 내보내고 화면이 빌드 값보다 우선함. nginx `no-store`, 서비스 워커는 이 파일을 가로채지 않음.
+  파서·화면 우선순위·서비스 워커·시작 스크립트 테스트 추가, shellcheck 통과. 실제 이미지를 읽기 전용·nginx 사용자로 띄워
+  생성 내용, 잘못된 스위치 제외와 로그, `Cache-Control: no-store`, health 확인 뒤 컨테이너·이미지 삭제
+- [x] 관리 서비스: 비밀값 없는 설정 스냅숏(`status/settings.json`, 게시한 관리 서비스의 `started_at` 포함)과 설정 요청
+  (`requests/<id>.settings.json`) 처리. 요청은 계획(`configure_settings`)으로 바꿔 일반 작업처럼 실행하고, 앱 연결 값만
+  바뀌면 웹 컨테이너만 다시 만듦. 원문 편집은 가린 비밀값을 되살리고 비밀값·잠긴 값의 변경·삭제·추가를 거부. 후보는
+  Compose `config --quiet` 통과가 필요. 새 `.env`를 쓴 뒤 실패하면 이전 `.env`로 서비스를 다시 만들어 `rolled_back`
+  (다른 설정 변경 계획에도 적용)
+- [x] `railwait manager upgrade`와 설치 명령 재실행의 관리 서비스 교체: 더 새 릴리스 CLI일 때만 교체(개발용은
+  `--force`), 설치 잠금으로 진행 중인 작업과 겹치지 않음, 새 heartbeat가 오지 않으면 이전 실행 파일로 복원.
+  `scripts/update-local-install.sh`는 적용 뒤 같은 커밋의 CLI로 관리 서비스를 교체
+- [x] API: 관리자·Origin·CSRF 보호의 `GET/POST /api/v1/system/settings`, 유지보수 gate 예외, 422 입력값 숨김, 비밀값은
+  `SecretStr`. 오래된 관리 서비스는 `manager_upgrade_required`로 안내
+- [x] 웹: **설정 → 서버 설정**(자동 예매·열차정보 인증키·알림 발신자·Android 앱 연결 네 경로, 바뀐 항목과 재시작 범위
+  요약, 앱 재시작 동의, `.env` 원문 편집, 작업 진행·거부 사유, 관리 서비스 교체 안내)
+- [x] 검증: Go gofmt·vet(linux·darwin·windows)·전체 테스트, API 설정·유지보수·OpenAPI 고정 테스트 194건, Ruff·mypy
+  (`maintenance`), 웹 타입 검사·lint(오류 0)·전체 1,114건·빌드·Sites·반응형 E2E 24건(320px·200% 포함). Go가 만든
+  스냅숏을 API 스키마로, API가 만든 요청 파일을 Go 검증으로 교차 확인
+- [x] 임시 로컬 패키지 설치(Mac Lima, 포트 18095, 확인 뒤 삭제)에서 전체 흐름 확인: 공식 1.4.6 CLI로 설치해 관리 서비스가
+  옛 버전일 때 화면이 `manager_upgrade_required`와 설치 명령을 안내. 새 CLI의 `manager upgrade`가 실제 launchd에서 0.5초 만에
+  1.4.6→1.4.8로 교체하고 스냅숏 게시. 앱 연결 값 변경은 11초 만에 `web`만 다시 만들고 `/runtime-config.js`에 반영(나머지 11개
+  서비스 유지). 자동 예매 두 스위치는 종료 대기·암호화 백업(작업 ID의 DB 덤프·`.env`)·앱 10개 재시작 뒤 API가
+  `reservation_once=true`로 보고(PostgreSQL·Redis 유지). 원문에서 가린 비밀번호 수정은 1초 안에 `E_SETTINGS_FORBIDDEN`, 오래된
+  지문은 409, 잘못된 인증키는 입력값 없는 422이며 입력한 값은 설치 폴더 어디에도 남지 않음. `APP_LOG_LEVEL=LOUD`로 앱이 시작하지
+  못하자 34초 만에 이전 `.env`로 되돌려 `failed`·`rolled_back`, gate 열림, 12개 healthy. 화면에서 바꾸기·고급 편집기 표시와 로컬
+  패키지 업데이트(1.4.8→1.4.9, 42초)도 확인. 관리 서비스를 1.4.6으로 되돌린 뒤 새 CLI로 설치 명령을 다시 실행하자 4단계에
+  `관리 서비스 교체 · 1.4.6 → 1.4.8`이 표시되고 화면이 다시 열림
+- [x] E2E에서 찾은 버그 수정: 관리 서비스가 상태 파일을 rename으로 바꾸는 순간 Lima 공유 폴더에서 파일이 최대 약 1초 안 보여, API
+  컨테이너의 heartbeat 읽기가 약 21% 실패함(12초 동안 1,114회 중 231회 `ENOENT`). 그 순간의 서버 설정 요청이 503이 됐고, 기존 앱
+  업데이트 화면도 같은 이유로 상태가 깜박일 수 있었음. API가 없는 상태 파일을 약 2초 다시 읽고 관리 엔드포인트를 스레드풀에서
+  실행하도록 고친 뒤 같은 공유 폴더에서 351회 확인이 모두 정상(가장 느린 확인 1.06초). 회귀 테스트 2건 추가, API 전체 5,797건
+  통과(Chrome이 필요한 기존 두 파일의 실패 10·오류 106은 변경 전 커밋과 같음)
+- [x] macOS 실제 launchd에서 `railwait manager upgrade` 확인(위 임시 설치, 설치와 같은 PATH의 셸). 설치와 PATH가 다른
+  셸에서는 관리 서비스가 멈춘 채 남는 문제가 있어 v1.4.9에서 고침. Windows·Linux 확인은 v1.4.9 항목에서 이어감
+- [x] CI 확인과 1.4.8 서명 릴리스 게시(run 44435934438, 커밋 `8682f6c`, 2026-11-19 10:27 KST): PR #7의 저장소 검증·CLI
+  교차 플랫폼·실험 브라우저 검증 통과 뒤 게시. 자산 19개, 최신 Release가 `v1.4.8`이고 공개 주소의 설치 스크립트·
+  manifest·CLI가 200. manifest `compatible_from` 1.4.3~1.4.7·DB revision `0042_protection_halt`·최소 CLI 0.1.0, 공개키
+  `qeR7…5nM=`로 서명 검증 통과. Release 노트를 한국어로 바꾸고 다른 PATH 셸의 교체 문제를 주의로 안내
+- [x] 게시 확인 뒤 설치 안내 별도 커밋(#8, `65c280b`)
+- [ ] 후속: 앱 업데이트가 관리 서비스까지 바꾸는 자동 교체(서명 manifest에 CLI 해시를 넣고 서비스 재시작을 OS별로 검증해야 함)
+
+## 2026년 11월 19일 Windows 자동 시작 등록, 설치 중 TAGO 키와 자동 예매 기본값 (v1.4.7)
+
+- [x] 원인: Windows 설치 4단계에서 `schtasks /Create /XML`이 CLI가 만든 UTF-8 작업 정의를
+  `(1,40)::오류: 인코딩을 전환할 수 없습니다`로 거부함. CLI가 명령 출력을 버려 화면에는 `exit status 1`만 남았고,
+  관리 서비스 heartbeat가 없어 웹 **앱 업데이트**가 `manager_unavailable` 안내만 보임. 1.4.3~1.4.6의 작업 정의 코드가
+  같아(1.4.0 이후 변경 없음) 모든 공식 Windows CLI에 해당
+- [x] CLI: 작업 정의를 UTF-16LE(BOM)로 저장하고 `%SystemRoot%\System32\conhost.exe --headless`로 관리 서비스를 창 없이
+  실행. 등록 실패 오류에 서비스 관리자 출력 한 줄(최대 240자)을 포함. 이전 CLI가 남긴 UTF-8 정의와 그 옆에서 한 번도
+  실행되지 않은 관리 실행 파일만 교체하고, 그 밖의 다른 정의·실행 파일은 지금처럼 교체하지 않음
+- [x] 실제 작업 스케줄러 확인(Windows 11, 선택 실행 테스트 `RAILWAIT_TEST_TASK_SCHEDULER=1`): 새 정의는 등록되고
+  `conhost.exe --headless`로 저장됨, 1.4.5 정의는 같은 오류로 거부. 임시 작업은 테스트가 지움
+- [x] 사용자 Windows 설치(1.4.5) 수동 복구: UTF-16 정의로 같은 이름의 작업을 다시 등록해 관리 서비스 실행과 heartbeat
+  확인. 디스크의 정의 파일은 1.4.5 그대로 둠
+- [ ] 이전 CLI로 4단계에서 멈춘 실제 설치를 새 CLI로 다시 실행해 이어지는지 확인(단위 테스트와 실제 등록 테스트만 통과)
+- [x] 설치 중 TAGO 키: 간편·`--custom`의 모든 새 대화형 설치에서 숨김 입력으로 한 번 묻고 Enter로 건너뜀
+- [x] 자동 예매 기본값(사용자 결정): 새 설치(대화형·`--input`)는 `KORAIL_RESERVATION_ONCE_ENABLED`·
+  `SRT_RESERVATION_ONCE_ENABLED`를 켬. `--custom`만 끌지 묻고 Enter는 켬. 지연승낙 대화상자 자동 선택
+  (`KORAIL_RESERVATION_DIALOG_AUTO_ACTION_ENABLED`)과 Git 설치의 `.env.example`은 그대로 꺼짐
+- [x] `railwait configure reservation on|off`: 두 스위치만 바꾸는 `configure_reservation` 계획(작업 종료 대기·암호화
+  백업·재시작·확인). 관리 서비스는 스스로 업데이트되지 않고 이전 관리 서비스는 모르는 작업 종류를 거부하므로,
+  로컬 패키지 업데이트처럼 CLI 프로세스가 직접 적용. 계획과 다른 on/off로는 적용하지 않음
+- [x] 안내 명령: 적용·상태·재개 명령을 실행 파일 전체 경로와 셸 인용으로 표시하고, Windows에서는 `&`부터 복사하라고
+  안내. 완료 화면에 TAGO 키 넣기와 자동 예매 끄기(꺼져 있으면 켜기) 명령 표시
+- [x] 웹: `GET /api/v1/providers`의 공식 KORAIL·SRT `reservation_once`를 읽어, 꺼졌거나 확인 전이면 새 대기의 자동 예매를
+  막고 알림만 받기를 기본으로 함(로그인보다 스위치 사유를 먼저 안내). 자동 예매로 걸린 대기 카드에 알림만 보낸다는 안내를
+  표시하고, 꺼진 설치에서는 정책 켜기와 수동 재시도를 열지 않음
+- [x] 검증: Go 1.27.4로 Windows 전체 테스트 통과(TAGO·자동 예매 변경 전). 이후 Windows Defender가 임시 폴더의 Go 도구를
+  `Behavior:Win32/Execution.A!ml`로 막아, Docker `golang:1.27.4-alpine`에서 gofmt·vet(linux·windows·darwin)·전체
+  테스트 통과. 웹은 타입 검사, lint(오류 0), 빌드 통과. 전체 테스트는 Windows CRLF 체크아웃에서만 나는 기존 실패
+  2건(`styles.css` 비교, `check-eslint-ratchet.mjs` 읽기) 외 통과
+- [x] 사용자 Windows 설치의 자동 예매 스위치를 사용자 승인으로 켬: `.env`의 두 값만 바꾸고 앱 서비스 10개를 다시 만들어
+  모두 healthy, API의 공식 KORAIL·SRT `reservation_once=true` 확인. 그때 활성 대기는 없었음(01:59·02:00에 등록한
+  KTX 4053·210 대기는 사용자 취소로 끝남)
+- [x] CI 통과(커밋 `474a941`, `origin/main` `fd8815f` 기준): repository-verify 44378778492, CLI cross-platform
+  verification 44378778522, experimental-browser-verify 44378778486이 모두 첫 실행에서 통과. 같은 내용의 이전 기준 커밋
+  `b3250bf`에서는 우분투 Reservation controls가 테스트 준비 단계의 Chrome 시작 시간 초과(`FailedToStartBrowser`, 110 통과·1
+  오류)로 한 번 실패해 실패 작업만 다시 실행해 통과. 반응형 E2E 흉내 API의 `/providers` 누락은 테스트 커밋에서 고침
+- [x] 1.4.7 서명 릴리스 게시(run 44434030277, 커밋 `474a941`, 2026-11-19 10:13 KST): 자산 19개, 최신 Release가 `v1.4.7`이고
+  공개 주소의 설치 스크립트·manifest·CLI가 200. manifest `compatible_from` 1.4.3~1.4.6, 공개키 `qeR7…5nM=`로 서명 검증
+  통과, Release 노트 한국어
+- [x] 게시 확인 뒤 설치 안내(README, 설치 CLI 안내, 운영 가이드) 별도 커밋(#6, `26ee534`)
+- [ ] 사용자 Windows 설치의 Tailscale 원격 접속(설치 5단계) 마무리
+
+## 2026년 11월 19일 앱 업데이트 버튼이 반응하지 않음 (v1.4.6)
+
+- [x] 원인: 사용자 설치(1.4.3, 원격 접속 켬)의 로컬 주소에서 누른 `POST /api/v1/system/update` 5건이 모두 403
+  (`untrusted or missing Origin`, 프록시 로그의 Host·Origin이 `127.0.0.1:8080`). 화면은 실패 안내를 띄운 직후
+  `refresh()`의 조회 성공이 그 안내를 지워 버튼이 반응하지 않는 것처럼 보였음. 관리 서비스의 요청·작업 기록은 변화 없음
+- [x] 웹: 업데이트 요청 실패를 정보 조회 오류와 따로 보관해 조회 성공이 지우지 않게 하고, 403 사유(허용하지 않은
+  출처·CSRF 만료)와 401·409를 나눠 안내. 새 회귀 테스트 2건이 수정 전 코드에서 실패(실패 시점 화면에 안내 요소 없음)하고
+  수정 뒤 통과. 타입 검사, lint(오류 0), 전체 테스트 1019건, 빌드 통과
+- [x] 사용자 설치를 CLI로 1.4.3→1.4.5 적용: `railwait update --dry-run`으로 계획을 확인한 뒤 `--target 1.4.5 --plan …`,
+  관리 작업 `c8083c94…` 성공(71초), 장기 서비스 12개 healthy·일회성 2개 종료 코드 0. 비밀번호 없이 관리자 최초 등록
+  요청으로 출처 판정을 비교해 적용 전 403 `untrusted or missing Origin`, 적용 뒤 409 `admin account is already
+  configured`(계정 생성 없음) 확인
+- [x] CI 통과(커밋 `4db5a6e`): repository-verify 44353806278·44353806946, experimental-browser-verify
+  44353806700·44353806794
+- [x] 1.4.6 서명 릴리스 게시(run 44355437881, 2026-11-19 02:22 KST, 병렬 워크플로의 첫 정식 실행): 자산 19개, 최신
+  Release가 `v1.4.6`이고 공개 주소의 설치 스크립트·manifest·CLI가 200. manifest `compatible_from=["1.4.3","1.4.4","1.4.5"]`·
+  DB revision `0042_protection_halt`·최소 CLI 0.1.0, 공개키 `qeR7…5nM=`로 OpenSSL 서명 검증 통과. Release 노트를 한국어로
+  정리. 관리 서비스가 게시 48초 뒤 1.4.6을 `update_available`로 인식
+- [x] 사용자 설치의 로컬 주소에서 웹 **앱 업데이트**로 1.4.5→1.4.6 적용 확인: 2026-11-19 02:58:19 KST의
+  `POST /api/v1/system/update`가 202로 접수되고, 관리 작업 `1a4643d9…`가 다운로드→작업 종료 대기→적용→상태 확인을
+  거쳐 72초 만에 성공. 그 작업 ID의 암호화 DB 덤프·설정 백업, 장기 서비스 12개 healthy·일회성 2개 종료 코드 0, 설치
+  기록과 실제 제공되는 웹 번들이 1.4.6. 요청은 사용자가 연 로컬 주소 화면에서 보냈으며, Origin 헤더를 남기는 프록시
+  접근 로그는 업데이트 중 컨테이너 교체로 남지 않아 헤더 자체는 확인하지 못함
+- [x] 게시 확인 뒤 운영 가이드 문제 해결에 "앱 업데이트 버튼이 반응하지 않을 때"(1.4.3·1.4.4 로컬 주소의 403, HTTPS 주소나
+  CLI `railwait update`로 올리는 방법, 작업 기록·API 로그 확인)와 관리형 설치 검증 기록 추가(새 공개 순서)
+
+## 2026년 11월 19일 릴리스 워크플로 속도 개선
+
+- [x] 원인 실측(1.4.4 run 44315361403, 전체 25.8분): verify 15.0분(Playwright 설치 2.9분, 설정·운영·API·웹 8.5분,
+  브라우저 컨테이너 2.5분)이 끝난 뒤에야 images 8.4분이 시작되고 bundle 0.4분·smoke 1.6분·publish 0.2분이 이어짐.
+  images는 browser 이미지가 결정했고, 같은 `apt-get install` 단계가 amd64 42초·arm64(QEMU) 365초였음. 1.4.5(run
+  44326638664)는 GitHub 쪽 Playwright 설치가 3분에서 11분으로 늘어 전체 38분
+- [x] 워크플로 변경: 입력 확인을 `preflight`로 분리하고 검증을 `verify-api`·`verify-web`·`verify-stack` 병렬 작업으로
+  나눔(합집합은 기존 verify와 같음). 이미지는 `preflight` 직후 CPU별 네이티브 러너(amd64 `ubuntu-latest`, arm64
+  `ubuntu-24.04-arm`)에서 digest로만 올린 뒤 `images-merge`가 두 CPU index에 커밋 태그를 붙임. 서명하는 `bundle`은 세
+  검증·CLI·이미지 병합이 모두 성공해야 시작(서명 경계 유지). `dry_run` 입력 추가: 검토 브랜치 허용, 저장소 서명 키
+  대신 작업 안에서 만든 일회용 키, 게시 생략. actionlint 1.7.12(shellcheck 0.11.0) 통과, 작업 의존 관계 확인
+- [x] 검토 브랜치 dry run 전체 통과(run 44336500280, 커밋 `8e11dda`, 전체 13.6분): 입력 확인 0.5분, 이미지 8개 빌드와
+  병합이 시작 3.1분 만에 끝남(browser 이미지 amd64 2.2분·arm64 1.8분), `verify-api` 6.7분·`verify-stack` 6.9분, 서명
+  0.6분, 두 CPU smoke 1.4분, 게시는 건너뜀. `verify-web`이 Playwright 설치에서 apt 미러 지연으로 8분을 기다려 최장
+  경로가 됨(지연이 없던 두 검증 기준 약 9.5분). 병합 index에 linux/amd64·arm64와 각 attestation이 있고 익명 조회됨.
+  서명 공개키가 일회용 `vSiZ…PRE=`이며 최신 Release는 `v1.4.5` 그대로
+- [x] 첫 정식 릴리스 1.4.6(run 44355437881) 시작부터 게시까지 13분 20초: 입력 확인 12초, 이미지 병합 2.7분,
+  `verify-stack` 6.4분, apt 미러 지연으로 Playwright 설치가 `verify-api` 5분·`verify-web` 8분 걸려 각각 9.5분·11.3분,
+  서명 0.5분, 두 CPU smoke 1.1분, 게시 0.2분. 같은 apt 지연을 겪은 1.4.5는 38분
+- [x] apt 미러 지연 대책: GitHub 러너의 Ubuntu apt 미러가 간헐적으로 느려 Playwright `--with-deps` 설치가 최장 경로가
+  됐음(1.4.5 릴리스에서 32.1MB를 9분 45초, 54.8kB/s, 브라우저 파일은 CDN에서 2초). 받은 Ubuntu 패키지를 공용 액션
+  `.github/actions/playwright-apt-cache`로 러너 이미지 계열·CPU별로 캐시: 설치 전에 `.deb`를 apt 보관 폴더에 넣고, 묶음이
+  바뀌면 새 키로 저장하며 `apt-get autoclean`으로 옛 버전을 뺌. apt가 보관 파일도 서명된 목록의 해시로 확인하므로 검증
+  기준은 같음. 릴리스 `verify-api`·`verify-web`·`verify-stack`, repository-verify, experimental-browser에 적용. actionlint
+  1.7.12 통과, 공용 액션 스크립트 shellcheck 통과. 검토 브랜치 CI 44367421817·44367421686의 첫 실행이 Ubuntu 24.04용
+  13개(32.1MB)·26.04용 9개(21.9MB)를 저장했고, 다시 실행과 릴리스 dry run 44371434935(약 9분)의 검증 작업 세 개 모두
+  `Need to get 0 B/32.1 MB of archives`로 패키지를 받지 않음. CI와 릴리스가 같은 캐시를 씀. 캐시는 브랜치별이라 `main`의
+  첫 실행이 새로 저장함
+- [ ] 후속 후보: 패키지 목록 조회(`apt-get update`, 약 13MB)는 남아 미러가 느리면 1분 22초(162kB/s)까지 걸림. 캐시한
+  패키지만으로 의존성을 설치하고 목록 조회를 건너뛰는 방식(실패하면 지금 방식으로 대체) 검토
+- [x] repository-verify에 릴리스 `verify-api`와 같은 Chrome 사전 실행 추가: 사전 실행이 없던 검토 브랜치 CI
+  44336476402에서 `test_pydoll_real_browser_uses_visible_fixture_controls`가 두 번 연속 브라우저 시작 시간 초과로
+  실패(각각 5811 통과·1 실패, 같은 러너 이미지·Chrome 157.0.8103.50에서 앞선 main CI는 통과). 사전 실행을 넣은 CI
+  44341155982는 사전 실행에 25초가 걸렸고(이전 같은 단계 약 1초) 전체 통과. 1회 통과라 재발 여부는 계속 관찰
+- [x] experimental-browser-verify의 Reservation controls(Ubuntu·macOS·Windows)에도 같은 사전 실행 추가: `613d716`의
+  브랜치 실행 44373288674에서 같은 Pydoll 시작 시간 초과 1건(110 통과·1 오류, apt 캐시와 무관한 작업) 재발. sandbox는
+  Linux에서만 끄고, Windows에서 Chrome이 잠시 붙잡은 임시 프로필은 정리 오류를 무시함
+
+## 2026년 11월 18~19일 원격 접속을 켠 설치의 로컬 주소 로그인 (v1.4.5)
+
+- [x] 원인: 원격 접속 설정이 허용 출처를 HTTPS 주소 하나로 바꾸고 보안 쿠키를 켜서, 같은 컴퓨터의 로컬 주소에서 보낸
+  저장 요청이 `untrusted or missing Origin`(403)으로 거부됨. 사용자 설치 API 로그의 `POST /api/v1/notifications/channels`
+  403으로 확인
+- [x] API: Origin이 브라우저가 요청한 loopback 주소(Host)와 정확히 같으면 신뢰하고, 평문 HTTP loopback이면 쿠키 Secure를
+  생략. 브라우저가 `Sec-Fetch-Site`를 보내면 `same-origin`일 때만 인정. 다른 포트·이름·DNS 재바인딩 이름·LAN 주소·`null`·
+  경로 포함 Origin과 cross-site·same-site 요청 거부, `localhost`·`[::1]`·`127.0.0.2` 허용, 원격 HTTPS·HTTPS loopback의 Secure
+  유지, CSRF 확인 유지. 새 테스트 15건 포함 관련 API 테스트 119건 통과, 이 맥의 전체 pytest는 Chromium 미설치 116건 외 통과.
+  신뢰 판정 제거·Secure 고정·Fetch Metadata 무시로 깨뜨린 사본에서 각각 새 테스트가 실패함을 확인. 실제 설치 프록시
+  로그에서 Tailscale serve가 원래 Host와 `X-Forwarded-Proto: https`를, 로컬 요청이 `127.0.0.1:8080` Host를 넘기는 것을 확인
+- [x] CLI: 원격 접속 계획 안내를 "다른 기기는 HTTPS, 이 컴퓨터는 로컬 주소도 가능"으로 바꾸고 완료 화면에 로컬 주소 표시
+- [x] CI 통과(커밋 `885a6de`): CLI cross-platform 44323725115·44323725059, repository-verify 44323724989·44323724968,
+  experimental-browser-verify 44323724937·44323725060. 브랜치 repository-verify는 이전부터 간헐 실패하던 지연 DOM 테스트
+  `test_departure_dialog_waits_for_delayed_dom_insertion` 1건(5811 통과·1 실패, 해당 코드 변경 없음)으로 실패해 실패 job만
+  다시 실행해 통과
+- [x] 1.4.5 서명 릴리스 게시(run 44326638664, 커밋 `885a6de`, 2026-11-19 00:17 KST): verify의 API·웹·브라우저 전체 검증,
+  두 CPU 이미지 smoke 통과. 자산 19개, 최신 Release가 `v1.4.5`이고 공개 주소의 `install.sh`·`install.ps1`·
+  `release-manifest.json`이 200. manifest `compatible_from=["1.4.3","1.4.4"]`·DB revision `0042_protection_halt`·최소 CLI
+  0.1.0, 공개키 `qeR7…5nM=`로 OpenSSL 서명 검증 통과. Release 노트를 한국어로 정리. GitHub 쪽 Playwright 설치가 평소
+  3분에서 11분으로 늘어 전체 38분 걸림
+- [x] 1.4.3 공식 설치(`services/railwait`)의 관리 서비스가 게시 4분 뒤 1.4.5를 `update_available`로 인식(1.4.4를 거치지 않고
+  바로 적용 대상)
+- [x] 사용자 설치의 로컬 주소에서 저장 확인: 1.4.3의 웹 버튼은 같은 출처 문제로 거부돼 1.4.5는 CLI로 적용함. 1.4.5에서
+  로컬 주소 화면의 상태 변경 요청(1.4.6 업데이트 실행)이 세션·CSRF 확인을 거쳐 202로 받아들여짐(v1.4.6 절). 알림 채널
+  저장 같은 다른 저장 화면은 따로 누르지 않음
+- [x] 게시 확인 뒤 설치·운영 안내 갱신(새 공개 순서): CLI 안내, 운영 가이드(원격 접속 이어가기, Tailscale 절, 로그인 문제
+  해결), README 원격 접속 항목, 설치 설계 문서의 "로그인은 HTTPS 주소에서만" 문구를 "다른 기기는 HTTPS, 이 컴퓨터는
+  1.4.5부터 로컬 주소도 가능"으로 바꾸고 1.4.4 이하의 `untrusted or missing Origin` 대처(HTTPS 주소에서 앱 업데이트)를 추가
+
+## 2026년 11월 18일 한 줄 설치, 설치 포트·폴더 자동 선택, TAGO 없는 역 목록 (v1.4.4)
+
+- [x] 설치 마법사: 8080~8099 중 비어 있는 포트 자동 선택, `--custom`의 폴더·포트 질문(Enter 기본값), Lima·Colima VM의
+  같은 경로 공유 폴더를 읽어 기본 설치 폴더 결정, 앱 이미지를 받기 전 고정 digest `log-init` 이미지로 설치 폴더
+  읽기·쓰기 확인, 고른 접속 방식을 `.railwait/wizard.json`에 기록해 Tailscale 단계 재개. 단위 테스트를 추가하고
+  파일 공유 확인 생략·포트 자동 선택 제거·공유 안 된 폴더 허용으로 깨뜨린 사본에서 새 테스트가 실패함을 확인
+- [x] Windows 자동 재개 상태의 옵션 JSON 계약 유지: 새 `--path` 지정 여부를 `wizardOptions` 밖에 두어 1.4.3이 저장한
+  재개 상태도 그대로 검증됨(처음 구조체에 넣었을 때 기존 재개 테스트 5건이 실패해 확인)
+- [x] CLI: gofmt·Linux/Windows/macOS vet·race 전체 8개 패키지·Windows 테스트 컴파일·6대상 빌드 통과
+- [x] API: 내장 역 목록 스냅샷(식별 350·표시 279, 2026-11-18 수집)과 대체 규칙(cache 우선, 키 없으면 TAGO 미호출,
+  수집 실패 시 503 대신 스냅샷, DB 미저장), `catalog_origin`, 재생성 스크립트. 관련 테스트·ruff·포맷 ratchet·mypy
+  통과. 이 맥의 전체 pytest는 Playwright Chromium 미설치로 실패 10·오류 106(브라우저 자동화 테스트)이며 나머지 5681
+  통과. CI에서 전체 재확인 필요. 컨테이너 이미지 빌드에서 데이터 파일 포함 확인
+- [x] 웹: `bundled_snapshot`이면 "기본 제공 역 목록"과 KST 기준 날짜 안내, 이전 응답 호환. typecheck·test·lint·build 통과
+- [x] 한 줄 설치 스크립트 `install.sh`·`install.ps1`: OS·CPU 감지(Rosetta 셸도 arm64), 자산 이름 한 줄 해시 검사,
+  같은 폴더 임시 파일로 원자적 교체, sudo 거부, `/dev/tty` 마법사 연결과 비대화형 안내, 부분 다운로드 시 미실행.
+  `install.ps1`은 순수 ASCII. 로컬에서 sh·dash·bash 각 37사례(macOS·Debian), shellcheck·PSScriptAnalyzer·actionlint 0건,
+  PowerShell 7 테스트 20건 통과, 일부러 깨뜨린 사본 5종 검출. 릴리스 워크플로가 스크립트를 검사 뒤 `.sha256`과 함께
+  게시하고 설치 CLI 버전을 릴리스 버전으로 빌드(매니페스트 최소 CLI 버전 0.1.0 유지로 1.4.3 관리 서비스 업데이트 가능)
+- [x] CI 통과(커밋 `fd1dbbc`): CLI cross-platform 44313044040·44313043851(설치 스크립트 job의 Windows PowerShell 5.1·7,
+  macOS·Linux `install.sh`, shellcheck 포함), repository-verify 44313044278·44313044109, experimental-browser-verify
+  44313044074·44313044062. 마지막 것은 Pydoll Chrome 시작 시간 초과 1건(110 통과·1 오류, 브라우저 코드 변경 없음)으로
+  실패해 실패 job만 다시 실행해 통과
+- [x] 1.4.4 서명 릴리스 게시(run 44315361403, 커밋 `fd1dbbc`, 2026-11-18 23:01 KST): verify의 API·웹·브라우저 전체 검증,
+  두 CPU 이미지 smoke 통과. 자산 19개(설치 스크립트 2개와 `.sha256` 포함). manifest `compatible_from=["1.4.3"]`·DB revision
+  `0042_protection_halt`·최소 CLI 0.1.0. Release 노트를 한국어로 정리
+- [x] 게시 뒤 공개 주소로 `curl … install.sh | sh -s -- --custom` 실행(macOS arm64, 비대화형, 임시 `RAILWAIT_BIN_DIR`):
+  SHA-256 확인·설치·인자 보존 안내 확인, 설치된 CLI가 `railwait 1.4.4`로 표시되고 실제 GitHub에서 1.4.4 서명 확인
+- [x] 1.4.3 공식 설치(`services/railwait`)의 관리 서비스가 게시 4분 뒤 1.4.4를 `update_available`로 인식
+- [x] 대체: 1.4.3 공식 설치(`services/railwait`)는 1.4.4를 거치지 않음. 1.4.3의 로컬 주소 버튼은 출처 문제로 거부돼
+  1.4.5를 CLI의 같은 관리 작업으로 적용했고, 웹 **앱 업데이트** 버튼 적용은 1.4.5→1.4.6에서 확인(v1.4.6 절)
+- [x] Windows 한 줄 설치(Windows 작업에서 확인): Windows 11 Pro for Workstations 26H2(빌드 26300.9974), Windows PowerShell
+  5.1.26100.9818에서 게시 뒤 `irm … install.ps1 | iex`를 임시 `RAILWAIT_BIN_DIR`·입력 차단·`RAILWAIT_INSTALL_ARGS='--help'`로
+  실행. 다운로드·`SHA-256 확인 완료.`·배치·PATH 안내·비대화형 안내까지 진행, 배치된 CLI가 `railwait 1.4.4 windows/amd64`로
+  응답하고 해시가 `railwait-windows-amd64.sha256`과 일치. 받은 `install.ps1`의 해시와 git blob이 자산·`fd1dbbc`와 같음.
+  HKCU Run/RunOnce·`%TEMP%`·기본 설치 위치 변화 없음. 설치 마법사 단계와 표준 계정은 미확인
+- [x] 공개 순서 문제 기록: `fd1dbbc`(22:22 KST)가 README에 한 줄 설치를 먼저 공개해 v1.4.4 게시(23:01) 전까지
+  `latest/download/install.ps1`이 v1.4.3으로 연결돼 404. 이 Windows PC의 PowerShell 5.1 기본 설정(`SystemDefault`)에서는
+  404가 `요청이 중단되었습니다. 예기치 않게 연결이 닫혔습니다.`로 보였고 `Tls12`·`Tls13`을 지정하면 404로 보임(같은 경로의
+  200 응답은 정상, 원인 미확인, PC 1대 관측). 새 자산·기능에 기대는 설치 안내를 게시 확인 뒤 별도 커밋으로 공개하는
+  절차(CONTRIBUTING 6단계·공개 릴리스 체크리스트·릴리스 도구 안내)와 PowerShell 5.1 오류 안내(README·CLI 안내·운영 가이드)를 추가
+- [ ] 운영 확인: TAGO 키 없는 실제 설치에서 역 목록 안내와 공식 시간표 검색, Docker Desktop·Colima 실설치의 폴더 선택과
+  파일 공유 확인, Windows 한 줄 설치 뒤 설치 마법사 단계와 표준 계정
+
+## 2026년 11월 18일 첫 공식 서명 릴리스와 릴리스 조회 수정 (v1.4.3)
+
+- [x] 릴리스 서명키: Ed25519 seed를 사용자 전용 임시 폴더에서 만들어 저장소 secret `RAILWAIT_RELEASE_SIGNING_KEY`로
+  등록하고 관리자 맥의 로그인 키체인에 백업(값 일치 확인, 임시 파일 삭제, 값은 출력하지 않음). 공개키
+  `qeR7RDhD9a1lF0YVpMX5PbiHmrVU+nm7Fstt9UbB5nM=`
+- [x] GitHub 보안 설정: 비공개 취약점 신고, 비밀값 검사, 푸시 차단을 켜고 main ruleset `main 보호`(삭제·강제 푸시
+  차단, 예외 없음)를 활성. 기존 `default rule`은 대상이 비어 있고 모든 푸시를 막는 규칙이 있어 비활성으로 둠
+- [x] 1.4.2 서명 릴리스 게시(run 44288860894, 커밋 `b166d5b`). 첫 실행(44288468947)은 ubuntu-latest(Ubuntu 26.04)에서
+  API의 Playwright 1.55가 Chromium 의존성 설치를 거부해 실패해 verify를 ubuntu-24.04로 고정. 그 실행의 첫 시도는
+  Pydoll 실제 Chrome 시작 시간 초과 1건으로 실패하고 같은 커밋 재시도에서 통과. GHCR 네 패키지가 첫 게시 직후부터
+  익명 조회 가능함을 확인(따로 공개로 바꾸는 단계는 필요 없었음),
+  익명 조회·서명, 두 CPU 이미지 실행 확인, CLI 6종, Release 게시
+- [x] 게시 뒤 확인에서 결함 발견: Release의 CLI가 모든 요청에 `Accept: application/octet-stream`을 보내 GitHub API
+  `releases/latest`가 415를 돌려줘 공식 설치·`update check`·웹 업데이트 확인이 불가. API에는
+  `application/vnd.github+json`, 자산에는 octet-stream을 보내도록 수정. 가짜 HTTP도 GitHub처럼 415를 돌려주게 해 수정 전
+  코드에서 Resolve 테스트가 실패함을 확인하고 요청별 Accept 회귀 추가. 공식 공개키로 빌드한 darwin/arm64 CLI가 실제
+  GitHub의 v1.4.2를 조회·서명 확인. gofmt·3개 OS vet·Linux race 전체·Windows 테스트 컴파일·6대상 빌드 통과
+- [x] 릴리스 verify의 Chrome 첫 시작 지연: 1.4.3 첫 실행(44295653617)도 같은 Pydoll 테스트가 시간 초과로 실패. 테스트 전에
+  Chrome을 실행하는 repository-verify처럼 Chrome 선택 단계에 버전 확인과 임시 프로필 headless 시작을 추가(이 단계 13초)
+- [x] 1.4.3 서명 릴리스 게시(run 44297262666, 커밋 `62f46c3`, 2026-11-18 21:17 KST): 자산 15개, 최신 Release. 받은
+  darwin-arm64 CLI의 SHA-256 일치·공개키 포함, `update check`가 실제 GitHub에서 1.4.3을 찾아 서명 확인. manifest는
+  `compatible_from` 없음·DB revision `0042_protection_halt`·두 CPU 이미지 digest 고정
+- [x] main CI(`30222c4`): repository-verify 44295655712, experimental-browser-verify 44295655657, CLI cross-platform
+  verification 44295655790 통과
+- [x] 1.4.3 공식 CLI로 맥미니 새 설치(사용자가 직접 진행, `services/railwait`·포트 8080) 확인 뒤 18080 로컬 패키지 설치
+  백업·정리. 새 설치는 14서비스 정상·heartbeat·웹 응답 확인. 건너뛴 Tailscale을 `install --access tailscale`로 이어
+  설정(HTTPS 443, 원격 `/healthz`·`/readyz` 200)하고 TAGO 키를 값 비출력으로 옮겨 역 279개 수집 확인. 18080은
+  암호화 백업·복호화 해시·격리 DB 복원 비교 뒤 컨테이너 14·볼륨 6·네트워크 5·LaunchAgent·8443 경로·설치 폴더·전용
+  이미지 8개 제거(백업 `railwait-retired-backup-20261118-rad2aydn`, [운영 가이드](docs/OPERATIONS.md#관리형-설치-검증-기록))
+- [x] `compatible_from`에 1.4.3을 넣은 1.4.4·1.4.5·1.4.6을 게시했고 설치가 매번 업데이트를 인식함. 1.4.3의 로컬
+  주소에서 누른 버튼은 원격 접속 설치의 출처 문제(1.4.5에서 고침)로 거부돼 1.4.5는 CLI로 적용했고, 웹 **앱 업데이트**
+  버튼 적용은 1.4.5→1.4.6에서 확인(v1.4.6 절)
+
+## 2026년 11월 18일 로컬 설치 한 번에 업데이트와 Windows CLI 테스트 수정 (v1.4.2)
+
+- [x] `scripts/update-local-install.sh` 추가: 커밋 고정 worktree, 화면 버전·CHANGELOG·설치 버전·DB revision 사전
+  확인, Compose build 정의대로 작업 전용 태그 빌드, 빌드하지 않는 이미지 존재 확인, 일회성 키 서명 패키지(서명 직후
+  개인키 삭제), Docker 안 Go로 같은 커밋 CLI 빌드, 계획·적용, 새 CLI status·HTTP 3종·web 화면 파일 버전 확인,
+  선택 KORAIL 공개 조회. 적용 실패·중단 때는 새 CLI·패키지를 남기고 그 밖에는 worktree·작업 폴더 정리. macOS bash 3.2 문법 확인
+- [x] 사전 실패 경로: 없는 경로, 설치 기록 없음, 설치본과 같은 버전, 실패한 작업이 남긴 `releases/<버전>` 폴더를
+  빌드 전에 차단하고 worktree·작업 폴더 잔여 0 확인
+- [x] Windows CLI 테스트 3건: SDDL이 CI 계정 SID를 `LA` 별칭으로 쓰는 차이를 기대값도 같은 변환으로 맞춰 비교하고,
+  macOS 앱·Docker 경로를 `path`로 계산. gofmt·vet·race 전체, Windows vet·테스트 컴파일, 6대상 빌드 통과
+- [x] GitHub Actions `CLI cross-platform verification`(run 44245156416, 커밋 `0e85a3f`)에서 ubuntu·macOS·windows-latest
+  네이티브 테스트와 6대상 컴파일 통과. 같은 커밋의 repository-verify·experimental-browser-verify도 통과
+- [x] 실제 Windows 11 Pro for Workstations 26H2(빌드 26300.9974, x64)에서 확인. 계정은 관리자 그룹이지만 권한 상승 전
+  일반 토큰(Medium 무결성)이고 내장 RID-500 계정이 아니라 SID가 `LA`로 바뀌지 않는 조건이다. 임시 폴더의 Go 1.27.4로
+  `ac60a6b`의 `go vet ./...` 종료 0, `go test ./...` 8개 패키지 통과, 수정한 세 테스트 개별 실행 PASS(Windows 원격 Codex 채팅)
+- [x] 첫 적용(작업 `e292f09f…`, 14:35 KST)이 `applying`의 1.4.2 migration에서 `PermissionError: 'pyproject.toml'`로
+  멈춰 `recovery_required`. 스크립트가 `umask 077`로 worktree를 만들어 `0600` 소스가 이미지에 들어간 탓. 기록된 1.4.1
+  구성으로 migration·log-init(종료 0)과 앱 서비스 10개를 다시 만들고 healthy 확인 뒤 같은 generation으로 gate를 열어
+  14:38에 복구(앱 중단 약 3분). DB는 migration 설정을 읽기 전에 멈춰 변경 없음. 경위는 [운영 장애 기록](docs/INCIDENTS.md)
+- [x] 수정: worktree를 umask 022로 만들고 패키지 전 이미지 실행 점검(API import·DB 없는 `alembic heads`=설치 revision,
+  웹 `nginx -t`·화면 파일, 어댑터 import·Chrome, 백업 도구) 추가. 같은 점검이 1.4.1 이미지 5건은 통과시키고 문제의
+  1.4.2 API·웹 이미지는 거르는 것을 확인. bash 3.2가 `$변수` 뒤 한글 바이트를 변수 이름으로 읽던 메시지 5곳 수정
+- [x] 두 번째 시도는 적용 전 패키지 생성에서 멈춤: 캐시 재빌드 이미지가 이전 이미지와 매니페스트를 공유해 Docker 29.9.3이
+  `image save`에 다른 이미지의 provenance referrer를 최상위 항목으로 덧붙임. 실행별 build-id 라벨로 config를 고유하게
+  하고 패키지 생성기가 실패 이유를 출력하도록 수정. 릴리스 도구 27건 통과
+- [x] 관리형 설치(18080)에 스크립트로 1.4.2 적용(작업 `404d885d…`, 14:51~14:52 KST succeeded, migration·서비스 재생성 14:51:41~49):
+  새 이미지 4개 실행 점검 통과, 설치 기록·보존 패키지 1.4.2(소스 `0513f7d`, dirty false), 새 CLI와 기존 관리 서비스
+  CLI 모두 healthy, `/healthz`·`/readyz`·`/` 200, 화면 v1.4.2, gate 열림, 앱 서비스 10개 로그 오류 0. KORAIL 공개 조회
+  1건 `search_notice_dismissed strict=1 fallback=0` → `outcome=success train_count=8`
+- [x] 정리: 실패한 두 실행의 이미지 8개(첫 실행 4개는 사용 컨테이너 없음 확인 뒤 삭제, 두 번째 4개는 태그 이동 때 Docker가
+  삭제), 보존했던 작업 폴더·진단 worktree·임시 키 삭제. 1.4.1 이미지와 업데이트 직전 암호화 백업은 되돌리기용으로 보존
+- [ ] `recovery_required` 작업을 기록된 이전 버전으로 되돌리는 CLI 복구 명령 (현재는 운영 가이드의 수동 절차)
+- [ ] Linux 호스트에서 스크립트 실행 확인 (macOS bash 3.2·Lima에서만 확인)
+- [x] Windows 로컬 패키지 폴더 교체 재시도: ERROR_ACCESS_DENIED·SHARING_VIOLATION·LOCK_VIOLATION에 한해 50ms~1초 간격으로
+  최대 30초(`packageHandleWait`) 다시 시도하는 `retryWhileFileHeld`를 교체의 두 rename·되돌리기·복원·커밋 뒤 정리에 적용(다른
+  OS는 한 번 실행). 교체가 거부돼 previous 폴더가 없으면 작업 기록의 `previous_package`를 비움. Windows 원격 채팅이 재현 뒤 제안한
+  diff를 파일 해시가 같게 반영하고 Windows 회귀 3건 추가. Windows에서 수정 전 새 job 테스트 실패·수정 뒤 통과, 새 테스트 5회 반복과
+  `go test ./...` 8개 패키지 통과. 맥미니에서 gofmt·3개 OS vet·Linux race 전체·Windows 테스트 컴파일·6대상 빌드 통과
+- [x] GitHub Actions `CLI cross-platform verification`(run 44260788142, 커밋 `62ba195`): windows-latest의
+  `go test -race -count=1 ./...`에서 새 Windows 회귀 3건이 든 install 패키지 통과(20.1초, 직전 13.7초). ubuntu·macOS 네이티브
+  테스트와 6대상 컴파일도 통과
+- [x] 패키지 교체 순서 조정: 보존 패키지 교체(`replacing_package`)를 유지보수 gate를 닫기 전으로 옮겨, 교체가 거부되면
+  서비스·gate를 바꾸지 않은 `failed`로 끝나고 그 뒤 단계의 실패는 설치 기록 전까지 이전 패키지로 복원. 교체 단계 진입이
+  실패해도 작업 기록에 이전 패키지를 남기지 않음. 회귀: 성공 경로의 단계 순서·교체 시점 gate 열림·drain 시점 새 패키지,
+  교체 단계 실패 시 서비스·gate·기록·패키지 무변경, drain 연기(`deferred`) 시 패키지 복원, Windows 교체 거부 시 `failed`.
+  이전 순서의 `update.go`로 되돌린 변이에서 새 회귀 2건 실패 확인. gofmt·3개 OS vet·Linux race 전체·Windows 테스트
+  컴파일·6대상 빌드 통과
+- [x] GitHub Actions windows-latest에서 바뀐 순서의 Windows 회귀 `-race` 통과(run 44273817107, 커밋 `8e93f5f`,
+  install 패키지 15.8초). ubuntu·macOS 네이티브 테스트와 6대상 컴파일, 같은 커밋의 repository-verify(44273817136)도 통과
+- [x] Windows 원격 채팅에서 바뀐 순서 재확인: `8e93f5f`에서 임시 폴더의 Go 1.27.4로 `go vet ./...` 종료 0, `go test ./...`
+  8개 패키지 통과, Defender를 켠 채 교체 관련 테스트 `-count=5` 통과. 가짜 runner로 실제 `Update`를 돌려 보존 패키지
+  파일을 끝까지 잡으면 30.1초 뒤 `failed`(gate 열림, stop·up·백업 0, 기록·패키지 1.4.0), 3초·25초 뒤 놓으면 `succeeded`,
+  staged 파일을 잡으면 되돌린 뒤 `failed`. 네 경우 모두 `previous_package`가 비고 잔여물 없음. C 컴파일러가 없어 Windows
+  `-race`는 CI 결과로 대신함
+- [x] 재확인 중 발견한 결함 수정: drain이 연기될 때 새 패키지 파일이 30초 넘게 잡혀 이전 패키지로 되돌리지 못해도 작업이
+  `deferred`로 남아, 반쯤 지워진 보존 패키지가 다시 시도하면 되는 상태처럼 보임(관리 서비스는 `deferred`를 정상 종료로
+  다룸). 되돌리기 실패를 단계와 관계없이 `recovery_required`로 표시하는 Windows 채팅의 diff를 파일 해시가 같게 반영하고,
+  같은 원칙으로 교체 자체의 되돌리기까지 거부돼 보존 패키지가 빈 경우도 `recovery_required`로 바꿈. 회귀: Windows 실제
+  파일 점유 1건(Windows에서 수정 전 `deferred`로 실패·수정 뒤 통과), 이동 거부를 주입한 교차 플랫폼 2건(수정 전 `update.go`에서
+  각각 `failed`·`deferred`로 실패 확인). gofmt·3개 OS vet·Linux race 전체·Windows 테스트 컴파일·6대상 빌드 통과
+- [x] GitHub Actions windows-latest에서 되돌리기 실패 회귀 `-race` 통과(run 44278736617, 커밋 `ac1cb93`, install 패키지
+  17.6초). ubuntu·macOS 네이티브 테스트와 6대상 컴파일, 같은 커밋의 repository-verify(44278736476)도 통과
+- [ ] 관리자 그룹이 아닌 Windows 표준 계정 확인 (관리자 그룹 밖의 활성 계정은 Codex 샌드박스 계정 둘뿐이고 자격 증명이
+  없어 실행하지 못함)
+- [x] main 반영: `410c8c1`(1.3.2)에서 `af08acc`(1.4.2)로 fast-forward하고 main의 repository-verify(44280712839)·
+  experimental-browser-verify(44280712879)·CLI cross-platform verification(44280712952) 통과 확인. 서명 릴리스는 게시하지
+  않았고 태그·GitHub Release도 만들지 않음(공식 서명 워크플로가 만듦)
+
+## 2026년 11월 17일 공지 팝업 화면 기준 판정과 거부 사유 표시 (v1.4.1)
+
+- [x] 원인 확인: 1.4.0 관리형 설치의 KORAIL 조회 3건이 모두 `search_notice_unrecognized`. 로그인 없는 로컬 Chrome으로
+  공개 검색 화면을 열어 체크박스 `title="1일간 그만보기 선택"`이 v1.3.3 라벨 일치 규칙에 걸린 것을 화면·DOM으로 확인
+- [x] 판정 개편: 보이는 라벨 기준, 그만 보기 어휘 확장, 추가 CTA·링크는 누르지 않고 허용, 같은 뜻의 닫기 여러 개·
+  아이콘·비이동 링크 닫기, 대화상자 표시 없는 화면 덮개형 레이어(검증될 때만), 예약 문맥 관문 확장. 결제·동의가 섞인
+  닫기·입력·form 제출·본문 밖 iframe·중첩·근거 없는 대화상자는 계속 거부
+- [x] 진단: 닫힌 거부 사유 코드 9종을 Redis·API·설정 카드에 연결하고 다음 공식 조회 성공 시 기록 정리
+- [x] 실제 코레일 공개 화면(로그인 없음) 1280×900·800×600·390×844에서 인식·한 번 클릭 닫기·출발역 단추 노출 확인
+- [x] 새 KORAIL 어댑터 이미지를 운영과 같은 GUI·seccomp·읽기 전용 조건의 일회용 컨테이너로 실행해 11월 18일
+  대전→서울 12~14시 공개 조회 1회 성공: 공지 처리 뒤 열차 8편·좌석 상태 16건 반환. 로그인·예약 없음
+- [x] 관련 API 회귀 355건(같은 파일군 변경 전 316건 + 신규 39건), 웹 타입검사·관련 테스트 23건 통과
+- [x] 전체 API 5,755건(Python 3.12 고정 의존성 컨테이너, 저장소 전체 마운트), Ruff E/F/I, format ratchet(legacy 0)
+  통과. 웹 타입검사·1,006건·lint(오류 0, 기존 경고 9)·build·Sites 4건 통과. mypy는 작업 트리에 원래 있던
+  14개 파일 65건이 이번 변경을 되돌린 복사본에서도 같아 별도 과제로 남김(변경 파일 오류 0)
+- [x] 관리형 설치(18080)에 사용자 승인으로 1.4.1 임시 적용(11월 18일 10:35~10:38 KST). CLI가 로컬 패키지 설치의
+  릴리스 업데이트를 지원하지 않아, CLI 업데이트와 같은 순서(접수 차단·drain·DB revision 확인·암호화 백업 검증·
+  앱 서비스 교체·health 확인·접수 재개)로 앱 이미지만 override로 바꿈. 렌더링한 구성 차이는 이미지 10개뿐.
+  migration·log-init 종료 0, 장기 서비스 healthy, 재생성 뒤 앱 로그 오류 0. 운영 어댑터의 공개 조회 1건이
+  `search_notice_dismissed strict=1` 뒤 `outcome=success train_count=8`로 끝나고 닫지 못한 팝업 기록이 정리됨.
+  웹은 1.4.1 번들 제공. `railwait status`는 이미지가 서명 패키지와 달라 healthy=false로 표시(예상)
+- [x] 로컬 패키지 설치 업데이트(CLI): `railwait update --package --trust-key` 계획·적용, 서명 manifest·공개키 바인딩,
+  관리 서비스 경로 거부, 더 높은 버전·동일 DB revision·설정 schema·저장소 이미지·서비스 구성 조건, gate 전 이미지
+  load, 새 서비스 확인 직전 보존 패키지 교체와 실패 시 복원, 교체 전 작업 기록에 이전 패키지 위치 기록,
+  `status --job`의 CLI 작업 기록 조회, 터미널 끊김 무시·SIGTERM 취소, 계획 단계 패키지 공간 검사, dry-run 공개키 표시.
+  독립 리뷰(높음 0건) 지적을 반영하고 Go 회귀 10건 추가. 사본 공개키 검사를 끈 변이에서 회귀가 실패하는 것 확인.
+  gofmt·go vet·race 전체와 6개 OS/CPU vet·빌드 통과
+- [x] Windows 실기기에서 백신·색인 프로그램이 보존 패키지 폴더를 잡고 있을 때의 폴더 교체 확인(11월 18일, Windows 원격 Codex, Defender
+  실시간 보호 기본 상태). 실제 설치가 아닌 `%TEMP%`의 같은 이름 패키지에 별도 프로세스가 handle을 잡은 채 원본 함수를 호출했다.
+  보존 패키지 안 파일이 열려 있으면 공유 모드(RWD·RW·R)와 관계없이 첫 rename이 errno 5로 거부되고 보존 패키지·staged는 제자리,
+  staged 안 파일이면 두 번째 rename 거부 뒤 되돌리기 성공. 폴더 자체 handle은 막지 않고 다른 프로세스의 작업 폴더면 errno 32.
+  복원·커밋 뒤 정리는 RW 열기에 errno 32로 실패하지만 이전 패키지는 `.local-package-previous-<job>`에 남고 안내도 정확했다. 방금 쓴
+  2×32MiB 패키지 교체·정리 20회는 실패 0. 가짜 runner로 돌린 `Update`에서는 교체 거부가 새 서비스 교체 뒤 `recovery_required`로
+  이어지고 작업 기록이 만들어지지 않은 previous 폴더를 가리키는 것을 확인해 v1.4.2에서 재시도와 기록 수정을 넣음
+- [x] `apps/api/.dockerignore`의 `__pycache__/`·`*.pyc`가 빌드 컨텍스트 루트에만 적용돼 작업 트리에서 빌드한 API·KORAIL
+  어댑터 이미지에 오래된 bytecode(`__pycache__` 25개)가 섞이던 문제를 `**/` 패턴으로 수정. 하위 `__pycache__`가 있는
+  작업 트리에서 다시 빌드한 두 이미지에 `__pycache__` 0개, 깨끗한 커밋 빌드(정식 1.4.1 이미지)와 레이어·실행 설정 동일 확인
+- [x] 임시 적용을 정식 경로로 대체(11월 18일): 커밋 `b653546`의 깨끗한 worktree에서 API·KORAIL 어댑터·웹 이미지를
+  빌드하고(작업 트리의 `__pycache__`가 섞인 핫픽스 이미지와 달리 소스만 포함, Chrome·Playwright·pydoll 버전 동일),
+  일회성 키로 서명한 1.4.1 로컬 패키지(`source_dirty: false`)를 생성. 12:21쯤 핫픽스 기록의 되돌리기 절차로 기록된
+  1.4.0 이미지를 띄워 `railwait status` healthy를 맞춘 뒤 12:23~12:24 KST에 `railwait update --package --trust-key`로
+  적용(작업 `c0d80a9e7b616aff9e5a2df305b5d4dc` succeeded). 설치 기록·보존 패키지 1.4.1, 새 CLI와 기존 관리 서비스 CLI
+  모두 healthy, 장기 서비스 12개 healthy·migration/log-init 종료 0, PostgreSQL·Redis 유지, 공개 조회
+  `strict=1 fallback=0` → `outcome=success train_count=8`, 웹 1.4.1, 앱 로그 오류 0, 닫지 못한 팝업 기록 없음,
+  관리 서비스 catalog 1.4.1. 설치 폴더의 핫픽스 기록·스크립트와 핫픽스 이미지 3개 정리, 1.4.0 이미지·암호화 백업 보존
+- [ ] 예약 문맥의 늦은 공지 자연 발생 확인. 실예약·결제로 대체하지 않음
 
 ## 2026년 11월 11일 공지 창 완화 인식·닫지 못한 팝업 구조 관측 (v1.3.2)
 
@@ -312,6 +892,11 @@
 
 ## 구현됨
 
+- [x] API 전체 pytest를 검증 전용 컨테이너 러너로 실행(`make verify-api-container`): `apps/api/Dockerfile.test`가
+  `test`·`browser` extra와 `uv.lock`이 잠근 Playwright Chromium을 이미지에 넣어 호스트 의존 0으로 전체 스위트를 돌리고,
+  네트워크 없이 띄워 철도 실계정에 접촉하지 않는다. 운영 이미지 레이어는 그대로이며 ruff·mypy는 호스트
+  `make verify-api` 경로 유지. 호스트 uv pytest는 Chromium 미설치 호스트에서 브라우저 테스트군을 검증하지 못하므로
+  부분 검증으로 취급한다
 - [x] 모바일·데스크톱 반응형 웹과 PWA
 - [x] 모든 화면 푸터의 릴리스 버전·업데이트 날짜(요일) 표시와 저장소 `CHANGELOG.md` 맨 위 항목 일치 회귀
 - [x] 가상 키보드 가용 높이를 반영하는 모바일·터치 태블릿 전용 역 선택 화면
@@ -335,7 +920,15 @@
 - [x] 대기 후보에 시간표의 실제 열차 종류를 보존하고 `GET /watches`로 전달해 홈에서 열차번호와 함께 표시
 - [x] 공식 예약 결과에서 확인한 호차·좌석번호를 예약 시도에 보존하고 결제 필요 카드·실시간 알림에만 fail-closed 표시(KORAIL은 예약 성공 `reservation.jrny_infos`의 단일 여정·단일 좌석만 허용하고 검색 입력·전체 본문 추출 금지)
 - [x] 같은 가용성 구간의 자동 예매 1회 DB fence와 판매 불가→재가용 관측 뒤에만 여는 다음 에피소드
-- [x] 예약 목록 부재·공식 결제기한 경과 두 결제보류 종료 경로의 감시 복귀와 비가용→재가용 뒤 재예매 계약
+- [x] 예약 목록 부재와 공식 결제기한 경과 뒤 감시 복귀, 무승인 자동 재예매 차단, 해당 보류에 대한 새 승인을
+  API·웹 회귀 테스트로 확인. 이전 보류의 확인과 같은 확인의 중복 제출도 검증. 격리 Compose 브라우저 시나리오 통과
+- [x] 공식 1.5.3 게시와 8080 운영 적용. 서명 워크플로 30개 작업 통과, 앱과 관리 서비스가 1.5.3,
+  장기 서비스 12개 healthy와 일회성 작업 2개 종료 코드 0 확인
+- [x] 8080의 1.5.3 업데이트 뒤 `dedicated_auto` 검증. 기존 볼륨으로 시작 21초 뒤 인증됐고 이후 5분간 좌석 조회
+  135건 모두 성공. 다음 주기 인증 확인 성공, 01:30까지 로그인 재제출 기록 없음
+- [x] 8080의 기존 미결제 종료 대기에서 새 공식 좌석 관측과 예매 시도 수 유지 확인. 동일한 과거 공식 좌석 관측으로
+  1.5.2의 재예매 허용과 1.5.3의 승인 전 차단을 읽기 전용으로 대조. 자동 예매가 켜진 조건은 격리 worker 테스트에서
+  확인. 운영은 자동 예매 설정이 꺼진 상태에서 기존 대기와 관측 기록만 확인
 - [x] 결제보류 종료 뒤 사용자 확인으로 공식 좌석을 즉시 다시 관측하고, 새 행동 가능 관측에서만 한 번 여는 자동 예매 재시작 계약
 - [x] 불확실·좌석 미확보 결과의 자동 반복 차단과 공식 확인·감시 복귀 외부 알림
 - [x] 결제 필요 상태의 bounded 공식 내역 재확인, 확정 결제 완료의 `COMPLETED` 전이·결제 안내 종료와 완료 알림의 과거 결제기한 제거, stale `payment_required` 화면의 `confirmed_paid` 긴급 결제 CTA 억제
@@ -471,6 +1064,8 @@
 - [x] 철도 provider login verify/prewarm·session telemetry를 feature owner로 이동하고 sanitized 결과·legacy pickle 호환 보존
 - [x] 철도 provider session prewarm·generation fence·재사용 session 복구 UoW를 feature runtime owner로 이동하고 legacy pickle 호환 보존
 - [x] 로그인 session keepalive가 불확실할 때 같은 호출에서 즉시 재로그인하고, KORAIL 전용 재사용 창 비례 갱신 임계값·원인별 backoff 분리·revision당 bounded 복구로 만료 뒤 재확인 지연 제거
+- [x] 백그라운드 예열의 만료 전 갱신·세션 복구 경로에 세션 수요 게이트 적용(복구 정합성 처리도 수요 확인 후에만 진행, 수요 정의는 자동 예약 감시 또는 `auth_required` 대기 감시). KORAIL의 확인된 백그라운드 제출 보호에만 2h → 6h → 12h 적용, 재시작 시 DB 보호 정지 복원. 만료·미확인 세션의 `not_checked` 전이와 화면 표시는 fixture로 검증. 단 stored 상태가 `not_checked`인 동안 세대 일치 `READY` 어댑터 근거가 서 있으면 수요 없이 DB를 `authenticated`로 승격(제출·예산 소진 없음) — 근거 소실 시 수요 없이도 `not_checked` 강등 유지, recoverable 상태는 수요 게이트 유지(t_31836f42 회귀 3건: 수요 없는 승격/세대 불일치 게이트/승격 후 강등).
+- [ ] 배포 후 KORAIL 자동 예약 수요가 없을 때 백그라운드 로그인 제출이 멈추는지, 수요가 생긴 뒤 관리 루프가 다음 주기에 예열을 허용하는지 운영 로그로 확인.
 - [x] 재사용된 browser session이 이전 조회의 submit latch 때문에 HTTP replay capture를 영구히 거부하던 문제를 search actor의 `reset_search_state` 선행 초기화로 수정하고 회귀 테스트 추가
 - [x] replay `source_unavailable`에 URL·쿠키·본문 없는 운영 진단 분류(`detail`)를 추가하고 `cold_reinit` 로그에 노출
 - [x] 브라우저 전용 관측의 실측 비용을 반영해 `관측 지연` 안내 유예를 30초에서 300초로 조정
@@ -494,6 +1089,144 @@
 - [x] 검증되지 않은 `Tailscale 보호됨` 상시 배지 제거와 운영 경계 문서화
 - [x] 익일 도착 열차의 aware 후보 시각 보존과 서비스 날짜 종료 watch window payload 회귀 검증
 
+## CLI 설치와 웹 업데이트 개선
+
+설치 CLI와 웹 업데이트의 목표 계약은 [개선 설계](docs/INSTALL_UPDATE_DESIGN.md)를 따릅니다.
+Windows·macOS·Linux를 함께 구현했으며, 실제 OS 지원 검증과 공개 배포는 별도다.
+
+- [x] 서명 manifest·digest 이미지·배포 Compose 생성과 검증, bundle 계약 15건 통과
+- [x] CLI 설치·진단·비밀값 생성·비공개 관리자 생성·재개·TAGO 설정, OS별 서비스 정의 구현
+- [x] 공유 유지보수 gate·thread/background drain·암호화 DB/설정 백업·영속 update job 구현
+- [x] CLI와 같은 manager 요청을 사용하는 웹 업데이트·명시 확인·재연결 화면 구현
+- [x] macOS CLI race·vet, Linux ARM CLI 테스트, Windows/macOS/Linux 두 CPU 교차 컴파일 통과
+- [x] 실제 PostgreSQL 업데이트 백업 복호화·전체 archive 검증·복원 round-trip와 자원 정리 확인
+- [x] API 전체 5,715건·strict mypy 183파일·Ruff·format·lock 검사, 웹 1,004건·lint·typecheck·build·Sites 4건 통과
+- [x] 업데이트 확인 UI의 1440·768·320px·200% 상당 폭·키보드·44px 행동 영역 검증 4건 통과
+- [x] Mac Lima 실제 2컨테이너 공유 잠금과 API 관리자·CSRF 요청→호스트 Go manager→API 작업 조회 통합 통과. 공유경로 제한·약 1초 rename 지연을 mount 사전검사·bounded retry에 반영
+- [x] API/browser uv.lock 기반 이미지 빌드, 고정 uv digest, Linux ARM browser fixture 415건·이미지 계약 4건·운영 스크립트 통과
+- [ ] 기존 설치의 설정·프로필·volume·암호화키를 보존하는 `adopt`와 DB 변경 update·자동 rollback (초기 구현 제외)
+- [x] 실행 시점 웹 딥링크 설정 제공: 1.4.8부터 웹 컨테이너가 시작할 때 `.env`에서 읽음(위 v1.4.8 절). 공통 이미지의 기본값은 계속 꺼짐
+- [ ] Windows·macOS Docker Desktop 새 설치·실제 서비스 등록·로그인/재부팅·실패 복구 검증
+- [ ] Linux 두 CPU의 실제 공개 릴리스 설치·업데이트 통합 검증과 원격 CI 성공
+- [x] 서명 secret·공개 GHCR·정식 CLI 6종·안정 릴리스 게시 (2026-11-18 1.4.3, 위 v1.4.3 절)
+- [x] 공식 릴리스로 설치한 구버전에서 웹 **앱 업데이트** 버튼으로 새 버전 적용 확인: 2026-11-19 1.4.5→1.4.6(관리 작업
+  `1a4643d9…`, 72초, 백업·서비스 상태·화면 버전 확인, v1.4.6 절). 로컬 패키지 설치는 이 버튼을 의도적으로 막는다
+- [x] 현재 experimental-rail 전체 프로필 최종 재빌드·강제 재생성, 12서비스 healthy·migration/log-init exit 0·실행 이미지/최종 API 소스 일치·시작 traceback 0 확인
+- [x] 작업용 Go SDK·테스트 바이너리·IPC 임시 상태·백업 테스트 컨테이너/볼륨/네트워크/이미지·검증 서버 정리 및 잔여 없음 확인
+- [x] CLI README·운영 가이드·아키텍처·설계 문서에 현재 구현과 남은 제약 구분
+
+2026-11-17 로컬 패키지 설치 경로:
+
+- [x] 별도 서명키·명시적 공개키로 로컬 패키지를 검증하고 보존·재개하는 CLI 경로 구현.
+  공식 설치 검증을 유지하고 로컬 설치의 정식 업데이트 적용은 차단
+- [x] classic Docker 및 실제 containerd OCI index → CPU manifest → config 식별자 검증,
+  태그 없는 이미지 적재와 Compose 고정 자원·외부 자원 차단 회귀 테스트
+- [x] 릴리스 도구 27건·CLI 5개 패키지 race 테스트·vet·6대상 교차 빌드 통과.
+  실제 ARM 패키지 19서비스·11이미지의 서명·전체 archive 해시를 새 CLI로 검증
+- [x] macOS Lima의 별도 경로·18080 포트에서 새 CLI로 대화형 설치 완료. 관리자 생성·LaunchAgent
+  실행·12서비스 healthy·migration/log-init exit 0·웹/healthz/readyz 200·시작 traceback 0 확인.
+  기존 8080 서비스 12개 healthy와 가동 기간 유지. Docker Desktop·Windows 실설치 및 재부팅 검증과 구분
+- [x] 이번 로컬 설치 검증용 SDK·임시 스크립트·archive·일회성 서명키 정리 확인.
+  새 설치·서명된 원본 패키지·설치 내부 재개용 보존본·LaunchAgent·실행 서비스는 사용자 설치 결과로 유지
+
+2026-11-17 설치 화면·올인원 준비 흐름:
+
+- [x] Opus 설계 검토를 반영한 한국어 5단계 CLI, 실제 경과 시간·숨김 입력·재사용/건너뜀 안내,
+  40열·비TTY·NO_COLOR·TERM=dumb·Windows VT 미지원 fallback와 읽기 전용 preview 구현
+- [x] OS별 Docker/Tailscale 실행 파일 탐색, 기존 Docker 환경 보존, 공식 준비 안내·명시적 Desktop 시작·
+  준비 상태 재확인 연결. 설치·약관·OS 승인·SSO를 무인으로 끝냈다고 표시하지 않음
+- [x] 기존 관리자·API 키 유지, Tailscale HTTPS 포트 선택·충돌/Funnel 차단·기존 경로 보존,
+  허용 origin·보안 쿠키 변경을 암호화 백업·drain·재시작 절차와 연결
+- [x] CLI 8개 패키지 race 테스트, vet와 6대상 교차 빌드 통과. 실제 40열 PTY에서 숨김 입력의
+  비밀값 비출력, 한글·bracketed paste 입력, Ctrl+C·SIGINT 종료 130, echo 복구,
+  중단 전 설치 자원 미생성 확인
+- [x] 새 설치의 실제 HTTPS 8443 연결·웹/관리자 상태 API 200·12서비스 healthy·자동 시작 heartbeat·
+  maintenance gate 재개 확인. 기존 HTTPS 443·SSH 22와 운영 컨테이너 ID 유지
+- [x] 최종 CLI로 같은 설치를 재실행해 관리자 입력 생략·동일 HTTPS 포트 재사용·Serve 설정 및
+  서비스 컨테이너 ID 유지 확인. 적용한 설정 후보 파일 0개와 백업 복구키 0600 확인
+- [x] 로컬 패키지의 새 CLI·SHA-256 파일과 사용법·운영·설계·변경 기록 반영.
+  테스트 SDK·교차 빌드·Opus 검토 임시 자료·일회성 스크립트 정리와 실행 중 임시 프로세스 0 확인.
+  새 HTTPS 연결·설치 데이터·암호화 백업·복구키·사용자 관리 서비스는 실제 설치 결과로 보존
+
+2026-11-17 필수 프로그램 자동 설치·키 준비·기존 설치 정리:
+
+- [x] Windows·macOS 공식 Docker/Tailscale 다운로드, 사용자 전용 임시 폴더, 제조사 서명 검증 후
+  네이티브 설치 연결. Windows WSL 설치·업데이트·재부팅 필요 상태와 취소를 구분
+- [x] 실제 macOS Docker DMG의 앱·설치 프로그램 서명·Gatekeeper 및 Tailscale standalone PKG
+  배포자·Gatekeeper 검증. 호스트 재설치 없이 읽기 전용 검증 마운트·다운로드 정리 확인
+- [x] 보안키 6종·VAPID 자동 생성/직접 입력, 보호된 JSON 입력과 기존 키 교체 거부 구현.
+  기존 raw·DER·PEM P-256 키 보존 및 발송 라이브러리와 호환되는 subject 처리
+- [x] 현재 관리형 설치에 누락된 VAPID 키·subject를 암호화 백업·작업 종료 대기·재생성으로 적용.
+  실제 API handler의 공개키·비밀키 일치 및 py_vapid 서명 성공, 세션·암호화키 유지,
+  12서비스 healthy·migration/log-init exit 0·maintenance 재개·후보 파일 0 확인
+- [x] 사용자 선택에 따른 기존 프로젝트 암호화 백업, 격리 PostgreSQL 실제 복원·행 수·시퀀스 비교,
+  원본 DDL 재파싱 후 전체 스키마 일치와 5볼륨·소스·설정·로그의 전체 복호화·해시 검증
+- [x] 기존 컨테이너 14개·전용 볼륨 5개·네트워크 5개·HTTPS 443 경로 제거.
+  소스 저장소·새 설치·공유 이미지·Lima·Tailscale·SSH 22·HTTPS 8443 보존, 복구 안내 작성
+- [x] CLI 8개 패키지 race 테스트·vet·6대상 최종 교차 빌드 통과. OS I/O를 주입한 미설치→첫 로그인,
+  HTTPS 승인·거부·취소·시간 초과 회귀와 일회용 URL 비노출·공유 포트 rollback 보호 확인
+- [x] 최신 로컬 패키지 CLI와 SHA-256 교체 후 실제 macOS 터미널 재실행 exit 0.
+  기존 컨테이너 ID·Serve 경로·키 유지, 주요 서비스 시작 traceback 0 확인
+- [x] 작업용 SDK·모듈 캐시·교차 빌드·일회성 스크립트와 검증용 Docker 자원·마운트 정리 확인.
+  임시 프로세스는 없으며 새 설치·CLI 패키지·암호화 복구 백업·설치 터미널은 보존
+- [ ] 깨끗한 Windows·macOS에서 Docker/Tailscale 최초 설치·OS 권한·SSO·HTTPS 최초 승인·재부팅 실검증
+- [ ] 이번 설치의 실제 브라우저·OS 알림 권한 허용과 실기기 Push 수신 확인
+
+2026-11-17 간편 설치 기본값·준비 자동 대기·Windows 일회 재개 후속:
+
+- [x] 새 대화형 설치의 Tailscale HTTPS·내부 키/VAPID 자동 생성·완료 브라우저 열기,
+  `--custom`의 접속·키·TAGO·계획 질문 분리. 기존 설치·비대화형 기본값 보존
+- [x] Docker 최초 실행 최대 5분 자동 확인, 자동 선택한 최초 `default`에서만 `desktop-linux` 전환.
+  사용자 CLI 경로·사용자 소켓 탐색과 기존 context/endpoint 보존 회귀 확인
+- [x] Tailscale 초기 daemon·NoState·Starting·기기 승인·오프라인 상태 최대 5분 재확인,
+  검증한 공식 `/a/` 첫 로그인 페이지 1회 열기·원문 비출력·기존 프로필 보존
+- [x] Windows HKCU `Run` 일회 재개와 보호된 옵션 파일, 원본 파일 경로·`--custom` 등 옵션 보존,
+  stdin·UTF-16 260단위 초과 명령·32KiB 초과 상태 거절. 공유 잠금·취소 정리·다른 등록 보존·
+  일치 등록 선소비·손상 상태 보존 회귀 구현
+- [x] 최종 payload 제한·취소 테스트를 포함한 `go test -race ./cmd/railwait`,
+  `go vet ./cmd/railwait` 및 Docker 경로 확인용 `internal/setup` race 통과.
+  Go 1.27.4·CGO 비활성·`-trimpath`로 Windows/macOS/Linux amd64·arm64 6종 빌드 통과
+- [x] 최신 macOS ARM CLI의 version/help/preview와 기존 ARM 로컬 패키지 서명·전체 archive 검증 exit 0.
+  지속 패키지의 CLI·SHA-256 교체 및 `cli-builds/`에 6종·검증 지문 보존.
+  앱 패키지는 `linux/arm64` 전용이며 Windows amd64 앱 패키지로 간주하지 않음
+- [x] 후속 검증 SDK·캐시·복구 원본·임시 빌드는 지속 패키지 6종의 SHA 일치·사용 프로세스 없음
+  확인 후 전용 임시 디렉터리와 함께 제거하고 잔여 없음 확인. 전달용 `cli-builds/`는 보존
+- [ ] 깨끗한 Windows·macOS의 최초 설치·OS 승인·SSO·HTTPS 승인·재부팅 후 일회 재개 실검증.
+  교차 빌드·가짜 OS 회귀로 대체하지 않음. 2026-11-17 사용자 결정에 따라 Windows를 우선하고
+  Mac 실검증은 보류하며 미완료로 유지. Windows는 관리자 실행 취소로 VM 시작 자체가 미실행이고,
+  실제 UAC 재승인·현장 조작에 관한 사용자 응답을 계속 기다림. 패키지 준비 검증 완료와 별도 관리
+- [x] Linux amd64 앱 이미지의 별도 로컬 서명 패키지 제작·Windows 현지 전달/해시 확인.
+  기존 ARM 앱 패키지와 새 CLI 지문은 별도 관리하며 공개 릴리스는 게시하지 않음
+  기존 SSH는 호스트 키 확인 후 인증 실패(exit 255)하여 Tailscale 파일 전송으로 변경.
+  별도 서버·Serve 변경 없이 소스·CLI를 전달하고 새 amd64 앱 패키지는 Windows에서 제작·보존
+- [x] 기존 Windows checkout 대신 사용할 현재 소스 1,142개와 CLI·manifest·빌드 안내 전달 입력 제작.
+  실제 `.env`·운영 로그·캐시를 제외하고 필수 템플릿·미추적 신규 모듈 포함 확인.
+  원래 HEAD 한 개만 담은 shallow Git을 보존하고 새 커밋·푸시 없이 소스별 SHA 기록
+- [x] v2 archive의 원본 1,142개 bytes 전수 SHA·Git fsck·단일 commit·remote/reflog 부재 검증.
+  첫 archive의 remote 삭제 뒤 남은 dangling symbolic ref를 v2에서 제거했으며 첫 archive 사용 보류 전달
+- [x] 총괄의 v2 archive 경로·중복·링크·소스 SHA·Git metadata 독립 검증 통과 확인.
+  사용 프로세스·소유권을 확인한 뒤 본 작업의 snapshot 임시 폴더와 대체된 v1 archive·SHA·안내만
+  제거하고 부재 확인. v2 archive·SHA·소스 manifest·빌드 안내는 전달 결과물로 보존
+- [x] 첫 archive의 Windows 수신·전체 파일 SHA 일치 확인. v2 archive·SHA·새 빌드 안내는
+  기존 Tailscale wrapper의 stdin 파일 전송으로 송신 종료 0 확인. 서버·운영 설정 변경 없음
+- [x] Windows Downloads의 v2 archive 48,441,094bytes와 빌드 안내 존재를 원격 읽기 전용으로 직접 확인,
+  두 파일의 SHA-256을 현지 계산해 전달값과 일치 확인
+- [x] Windows의 v2 새 폴더 추출·1,142개 소스 SHA·Git fsck exit 0·단일 HEAD·remote 0·
+  freeze 소스 지문 확인. `source-verification-v2.json`에서 정확한 archive·추출 경로와 지문 대조
+- [x] 격리 태그/builder로 linux/amd64 API·웹·브라우저·백업 4종 빌드·네트워크 없는 runtime smoke,
+  Python 3.12 패키지 계약 27건 통과. 동일 bytes의 앱 빌드는 v2 패키징에서 재사용
+- [x] Windows의 `amd64-local-package-v2`를 새 키로 서명하고 최신 Windows CLI로 검증.
+  CLI 통합 담당도 원격 Windows의 실제 `package verify`를 직접 실행해 종료 0 확인:
+  v1.4.0·19서비스·11고유 이미지·archive 2,115,412,992바이트, SHA-256
+  `5ee6fabfe393a9945ab1d4fcb2f22426bcfdd27fb23b524a1f124ccaccdb9ab9`.
+  source 지문은 freeze 스냅샷 `0caa1554ea733c30a95bfca10094396b54fe2ec4ae2390798580e98024d12f7f`와 일치
+- [x] 새 테스트 서명키는 Windows 사용자 전용 ACL로 보호·사용한 뒤 키·전용 폴더 삭제 기록 확인,
+  호스트 간 private 키 전송 없음. 공개키·서명 패키지·v2 소스·CLI·검증 기록은 결과물로 보존
+- [x] Windows 작업 태그 4개·builder·smoke 컨테이너·일회 파일 정리 기록 확인.
+  통합 담당의 읽기 전용 재검사에서 기존 37컨테이너 ID·이름·이미지와 216태그 유지,
+  작업 태그·컨테이너 잔여 0 확인. 다른 프로젝트 3개는 기준 시점 이후 running→exited 관찰로
+  모든 컨테이너 상태 불변으로 기록하지 않음. 패키징과의 인과는 미확정이며 변경·복구하지 않음
+
 ## 공개 저장소 준비
 
 - [x] README와 핵심 문서의 공개용 정보구조 정리
@@ -503,7 +1236,9 @@
 - [x] MIT 라이선스와 패키지 메타데이터 반영
 - [x] `docs/research/`와 `docs/design/`을 현재 공개 후보에서 제거
 - [x] 공개 제외 자료를 로컬·원격 브랜치와 태그의 전체 Git 이력에서 제거
-- [ ] GitHub 비공개 취약점 신고 기능 활성화
+- [x] GitHub 비공개 취약점 신고 기능 활성화 (2026-11-18. 비밀값 검사·푸시 차단과 main 보호 ruleset도 켬)
+- [x] README를 설치 방법 세 가지와 방법별 업데이트 중심으로 재구성하고, 문서 목록·시작하기·기여 가이드·공개 릴리스
+  체크리스트·보안 정책을 현재 공개 상태와 설치 CLI에 맞게 갱신(2026-11-18). 바꾼 문서의 상대 링크·앵커 145개 확인
 - [x] 커밋 `fe4b364`의 OCI Ubuntu 20.04 ARM64 clean clone에서 운영 `.env`를 별도 프로젝트·포트로 격리한 뒤 README 최초 설치 절차 재검증
 - [ ] 네이티브 Ubuntu `linux/amd64` Docker Engine clean clone에서 기본 build·migration·장기 서비스 health·로컬 접속 확인
 - [x] OCI ARM64 clean clone의 전체 프로필 최초 기동, migration·log-init `exited 0`, 11개 장기 서비스 `healthy`, 웹 200과 최초 관리자 등록·등록 잠금·새 세션 로그인 확인
@@ -516,11 +1251,35 @@
 
 상세한 공개 전 점검은 [공개 릴리스 체크리스트](docs/PUBLIC_RELEASE_CHECKLIST.md)에서 관리합니다.
 
+## 로그인 진단 정리 회귀 검증
+
+- [x] 환경변수 제거(t_9a0dacd9): 폐기한 문서 시작 스위치가 예시 설정과 Compose에 없으며, 환경에 남아
+  있어도 무시하는 계약을 확인했습니다.
+- [x] 문서 시작 등록 동작 비활성 고정(t_9a0dacd9): 탭 시작·교체·종료 때 등록·회수 명령을 보내지 않으며,
+  탭별 등록 식별자를 추적하지 않습니다.
+- [x] `KORAIL_BROWSER_INPUT_HUMANIZED`의 기본값과 입력 경로 복귀, `KORAIL_BROWSER_LOGIN_DIAG`의 기본값과
+  켜고 끌 때의 동작, 보호 응답 뒤 추가 제출 금지를 부모 작업의 격리 테스트에서 확인했습니다.
+  기존 페이지 환경·설치 프로브, 자산·탐색 저널, 헤더·응답 분류와 로그 마스킹은 유지했습니다.
+
+설정과 탭·입력 계약을 선별 검증하려면 저장소 루트에서 다음 명령을 사용합니다. 전체 검증은
+`make verify-api-container`를 사용합니다. 두 명령 모두 실제 철도 계정과 운영 서비스를 사용하지 않습니다.
+
+```bash
+~/.hermes/scripts/korail-test-container.sh --worktree "$PWD" \
+  tests/test_korail_pydoll_chromium_lifecycle.py \
+  tests/test_korail_pydoll_cdp_stealth_contract.py \
+  tests/test_korail_pydoll_login_driver.py \
+  tests/test_korail_pydoll_login_input_humanization.py \
+  tests/test_korail_sidecar_runtime.py -q
+```
+
 ## 운영 환경에서 확인할 항목
 
+- [ ] 1.5.4는 코드 기준으로 확정했으며 아직 배포하지 않았습니다. 승인된 배포 뒤 서비스 상태와 기존 보호·대기
+  정책을 확인합니다. 이 변경으로 실제 로그인을 검증하지 않았으며, 점검만을 위한 추가 로그인·좌석 요청은 보내지 않습니다.
 - [ ] TAGO 조회 identity를 확인하지 못한 인천공항T1·T2의 여정 노출 범위를 공식 운행 자료로 재검토
 - [ ] 공개 또는 Tailscale HTTPS 환경에서 로그인·로그아웃 확인
-- [ ] 재배포 뒤 실제 사용 기기의 브라우저와 설치형 PWA에서 푸터 릴리스 버전이 새 값으로 바뀌는지 확인
+- [ ] 승인된 배포 뒤 브라우저·설치형 PWA 푸터와 API의 `/openapi.json` → `info.version`에서 1.5.4 확인
 - [x] Android PWA 설치와 Web Push 알림창 수신 확인
 - [x] Android 16/API 36 에뮬레이터에서 다른 앱 사용 중 서비스 워커 알림 클릭으로 기존 설치형 PWA 전면 복귀 확인
 - [ ] 같은 계정의 Windows Chrome·Edge·Android PWA를 각각 연결한 뒤 한 상태 알림의 동시 수신과 활성 기기 수 확인
@@ -672,6 +1431,10 @@
 - [ ] 실제 SRT 혼잡 시간대에 접속 대기 진입→통과→조회 재개 또는 caller timeout→late 종료 로그 순서와 비밀값 미노출 확인
 - [ ] 새 60/90초 timeout과 UUID correlation 배포 뒤 실제 SRT 혼잡 시간대에서 조기 caller 실패 감소, queue→query→late 종료의 동일 `provider_call_id`와 secret-free 로그 확인
 - [x] Playwright v1.55.0 Chromium seccomp 프로필과 최소 `SYS_CHROOT` capability를 KORAIL adapter에만 적용하고 `pwuser`·읽기 전용 루트·`cap_drop: ALL`·`no-new-privileges`를 보존한 재배포 확인
+- [x] Chromium 기동 인자에서 `--no-sandbox` 기본 제거(코레일 -8002 거부 실측 대응): canonical gate와 직접 CDP가
+  `KORAIL_BROWSER_DISABLE_SANDBOX`·격리 테스트 env가 정확한 `true`일 때만 플래그를 1회 추가하고 argv 마스킹
+  allowlist에 `--disable-blink-features=AutomationControlled`·`--no-first-run`·`--no-default-browser-check`를
+  추가. launch·lifecycle·direct CDP·모듈 경계 스위트 800건 exit 0
 - [x] OCI ARM64 네이티브 환경에서 KORAIL sidecar `/readyz`와 보호 응답 뒤 HTTP 423 cooldown·fail-closed 동작 확인
 - [x] OCI ARM64 네이티브 환경의 Pydoll GUI/non-headless 1회 읽기 조회에서 서울→부산 열차 13개와 좌석 상태 판독, page·desktop 캡처 확인
 - [x] 기본 배포를 noVNC listener 없는 내부 Xvfb Pydoll non-headless 모드로 전환하고 전체 재배포 뒤 sidecar HTTP 경계의 서울→부산 열차 13개·좌석 상태 판독 확인
@@ -681,6 +1444,14 @@
 - [ ] 네이티브 Ubuntu에서 단계적 재배포의 drain·실패 복구와 재부팅 뒤 볼륨·로그 권한·데이터 유지 확인
 - [ ] Linux 별도 인스턴스에서 암호화 백업 생성과 복원 round-trip 확인
 - [ ] 보호 응답과 호출 제한 뒤 정상 복구 확인
+- [ ] 자동화 은닉 플래그(`--disable-blink-features=AutomationControlled`)와 보호 승격 대기(6h→12h→24시간)
+  배포 뒤 실 로그에서 `macro_err1` 발생 감소와 `navigator.webdriver` 미노출 확인(운영 관측 전, 미검증)
+- [ ] `--no-sandbox` 기본 제거 배포 뒤 `KORAIL Chromium launch argv` 로그에 `--no-sandbox` 없이 기동하는지,
+  같은 로그에 신규 allowlist 플래그들이 마스킹 없이 나타나는지, 코레일 자동 로그인이 `-8002/macro_err1`
+  없이 통과하는지 실 로그로 확인(어댑터 이미지 재빌드·GUI 모드 실검증은 리드 계획, 미검증)
+- [ ] 철도 계정 연결 해제 뒤 게이트 초기화 실환경 확인: 대시보드 연결 해제 후 새 로그인이 대기·승격
+  단계·제출 마커 만료를 기다리지 않고 즉시 저장 통과, 재보호 시 새 세대로서 다시 백오프 누적으로
+  저장되는지 확인(운영 관측 전, 미검증)
 
 ## 2026년 10월 1일 로그인 후속 수정
 
@@ -894,6 +1665,120 @@
   재현. OS의 빈 loopback 포트를 명시하고 Windows 관련 766건·strict mypy 172개 파일 및 Linux의
   점유 포트 회피 계약 검증 통과. 실제 Chromium 2개의 PID·포트·target 분리와 한쪽 종료 후 다른 쪽의
   CDP 응답 유지, 최종 프로세스·listener 정리 확인. CI 시간 초과와의 직접 인과관계는 미확정
+- [x] 문서 시작 스크립트 등록과 후속 진단(t_58223c04, t_79b108be): 당시에는 격리 테스트로 검증했습니다.
+  이후 문서 시작 등록·회수 기능은 폐기했고, 선택형 진단은 현재 문서에만 적용합니다.
+  현행 설정과 계약은 [로그인 진단 정리 회귀 검증](#로그인-진단-정리-회귀-검증)을 참고하세요.
+- [x] 로그인 페이지 리로드 채증(t_fe9a7c4b): 배포본 prewarm-login의 `login_input_mismatch`/
+  `page_load_failed` 반복(로그인 탭 준비 후 ~29초, marker 8002 없음, POST 없음) 원인을 구분할 채증으로
+  `failure_layer=page_load_failed`일 때만 남는 `KORAIL login page load forensics` 로그 1줄 추가(채증 전용,
+  운영 코드 판정·제어 흐름 변경 없음). payload는 닫힌 형태만 남긴다 — 페이지 URL(scheme+host+path,
+  query·fragment는 존재 불리언), readyState, 현재 문서의 탐색 유형·경과 시간·가시성,
+  `Page.getNavigationHistory`의 이동 이력과 reload 항목 수, 입력 검증 실패 시 대상 입력 재읽기(값 원문
+  대신 길이·불리언). 수동적 읽기 `Runtime.evaluate`·`Page.getNavigationHistory` 각 최대 1회, Page domain
+  미사용·리스너 미등록, 읽기 실패는 `capture_errors` 닫힌 token으로 강등. mock 회귀 18건('입력 후 제출
+  전 프레임 이동' 시나리오의 채증 필드 계약 포함, 철도 무접촉)과 로그인 계열 538건·경계/전송/런타임
+  1,039건, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet 통과. 실채증 결과 해석과
+  ~29초 주기 원인 판단은 배포 후 리드 진행(아래 후속 항목과 함께 관리)
+- [x] 로그인 채증 확장 — 리드 교차 지시(t_81565dc5 RE 반영): ① 포렌식 payload에 `issued_by_us`
+  네비게이션 저널 추가(이 드라이버가 issued한 go_to만 레이블·정규화 경로·경과 ms로 나열, 최근 10건)로
+  관찰된 프레임 이동의 기원이 우리 코드인지 페이지 자체인지 구분 가능하게 했다. 저널은 주입된 대기용
+  monotonic을 소모하지 않는 별도 증거 시계를 쓴다(기존 tick 보정 픽스처 무영향). ② 요청·응답
+  진단에 `x-dynapath-deferred` 헤더 분류 추가 — 숫자 실값은 `numeric:<숫자>`로 보존(RE에서 확인된
+  날짜 비교 형태), 그 외에는 `opaque:<길이>`만 남기고 토큰 원문은 보존하지 않으며 부재(`missing`)와
+  수집 불가(`null`)를 구분. 채증 전용(판정·제어 흐름 변경 없음). mock 회귀: 저널 3건(기원 대조·
+  빈 저널·10건 상한, 주입 시계 비소모 포함) + 헤더 분류 10건, 로그인 11개 파일 654건·경계/런타임
+  1,039건·컨테이너 전체 스위트 통과, strict mypy·Ruff·format ratchet 통과
+- [x] 로그인 탭 활성화 계약(t_f1dcf1fe): t_fe9a7c4b 실채증(02978ff 실장 후 첫 실패, 1건)이
+  `login_input_mismatch` 지점에서 `visibility=hidden` + 입력 핸들 생존·값만 소실(리로드 이력 없음)을
+  보여 백그라운드 탭의 폼 재렌더 가설을 지지했다. 제출 경로에 계약을 추가: pydoll 공개
+  `Tab.bring_to_front`(`Page.bringToFront`의 소유자는 pydoll이며 어댑터가 명령을 재구현하지 않음)을
+  컨트롤 탐색 직전과 입력값 검증 직전에 각 1회 활성화한다. 활성화는 채증을 겸한다: 지점마다
+  `KORAIL login tab activation observation` 로그 1줄(관찰 지점, `activated/failed/timed_out/no_seam`
+  닫힌 token, 직전·직후 재측정 `document.visibilityState`와 `hidden_to_visible` 불리언)이 남고, 해당
+  제출의 활성화 집합은 `page_load_failed` 채증 payload의 `tab_activation` 필드로 병합된다. 중간 리뷰
+  지적 3건(카드 t_c49fbbe9)으로 계약을 보강했다: pydoll은 CDP error 응답을 예외 없이 반환하므로
+  `bring_to_front` 반환값을 검사해 `error` 필드·비정상 반환을 `failed`로 기록하고, 활성화 미확신
+  (`failed`/`timed_out`, 또는 재측정이 읽히면서 여전히 `hidden`)이면 POST·클릭을 건너뛰며 기존
+  `login_method_tab`/`login_input_mismatch` stage로만 기록한다(새 stage 코드·입력 재실행·강제 재시도
+  없음, `visible→visible`과 측정 불가 `None`은 실패 근거 아님). 활성화 관측은 시도 단위로
+  격리·정리되고 가시성 프롭은 error/exceptionDetails 동반 응답을 측정 불가로 강등한다(입력
+  방식·재시도 정책·게이트 불변). RED→GREEN mock 회귀 순증 17건(활성화 파일 10건: 반환값
+  판정 4·제출 생략 4·시도 격리 2, 포렌식 파일 7건: error 응답 파싱 6·측정 1)과 기존
+  실패 경로 테스트 2건을 새 계약으로 다시 고정했으며(철도 무접촉), 로그인/포렌식/스텔스/composition/
+  경계/런타임 계열 19개 스위트, strict mypy 185개 파일, Ruff 0.12.12 E/F/I, format ratchet
+  통과. 배포 후 실로그인에서 활성화 후 입력값 보존(`fresh_value_length>0`)과 `login_input_mismatch`
+  미반복 여부는 아래 운영 확인 항목으로 남긴다(배포 후 리드 재실행·해석)
+- [x] 로그인 자격증명 1자 유실 복구(t_f7be51dd): 탭 활성화(t_f1dcf1fe) 배포(4a2f5b3) 후 2026-12-01
+  03:44 실측에서 활성화 자체는 성공(`hidden_to_visible=true`)했으나 `login_input_mismatch`가
+  `fresh_value_length=9`(회원번호 `maxlength='10'` 중 1자 유실)로 재현됐다 — 리로드가 아니라 라이브러리
+  humanize 경로(pydoll `_type_text_humanized`의 오타 주입+백스페이스 복구)에서의 키 이벤트 유실이다.
+  입력 계층 복구 계약 추가: 필드별 값 검증 게이트가 불일치를 찾으면 그 필드만 클리어 후 1회 재입력하고
+  게이트를 다시 통과시킨다(제출 재시도 아니고 필드 재입력 1회 한도, 재입력 후에도 불일치하면 기존
+  stage 코드 `login_input_mismatch`·`login_identity_clear`·`login_password_clear` 그대로
+  fail-closed, 자격증명 POST 1회 정책과 제출·활성화 지점 불변). 클리어도 입력과 같은 서명으로 보낸다 —
+  기본(owner) 경로는 Ctrl+A·Backspace raw 키 이벤트, 라이브러리 경로는 pydoll `clear()`, 어느 쪽도
+  클리어 후 같은 검증 JS로 실제로 비었음을 확인한다. 포렌식 확장: 입력 상태 probe가 기대 길이를
+  페이지 안에서만 써서 `expected_value_length`·`mismatch_position_count`(회원번호 필드 한정 위치별
+  불일치 개수, 비밀번호는 길이만·원문과 위치 개수 미채증)를 payload에 추가하고, 복구 결과를
+  `KORAIL login input retype field=… outcome=…`(고정 어휘 recovered/clear_failed/still_mismatch)
+  로그 1줄과 `page_load_failed` 채증 payload의 `input.retype`로 남긴다. 오타 주입 정책 근거 문서화:
+  주입 확률은 pydoll 모듈 상수(~2%)로 인스턴스 설정이 없고 우리 층 humanize(기본
+  `KORAIL_BROWSER_INPUT_HUMANIZED=true`)는 오타를 심지 않으며, 사람이 오타를 내면 눈으로 확인한 뒤
+  고치지만 매크로 자기 오타 복구는 제출 전 확인 단계가 없고 복구 자체가 유실 위험을 가진다는 차이가
+  OPERATIONS/.env.example에 기록돼 있다. mock 회귀: 신규 recovery 7건(1자 유실→재입력→통과,
+  재입력 후 불일치→fail-closed, 비밀번호 원문·길이 외 미노출, 위치 개수는 id 필드 한정 등) +
+  clear 서명/클리어-확인 계약 4건 + 게이트 재실행 무영향 계약 1건 + 기존 로그인 계열 mock 갱신,
+  로그인/포렌식/스텔스/composition/경계/런타임/reserve_once 18개 스위트 1,641건 exit 0, strict mypy
+  185개 파일, Ruff 0.12.12 E/F/I, format ratchet, 컨테이너 전체 스위트(`make verify-api-container`)
+  6,179건 exit 0, `docker compose config --quiet`(dummy 값) 통과. 실재 로그인에서 재입력 복구 성공
+  여부는 아래 운영 확인 항목
+- [ ] 후속 확인(t_f7be51dd): 배포 후 실로그인에서 1자 유실 발생 시 `KORAIL login input retype
+  … outcome=recovered`로 1회 재입력에 recovering 되는지, 재입력으로도 복구 실패 시
+  `outcome=still_mismatch`/`clear_failed`와 `expected_value_length` 대비 `fresh_value_length`·
+  `mismatch_position_count` 패턴이 남는지 운영 로그로 확인(리드 진행)
+- [x] DynaPath 랩퍼 설치 상태 채증(t_b439f1cc): 운영 A/B(12-01 03:31, 배포 d3210e6-clean)에서
+  스텔스=false·DIAG=false인데도 로그인 POST request/response 모두 `x-dynapath-deferred: missing` +
+  marker_code_8002/macro_err1이라 '스텔스 삽입 탓' 가설이 기각됐고, 같은 프로필에서 사람 입력은
+  인증 성공(12-01 00:53 DB)이므로 남은 갈림길은 ① 랩퍼 미설치 ② 설치됐으나 장식 조건 미통과 둘뿐이다.
+  동작 변경 없는 채증 전용으로 로그인 경로에 두 로그를 추가: 두 로그인 내비게이션 동안만
+  `Network.requestWillBeSent`를 수동 청취해 경로에 `dyna`가 포함된 요청을 host·경로만(query는
+  `query_present` 불리언, 도착 순서)으로 남기는 자산 저널 1줄 + `window.dp` typeof, XHR `open`/`send`와
+  `window.fetch`의 네이티브 대 랩 여부와 길이(함수 원문 미기록), `window`의 `dyna*`/`dp*` 키 이름만으로
+  남기는 설치 프로브 1줄. 로더 파일명은 세대에 따라 로테이션(t_0252daec ④: `…41P.js` → `…Y1BB.js`,
+  동일 세대 내 고정)되므로 필터는 파일명 없이 경로 `dyna` 포함만으로 걸쇠 — 로테이션에 깨지지 않음을
+  파라미터화 테스트로 고정. 두 로그와 제출 관찰·종관 측 채증 줄에 제출 목적 token
+  (`background`/`required`/`unknown`)을 붙여 prewarm과 저장(verify-login) 표본의 장식 분기 대조가
+  가능하다(t_fe9a7c4b의 `request_dynapath_deferred` 분류와 결합). mock 회귀 신규 35건(설치 프로브
+  페이로드 닫힌 계약, dyna 저널 경로 필터·query 마스킹·로테이션 URL, 순서·무예외·Network enable
+  소유 계약, 드라이버 배선 통합: 로더 기록→저널→프로브 순서와 flow token) + 드라이버 리스너 장부
+  갱신, 로그인 계열 669건·ripples(경계/composition/auth/browser) 946건 exit 0, strict mypy 185개 파일,
+  Ruff 0.12.12 E/F/I, format ratchet 통과. 컨테이너 전체 스위트는 리드 실행. ①/② 실채증 판정은
+  배포 후 prewarm 재실행으로 리드 진행(아래 운영 확인 항목)
+- [ ] 후속 확인(t_b439f1cc): 배포 후 prewarm 재실행에서 `KORAIL dynapath asset journal`의 자산 목록에
+  로더 항목이 있는지(없으면 분기 ①: 로더 미로드), 자산 항목이 있는데 `KORAIL dynapath install probe`의
+  `native`가 모두 true면 분기 ①의 설치 실패, 어느 하나 false면 분기 ②(장식 조건 미통과)로 판정하고,
+  `flow=required`(저장 성공 표본)와의 `request_dynapath_deferred` 대조로 제출 경로 차이를 확정
+  (리드 진행)
+- [x] 브라우저 환경 기준선(t_d4c8a242): 네트워크가 연결되지 않은 테스트 컨테이너의 빈 페이지에서
+  포커스·가시성, 2초간 rAF 콜백 횟수와 간격의 평균·최댓값, 500ms 타이머 4회의 실제 간격을 검증했다.
+  측정 실패 시 `null`로 처리한다. 운영 로그인 코드는 변경하지 않았다.
+- [x] 설치 프로브 환경 측정 배선(t_d4c8a242): 로그인 내비게이션 직후의
+  `KORAIL dynapath install probe` 줄이 `env` 필드로 포커스·가시성 불리언, 2초간 rAF 콜백 수와
+  평균·최대 간격, 513ms 타이머 4회의 실제 간격을 함께 기록한다. 숫자·불리언만 담고 비밀값은 없으며,
+  측정 실패 시 `env: null` + `env_probe_unreadable` token으로 설치 증거와 독립적으로 무영향이다.
+  mock 회귀 13건과 격리 Chromium 프로브 소스 스모크로 검증했고(타깃 mock+login 계열 exit 0),
+  컨테이너 전체 스위트는 리드 수행.
+- [x] 예산 분리 회귀(t_d4c8a242 리뷰): 환경 측정의 8초 예산을 설치 프로브의 ≤2초 예산과 분리해
+  호출 지점에서 명시적으로 전달한다. 4×513ms 사슬 때문에 프로브는 빨라야 2.052초에 끝나므로 두 예산을
+  합치면 매 로그인에서 `env`가 `null`이 된다. 2.1초 실지연 재현 회귀 2건(호출 함수·드라이버 전체 경로)으로
+  고정했고, 예산을 합친 변형에서는 두 테스트가 실패하는 것을 확인했다.
+- [ ] 운영 로그인 페이지 실측(t_d4c8a242): 수행하지 않았다. 배포 후 리드가 prewarm을 재실행해 `env`
+  필드 값을 채증하고 '수정 방향(제출 직전 포커스·가시성 확보, rAF 드레인 대기)' vs '휴먼 대조 채증
+  대기'를 판단한다. 빈 페이지 기준선만으로 실제 로그인 환경이나 보호 응답의 원인을 판단하지 않는다.
+- [ ] POLICY 개정 문구(문서 카드 t_fb19d3ae 진행 중, '사용자와 같은 행동은 허용' 원칙) 확정 전 이 스텔스 계열
+  병합·배포 금지(확정·동기화 후 이 항목 체크)
+- [ ] 후속: 스텔스 배포 뒤 실제 자동 로그인에서 marker_code_8002/macro_err1 회피 여부 확인
+  (배포 후 리드 실로그인 실험. mock 계약만으로는 실로그인 성공을 주장하지 않음)
 
 Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다. 이전 bundled Chromium 140의
 간헐적 초기 navigation 정지는 해당 PID·포트 일치, CDP reader 연결 유지, fixture HTTP 요청 0건까지

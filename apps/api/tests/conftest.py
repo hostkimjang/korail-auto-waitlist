@@ -11,7 +11,33 @@ from rail_waitlist.auth import CSRF_COOKIE, SESSION_COOKIE, keyed_hash, sign_ses
 from rail_waitlist.config import get_settings
 from rail_waitlist.database import Base, get_session
 from rail_waitlist.main import create_app
+from rail_waitlist.maintenance import application as maintenance_application
 from rail_waitlist.models import AdminSession
+
+
+@pytest.fixture(autouse=True)
+def no_status_file_retry_delay(monkeypatch):
+    """Tests that read a missing status file count the retries without waiting between them."""
+    monkeypatch.setattr(maintenance_application, "STATUS_FILE_RETRY_SECONDS", 0)
+
+
+@pytest.fixture(autouse=True)
+def human_login_dwell_stays_short_in_tests(monkeypatch):
+    """Zero the humanized login dwells so the suite does not wait 18-60 simulated seconds.
+
+    Production launch ranges are asserted by the login-driver contract tests, which
+    restore the real bounds through their own monkeypatch after this fixture runs.
+    """
+
+    from rail_waitlist.korail_sidecar.pydoll import login_driver
+
+    for name in (
+        "MAIN_PAGE_DWELL_MIN_SECONDS",
+        "MAIN_PAGE_DWELL_MAX_SECONDS",
+        "PRE_SUBMIT_DWELL_MIN_SECONDS",
+        "PRE_SUBMIT_DWELL_MAX_SECONDS",
+    ):
+        monkeypatch.setattr(login_driver, name, 0.0, raising=False)
 
 
 @pytest.fixture(autouse=True)

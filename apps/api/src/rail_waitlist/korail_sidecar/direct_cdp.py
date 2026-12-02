@@ -10,7 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol, TypeVar
 
-from .chromium_launch import isolated_test_chromium_arguments
+from .chromium_launch import (  # noqa: F401 -- re-exported by the korail_direct_cdp legacy shim
+    chromium_sandbox_arguments,
+    isolated_test_chromium_arguments,
+)
 
 # Preserve the established operational logger name across the owner relocation.
 logger = logging.getLogger("rail_waitlist.korail_direct_cdp")
@@ -66,7 +69,7 @@ async def open_direct_cdp_browser[BrowserT: _DirectCdpBrowser](
         try:
             process = await asyncio.create_subprocess_exec(
                 chromium.executable_path,
-                *isolated_test_chromium_arguments(),
+                *chromium_sandbox_arguments(),
                 "--headless=new",
                 "--window-size=1440,1000",
                 "--remote-debugging-address=127.0.0.1",

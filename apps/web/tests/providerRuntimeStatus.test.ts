@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { ProviderRuntimeStatus } from "../src/api/providerRuntime";
 import {
+  formatNextLoginAttempt,
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
+  isRuntimeLocalReuseWindowOpen,
+  isRuntimeReusableForCredential,
   providerRuntimeStatusPresentation,
 } from "../src/features/settings/providerRuntimeStatus";
 
@@ -17,6 +20,8 @@ const readyRuntime: ProviderRuntimeStatus = {
   localReuseRemainingSeconds: 130,
   locallyReusable: true,
   prewarmOutcome: "authenticated",
+  protectionHalted: false,
+  nextLoginAttemptSeconds: null,
 };
 
 describe("provider runtime status presentation", () => {
@@ -25,6 +30,11 @@ describe("provider runtime status presentation", () => {
       label: "재사용 가능",
       tone: "ready",
     });
+    expect(providerRuntimeStatusPresentation({ ...readyRuntime, prewarmOutcome: "not_checked" }, 1))
+      .toEqual({ label: "세션 재확인 필요", tone: "warning" });
+    expect(providerRuntimeStatusPresentation({
+      ...readyRuntime, prewarmOutcome: "not_checked", protectionHalted: true,
+    }, 1)).toEqual({ label: "운영사 보호 대기", tone: "blocked" });
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, state: "authenticating" }, 1).label)
       .toBe("로그인 준비 중");
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, state: "stale" }, 1).label)
@@ -47,6 +57,29 @@ describe("provider runtime status presentation", () => {
     });
   });
 
+  it("keeps the open local reuse window readable when only the verification verdict is stale", () => {
+    // 12-01 incident: demand-gated keepalive lets the official-evidence age pass the
+    // keepalive interval while the same adapter session stays READY and reusable. The
+    // card must not claim the open reuse window as unusable in that state.
+    const staleVerdict: ProviderRuntimeStatus = {
+      ...readyRuntime,
+      lastVerifiedAgeSeconds: 310,
+      localReuseRemainingSeconds: 1400,
+      prewarmOutcome: "not_checked",
+    };
+    expect(providerRuntimeStatusPresentation(staleVerdict, 1))
+      .toEqual({ label: "세션 재확인 필요", tone: "warning" });
+    expect(isRuntimeReusableForCredential(staleVerdict, 1)).toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, 1)).toBe(true);
+    expect(formatRuntimeLocalReuseWindow(staleVerdict.localReuseRemainingSeconds, true))
+      .toBe("약 23분 남음");
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, protectionHalted: true }, 1))
+      .toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen({ ...staleVerdict, credentialGeneration: "2" }, 1))
+      .toBe(false);
+    expect(isRuntimeLocalReuseWindowOpen(staleVerdict, null)).toBe(false);
+  });
+
   it("rounds verification age and the local reuse window for people", () => {
     expect(formatRuntimeVerifiedAge(20)).toBe("방금");
     expect(formatRuntimeVerifiedAge(90)).toBe("2분 전");
@@ -54,5 +87,23 @@ describe("provider runtime status presentation", () => {
     expect(formatRuntimeLocalReuseWindow(130, true)).toBe("약 2분 남음");
     expect(formatRuntimeLocalReuseWindow(0, true)).toBe("종료됨");
     expect(formatRuntimeLocalReuseWindow(240, false)).toBe("사용 불가");
+  });
+
+  it("names a protection hold instead of a cold session and says when the next login comes", () => {
+    const held: ProviderRuntimeStatus = {
+      ...readyRuntime,
+      state: "cold",
+      locallyReusable: false,
+      protectionHalted: true,
+      nextLoginAttemptSeconds: 1500,
+    };
+    expect(providerRuntimeStatusPresentation(held, 1)).toEqual({ label: "운영사 보호 대기", tone: "blocked" });
+    // Local reuse cannot override a protection fence the manager has not cleared.
+    expect(providerRuntimeStatusPresentation({ ...readyRuntime, protectionHalted: true }, 1))
+      .toEqual({ label: "운영사 보호 대기", tone: "blocked" });
+    expect(formatNextLoginAttempt(null)).toBe("다음 로그인 시도 시각을 정하는 중입니다.");
+    expect(formatNextLoginAttempt(30)).toBe("1분 안에 다시 로그인을 시도합니다.");
+    expect(formatNextLoginAttempt(1500)).toBe("약 25분 뒤 다시 로그인을 시도합니다.");
+    expect(formatNextLoginAttempt(5400)).toBe("약 2시간 뒤 다시 로그인을 시도합니다.");
   });
 });

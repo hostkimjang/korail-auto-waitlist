@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>DynaPath trap mock</title>
+</head>
+<body>
+<div id="login-form">mock login</div>
+<script>
+// Mock of the DynaPath prepareStackTrace probe observed in bundle.js 832208 path:
+// a persistent trap that records every stack serialization. Page code NEVER reads
+// .stack for the async/console probe errors, so any recorded call for those
+// messages was caused by an external serializer (CDP attach state).
+(function () {
+  var dp = { calls: [], phase: "load", cycles: 0 };
+  window.__dp = dp;
+  Error.prepareStackTrace = function (err, frames) {
+    dp.calls.push({
+      phase: dp.phase,
+      msg: String((err && err.message) || ""),
+      frames: frames.slice(0, 6).map(function (f) {
+        return {
+          fn: String(f.getFunctionName() || f.getMethodName() || ""),
+          file: String(f.getFileName() || ""),
+          line: f.getLineNumber(),
+          eval: f.isEval(),
+          native: f.isNative()
+        };
+      })
+    });
+    return "dp-trap";
+  };
+  dp.selfProbe = function (tag) {
+    try { throw new Error(tag); } catch (e) { void e.stack; }
+    return dp.calls.length;
+  };
+  // Page-script-defined serializer: its own frame carries the page URL, so any
+  // extra empty-URL frame in its stack comes from the CDP evaluate above it.
+  dp.scriptSerial = function (tag) {
+    try { throw new Error(tag); } catch (e) { void e.stack; }
+  };
+  dp.noiseTimer = null;
+  dp.startNoise = function (cadenceMs, count) {
+    if (dp.noiseTimer) { return "already"; }
+    var i = 0;
+    dp.noiseTimer = setInterval(function () {
+      i += 1;
+      dp.cycles = i;
+      dp.phase = "noise-" + i;
+      // (1) page-side serialization: exactly one expected trap call per cycle.
+      dp.selfProbe("dp-self-" + i);
+      // (2) console argument: serialized externally only when a CDP client makes it so.
+      console.error(new Error("dp-console-" + i));
+      // (3) async uncaught error: the page never reads this stack.
+      setTimeout(function () { throw new Error("dp-async-" + i); }, 0);
+      if (i >= count) { clearInterval(dp.noiseTimer); dp.noiseTimer = null; }
+    }, cadenceMs);
+    return "started";
+  };
+  dp.stopNoise = function () {
+    if (dp.noiseTimer) { clearInterval(dp.noiseTimer); dp.noiseTimer = null; }
+    return dp.cycles;
+  };
+  dp.counts = function () {
+    var counts = { self: 0, console: 0, async: 0, eval: 0, other: 0, total: dp.calls.length };
+    for (var i = 0; i < dp.calls.length; i += 1) {
+      var msg = dp.calls[i].msg;
+      if (msg.indexOf("dp-self-") === 0) { counts.self += 1; }
+      else if (msg.indexOf("dp-console-") === 0) { counts.console += 1; }
+      else if (msg.indexOf("dp-async-") === 0) { counts.async += 1; }
+      else if (msg.indexOf("dp-eval-") === 0) { counts.eval += 1; }
+      else { counts.other += 1; }
+    }
+    return counts;
+  };
+  dp.firstOf = function (prefix) {
+    for (var i = 0; i < dp.calls.length; i += 1) {
+      if (dp.calls[i].msg.indexOf(prefix) === 0) { return dp.calls[i]; }
+    }
+    return null;
+  };
+  dp.submitXhr = function () {
+    // Promise chain gives the Network initiator an async parent stack so the
+    // observation path exercises Debugger.getStackTrace on real submissions.
+    return Promise.resolve().then(function () {
+      return fetch("login-process", { method: "POST", body: "id=mock" }).then(function (r) {
+        return r.status;
+      });
+    });
+  };
+})();
+</script>
+</body>
+</html>

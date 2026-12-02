@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..domain import Provider
 from ..korail_sidecar.provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from ..maintenance.gate import MaintenanceClosed as _MaintenanceClosed
+from ..maintenance.gate import MaintenanceGate as _MaintenanceGate
 from .application import (
     SUPPORTED_ACCOUNT_PROVIDERS,
     clear_provider_protection_halt,
@@ -17,11 +19,17 @@ from .application import (
     record_provider_protection_halt,
     update_provider_auth_status,
 )
+from .application import (
+    mark_provider_session_not_checked as _mark_provider_session_not_checked,
+)
 from .contracts import ProviderCredentials
 from .login_verification import (
     ProviderLoginVerificationOutcome,
     ProviderLoginVerifier,
     ProviderSessionRuntimeState,
+)
+from .login_verification import (
+    ProviderSessionRuntimeSnapshot as _ProviderSessionRuntimeSnapshot,
 )
 from .models import RailProviderAccount, active_protection_halt_version
 from .schemas import RailProviderAuthStatus
@@ -64,13 +72,10 @@ class ProviderRuntimePrewarmRegistry:
     SESSION_REFRESH_MAX_SECONDS = 600.0
     PREWARM_INITIAL_BACKOFF_SECONDS = 60.0
     PREWARM_MAX_BACKOFF_SECONDS = 900.0
-    # Protection verdicts retry on an escalating schedule instead of stopping the account
-    # until a human re-verifies it. KORAIL's macro detection scores login submissions by
-    # their spacing: logins about 23 minutes apart were blocked half the time, while gaps
-    # of two hours or more usually passed. After a verdict, 15-minute retries were blocked
-    # again in two of three samples while 30-minute retries passed in both, so the first
-    # retry waits 30 minutes and doubling caps a persistent block at one login every two
-    # hours (1800 -> 3600 -> 7200 seconds).
+    # The generic protection backoff applies to probes and other unclassified blocks.
+    # Actual KORAIL background submission protection has a separate, capped sequence.
+    BACKGROUND_PROTECTION_BACKOFF_SECONDS = (7200.0, 21600.0, 43200.0)
+    KORAIL_SESSION_EVIDENCE_MAX_AGE_SECONDS = 600
     PROTECTION_INITIAL_BACKOFF_SECONDS = 1800.0
     PROTECTION_MAX_BACKOFF_SECONDS = 7200.0
     LOCAL_FAILURE_INITIAL_BACKOFF_SECONDS = 5.0
@@ -91,6 +96,8 @@ class ProviderRuntimePrewarmRegistry:
     prewarm_retry_state: dict[Provider, tuple[int, int, float]] = field(default_factory=dict)
     # provider -> (credential generation, minimum official-submission retry interval)
     provider_submission_failures: dict[Provider, tuple[int, int]] = field(default_factory=dict)
+    # provider -> (credential generation, confirmed background protection stage)
+    background_protection_stages: dict[Provider, tuple[int, int]] = field(default_factory=dict)
     provider_deferred_until: dict[Provider, float] = field(default_factory=dict)
     # provider -> persisted auth revision whose own keepalive login got a protection verdict
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
@@ -198,6 +205,17 @@ class ProviderRuntimePrewarmRegistry:
             return False
         return last_verified_age_seconds >= self.korail_session_keepalive_seconds
 
+    def has_current_session_evidence(self, snapshot: _ProviderSessionRuntimeSnapshot) -> bool:
+        if snapshot.state is not ProviderSessionRuntimeState.READY or not snapshot.locally_reusable:
+            return False
+        if snapshot.provider is not Provider.KORAIL:
+            return True
+        age = snapshot.last_verified_age_seconds
+        limit = self.KORAIL_SESSION_EVIDENCE_MAX_AGE_SECONDS
+        if self.korail_session_keepalive_seconds:
+            limit = min(limit, self.korail_session_keepalive_seconds)
+        return age is not None and age < limit
+
     def mark_auth_revision_attempted(self, revision: tuple[Provider, int, int]) -> None:
         started, verdicts = self._auth_revision_counts(revision)
         self.auth_revision_attempts[revision[0]] = (revision, started, verdicts + 1)
@@ -221,6 +239,21 @@ class ProviderRuntimePrewarmRegistry:
 
     def clear_protection_halt(self, provider: Provider) -> None:
         self.protection_halted_revisions.pop(provider, None)
+
+    def login_wait(self, provider: Provider, now: float) -> tuple[bool, float | None]:
+        """Report whether protection holds this provider and when a login is next admitted.
+
+        Read-only, for the status screen: the halt fence and the retry clock stay owned by
+        the session manager. The wait is None when no backoff or deferral is pending.
+        """
+
+        halted = provider in self.protection_halted_revisions
+        waits = [self.provider_deferred_until.get(provider, 0.0) - now]
+        retry = self.prewarm_retry_state.get(provider)
+        if retry is not None:
+            waits.append(retry[2] - now)
+        remaining = max(waits)
+        return halted, (remaining if remaining > 0 else None)
 
     def begin_prewarm(
         self,
@@ -294,7 +327,7 @@ class ProviderRuntimePrewarmRegistry:
         else:
             initial = self.PREWARM_INITIAL_BACKOFF_SECONDS
             ceiling = self.PREWARM_MAX_BACKOFF_SECONDS
-        growth = float(2 ** (failure_count - 1))
+        growth = float(2 ** min(failure_count - 1, 4))
         return min(initial * growth, ceiling)
 
     def finish_prewarm(
@@ -304,11 +337,16 @@ class ProviderRuntimePrewarmRegistry:
         *,
         outcome: RailProviderAuthStatus | None,
         now: float,
+        background_submission_blocked: bool = False,
+        rehydrated_halt: bool = False,
     ) -> None:
         self.prewarm_in_flight.discard(provider)
         if outcome == "authenticated":
             self.prewarm_retry_state.pop(provider, None)
             self.provider_submission_failures.pop(provider, None)
+            self.provider_deferred_until.pop(provider, None)
+            self.background_protection_stages.pop(provider, None)
+            self.clear_protection_halt(provider)
             return
         if outcome is not None:
             if outcome != "failed":
@@ -331,6 +369,19 @@ class ProviderRuntimePrewarmRegistry:
                 )
             else:
                 delay = self.backoff_seconds(outcome, failure_count)
+            if provider is Provider.KORAIL and outcome == "provider_blocked":
+                ladder = self.BACKGROUND_PROTECTION_BACKOFF_SECONDS
+                previous_stage = self.background_protection_stages.get(provider)
+                stage = (
+                    previous_stage[1]
+                    if previous_stage is not None and previous_stage[0] == credential_version
+                    else -1
+                )
+                if background_submission_blocked:
+                    stage = min(stage + 1, len(ladder) - 1)
+                    self.background_protection_stages[provider] = (credential_version, stage)
+                if stage >= 0 or rehydrated_halt:
+                    delay = ladder[max(stage, 0)]
             self.prewarm_retry_state[provider] = (
                 credential_version,
                 failure_count,
@@ -339,9 +390,11 @@ class ProviderRuntimePrewarmRegistry:
 
     def forget_provider(self, provider: Provider) -> None:
         self.prewarm_in_flight.discard(provider)
+        self.provider_deferred_until.pop(provider, None)
         self.prewarm_retry_state.pop(provider, None)
         self.provider_submission_failures.pop(provider, None)
         self.auth_revision_attempts.pop(provider, None)
+        self.background_protection_stages.pop(provider, None)
         self.protection_halted_revisions.pop(provider, None)
 
 
@@ -400,7 +453,7 @@ async def _prewarm_account(
     verifier: ProviderLoginVerifier,
     registry: ProviderRuntimePrewarmRegistry,
     account_runtime: _EnabledAccountRuntime,
-) -> RailProviderAuthStatus:
+) -> tuple[RailProviderAuthStatus, bool]:
     provider = account_runtime.provider
     credentials = account_runtime.credentials
     try:
@@ -415,7 +468,7 @@ async def _prewarm_account(
         )
         registry.outcomes[provider] = "failed"
         LOGGER.warning("Provider runtime prewarm failed provider=%s", provider.value)
-        return "failed"
+        return "failed", False
 
     if verification.failure_kind == "provider_cooldown":
         if verification.cooldown_reason is None or verification.retry_after_seconds is None:
@@ -477,7 +530,7 @@ async def _prewarm_account(
         provider.value,
         verification.outcome.value,
     )
-    return outcome
+    return outcome, verification.background_submission_blocked
 
 
 async def _restore_authenticated_account(
@@ -535,21 +588,15 @@ async def _restore_authenticated_account(
 
 async def _restore_locally_reusable_session(
     session_factory: async_sessionmaker[AsyncSession],
-    verifier: ProviderLoginVerifier,
     registry: ProviderRuntimePrewarmRegistry,
     account_runtime: _EnabledAccountRuntime,
+    snapshot: _ProviderSessionRuntimeSnapshot | None,
 ) -> RailProviderAuthStatus | None:
     """Reconcile a ready same-generation actor without another external login."""
 
-    try:
-        snapshot = await verifier.session_snapshot(account_runtime.provider)
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 -- runtime telemetry is best-effort and redacted.
-        return None
     if (
-        snapshot.state is not ProviderSessionRuntimeState.READY
-        or not snapshot.locally_reusable
+        snapshot is None
+        or not registry.has_current_session_evidence(snapshot)
         or snapshot.credential_generation != str(account_runtime.credentials.credential_version)
     ):
         return None
@@ -607,163 +654,140 @@ async def recover_provider_sessions_once(
                 retry_after_seconds=None,
             )
 
-        recoverable = account_runtime.auth_status in RECOVERABLE_PROVIDER_AUTH_STATUSES
         revision = account_runtime.recovery_revision
+        credential_version = account_runtime.credentials.credential_version
         if account_runtime.protection_halted:
-            # Rehydrate the persisted fence before any decision: a restart must wait out
-            # the protection backoff before logging in again on a revision the provider
-            # already answered with protection. A successful login, a newer revision, or
-            # an official positive session (which clears the persisted pair) lifts it.
             registry.halt_after_protection_verdict(revision)
+        elif not registry.is_protection_halted(revision):
+            registry.clear_protection_halt(provider)
+        halted = registry.is_protection_halted(revision)
+        recoverable = account_runtime.auth_status in RECOVERABLE_PROVIDER_AUTH_STATUSES
         recovery_started = registry.auth_revision_started_count(revision)
         recovery_verdicts = registry.auth_revision_attempt_count(revision)
         recovery_attempt = recoverable and registry.recovery_attempt_allowed(
             account_runtime.auth_status, recovery_verdicts
         )
-        if recoverable and not recovery_attempt:
-            # Still observe the sanitized process state every tick, but stop retrying a
-            # revision that has spent its recovery budget. Only a newer persisted auth
-            # revision or credential generation starts a fresh budget.
-            try:
-                await verifier.session_snapshot(provider)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 -- telemetry details remain redacted.
-                LOGGER.warning(
-                    "Provider runtime session snapshot failed provider=%s",
-                    provider.value,
-                )
+        try:
+            snapshot = await verifier.session_snapshot(provider)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- runtime telemetry is best-effort and redacted.
+            snapshot = None
+            LOGGER.warning("Provider runtime session snapshot failed provider=%s", provider.value)
+        if snapshot is not None and snapshot.state is ProviderSessionRuntimeState.AUTHENTICATING:
+            # Do not queue a keepalive behind a reservation or explicit verification.
+            continue
+        if recoverable and not recovery_attempt and not halted:
             continue
 
-        # Set only when this tick admits an idle-session keepalive probe below.
-        keepalive_probe_age: int | None = None
-        if recovery_attempt:
-            restored = await _restore_locally_reusable_session(
-                session_factory,
-                verifier,
-                registry,
-                account_runtime,
-            )
-            if restored is not None:
-                registry.mark_auth_revision_started(revision)
-                registry.mark_auth_revision_attempted(revision)
-                attempted += 1
-                continue
-        else:
-            try:
-                snapshot = await verifier.session_snapshot(provider)
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 -- telemetry details remain redacted.
-                snapshot = None
-                LOGGER.warning(
-                    "Provider runtime session snapshot failed provider=%s",
-                    provider.value,
-                )
-            credential_version = account_runtime.credentials.credential_version
-            loop = asyncio.get_running_loop()
-            now = loop.time()
-            if (
-                snapshot is not None
-                and snapshot.state is ProviderSessionRuntimeState.AUTHENTICATING
-            ):
-                # A reservation or explicit verification already owns the sidecar auth lock.
-                # Re-read on the next tick instead of queueing a keepalive behind it.
-                continue
-            if snapshot is not None and snapshot.state is ProviderSessionRuntimeState.BLOCKED:
-                retry = registry.prewarm_retry_state.get(provider)
-                if retry is None or retry[0] != credential_version:
-                    # A protection state created outside this manager (for example by a
-                    # reservation) must not trigger an immediate login attempt.
-                    registry.finish_prewarm(
-                        provider,
-                        credential_version,
-                        outcome="provider_blocked",
-                        now=now,
-                    )
-                    continue
-                if now < retry[2]:
-                    continue
-            if (
-                snapshot is not None
-                and snapshot.state is ProviderSessionRuntimeState.READY
-                and snapshot.locally_reusable
-                and snapshot.credential_generation
-                == str(account_runtime.credentials.credential_version)
-                and snapshot.local_reuse_remaining_seconds is not None
-                and snapshot.local_reuse_remaining_seconds
-                > registry.session_refresh_threshold_seconds(
-                    provider,
-                    snapshot.last_verified_age_seconds,
-                    snapshot.local_reuse_remaining_seconds,
-                )
-            ):
-                keepalive_age_due = registry.session_keepalive_due(
-                    provider, snapshot.last_verified_age_seconds
-                )
-                keepalive_demand = (
-                    await _has_session_keepalive_demand(session_factory, provider)
-                    if keepalive_age_due
-                    else False
-                )
-                registry.outcomes[provider] = "authenticated"
-                if not keepalive_age_due:
-                    # Only an official check within the keepalive interval proves an earlier
-                    # failed probe was superseded. An idle READY snapshot proves nothing, so
-                    # neither a skipped probe nor a failed watch lookup erases its backoff.
-                    registry.prewarm_retry_state.pop(provider, None)
-                    registry.provider_submission_failures.pop(provider, None)
-                # An official positive session of this generation supersedes the halt.
-                registry.clear_protection_halt(provider)
-                if account_runtime.protection_halted:
-                    await _clear_persisted_protection_halt(
-                        session_factory,
-                        account_runtime,
-                        revision,
-                    )
-                if keepalive_demand is not True:
-                    # No automatic booking needs this session, or the lookup failed: skip
-                    # only this tick's probe. The refresh before the reuse deadline remains.
-                    continue
-                # The session is still locally reusable but has been idle long enough for
-                # KORAIL to expire it server-side. Fall through to the ordinary prewarm: the
-                # sidecar probes loginCheck without submitting credentials, refreshes
-                # last_verified on success, and only on an official logout or unreadable
-                # probe replaces the session through the paced background login. Retry
-                # state is kept so a failed probe honours its backoff instead of re-running
-                # on every tick while the snapshot still reads READY.
-                keepalive_probe_age = int(snapshot.last_verified_age_seconds or 0)
-            if registry.is_protection_halted(revision):
-                retry = registry.prewarm_retry_state.get(provider)
-                if retry is None or retry[0] != credential_version:
-                    # A halt rehydrated after a restart has no retry clock yet. Start the
-                    # protection backoff instead of logging in immediately.
-                    registry.finish_prewarm(
-                        provider,
-                        credential_version,
-                        outcome="provider_blocked",
-                        now=now,
-                    )
-                    continue
-                # Otherwise begin_prewarm below admits the retry once the escalating
-                # protection backoff has elapsed.
-
-        credential_version = account_runtime.credentials.credential_version
         loop = asyncio.get_running_loop()
         now = loop.time()
-        if recovery_attempt and account_runtime.auth_status == "provider_blocked":
+        matching_ready = (
+            snapshot is not None
+            and snapshot.state is ProviderSessionRuntimeState.READY
+            and snapshot.locally_reusable
+            and snapshot.credential_generation == str(credential_version)
+        )
+        current_evidence = (
+            matching_ready
+            and snapshot is not None
+            and registry.has_current_session_evidence(snapshot)
+        )
+        if provider is Provider.KORAIL and not current_evidence:
+            if registry.outcome_for(provider) in {None, "authenticated"}:
+                registry.outcomes[provider] = "not_checked"
+            if account_runtime.auth_status == "authenticated":
+                async with session_factory() as session:
+                    await _mark_provider_session_not_checked(
+                        session,
+                        provider,
+                        expected_credential_version=credential_version,
+                        expected_updated_at=account_runtime.updated_at,
+                    )
+        keepalive_demand: bool | None = None
+        if recovery_attempt or account_runtime.auth_status == "not_checked":
+            # Path B (recovery/restore) crosses the same demand gate as refresh before it
+            # spends the revision budget or flips the stored status; a demand-less restore
+            # would still reconcile the account and retire the immediate-retry allowance.
+            # Exception (t_31836f42): while the stored status is "not_checked" only, a
+            # generation-current READY adapter snapshot is already-paid evidence (a
+            # boot/keepalive prewarm or the sidecar's own re-login succeeded while no
+            # watch existed). Reconciling it spends no submission and no budget, and
+            # skipping it would strand last_auth_status=not_checked and surface a false
+            # "unverified" reading in UI and inspections. Recoverable statuses keep the
+            # full demand gate (t_7f4dcb8d budget contract).
+            if current_evidence and account_runtime.auth_status == "not_checked":
+                keepalive_demand = True
+            else:
+                keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+            if keepalive_demand is not True:
+                continue
+            restored = await _restore_locally_reusable_session(
+                session_factory, registry, account_runtime, snapshot
+            )
+            if restored is not None:
+                if recovery_attempt:
+                    registry.mark_auth_revision_started(revision)
+                    registry.mark_auth_revision_attempted(revision)
+                registry.finish_prewarm(provider, credential_version, outcome=restored, now=now)
+                attempted += 1
+                continue
+        elif current_evidence and (
+            halted or registry.outcome_for(provider) in {None, "authenticated", "not_checked"}
+        ):
+            registry.outcomes[provider] = "authenticated"
+            registry.finish_prewarm(provider, credential_version, outcome="authenticated", now=now)
+            if account_runtime.protection_halted:
+                await _clear_persisted_protection_halt(session_factory, account_runtime, revision)
+            halted = False
+
+        snapshot_blocked = (
+            snapshot is not None and snapshot.state is ProviderSessionRuntimeState.BLOCKED
+        )
+        if halted or snapshot_blocked or account_runtime.auth_status == "provider_blocked":
             retry = registry.prewarm_retry_state.get(provider)
             if retry is None or retry[0] != credential_version:
-                # A protection revision may be persisted by a reservation outside this
-                # manager. Observe the protection backoff before the next recovery
-                # attempt instead of immediately logging in again.
+                # Rehydrate the first KORAIL background interval without counting a
+                # new submission. Ordinary sidecar blocks keep the generic interval.
                 registry.finish_prewarm(
                     provider,
                     credential_version,
                     outcome="provider_blocked",
                     now=now,
+                    rehydrated_halt=account_runtime.protection_halted,
                 )
                 continue
+            if now < retry[2]:
+                continue
+
+        keepalive_probe_age: int | None = None
+        if (
+            matching_ready
+            and snapshot is not None
+            and snapshot.local_reuse_remaining_seconds is not None
+            and snapshot.local_reuse_remaining_seconds
+            > registry.session_refresh_threshold_seconds(
+                provider, snapshot.last_verified_age_seconds, snapshot.local_reuse_remaining_seconds
+            )
+        ):
+            should_probe = registry.session_keepalive_due(
+                provider, snapshot.last_verified_age_seconds
+            )
+            missing_verification = (
+                provider is Provider.KORAIL
+                and registry.korail_session_keepalive_seconds > 0
+                and snapshot.last_verified_age_seconds is None
+            )
+            if not (should_probe or missing_verification):
+                continue
+            keepalive_probe_age = int(snapshot.last_verified_age_seconds or 0)
+        # No cached negative lookup: fresh demand can admit prewarm on the next tick.
+        # A demand already evaluated by the recovery gate above is reused, so one tick
+        # never pays for the same single-row SELECT twice.
+        if keepalive_demand is None:
+            keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+        if keepalive_demand is not True:
+            continue
         if not registry.begin_prewarm(
             provider,
             credential_version,
@@ -771,6 +795,7 @@ async def recover_provider_sessions_once(
             bypass_backoff=(
                 recovery_attempt
                 and recovery_started == 0
+                and not halted
                 and account_runtime.auth_status != "provider_blocked"
             ),
         ):
@@ -785,8 +810,9 @@ async def recover_provider_sessions_once(
             )
         outcome: RailProviderAuthStatus | None = None
         deferred = False
+        background_submission_blocked = False
         try:
-            outcome = await _prewarm_account(
+            outcome, background_submission_blocked = await _prewarm_account(
                 session_factory,
                 verifier,
                 registry,
@@ -804,6 +830,7 @@ async def recover_provider_sessions_once(
                 credential_version,
                 outcome=outcome,
                 now=loop.time(),
+                background_submission_blocked=background_submission_blocked,
             )
             if recovery_attempt and not deferred:
                 # A local or actual provider attempt retires immediate retry; admission
@@ -814,7 +841,9 @@ async def recover_provider_sessions_once(
                 # adapter outage never reached the credential check, so it must not
                 # exhaust recovery before the adapter is reachable again.
                 registry.mark_auth_revision_attempted(revision)
-            if not recovery_attempt and outcome == "provider_blocked":
+            if outcome == "provider_blocked" and (
+                not recovery_attempt or background_submission_blocked
+            ):
                 registry.halt_after_protection_verdict(revision)
                 await _persist_protection_halt(session_factory, account_runtime, revision)
     return attempted
@@ -837,11 +866,17 @@ async def maintain_provider_sessions(
     while True:
         await asyncio.sleep(interval_seconds)
         try:
-            await recover_provider_sessions_once(
-                session_factory,
-                verifier,
-                registry,
-            )
+            with _MaintenanceGate.configured().operation():
+                if not registry.completed:
+                    await prewarm_provider_sessions(session_factory, verifier, registry)
+                else:
+                    await recover_provider_sessions_once(
+                        session_factory,
+                        verifier,
+                        registry,
+                    )
+        except _MaintenanceClosed:
+            continue
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 -- database/provider details stay redacted.
@@ -857,7 +892,11 @@ async def run_provider_session_manager(
 ) -> None:
     """Warm stored accounts at startup, then keep each enabled session reusable."""
 
-    await prewarm_provider_sessions(session_factory, verifier, registry)
+    try:
+        with _MaintenanceGate.configured().operation():
+            await prewarm_provider_sessions(session_factory, verifier, registry)
+    except _MaintenanceClosed:
+        pass
     await maintain_provider_sessions(
         session_factory,
         verifier,

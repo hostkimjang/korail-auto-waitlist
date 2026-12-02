@@ -305,7 +305,9 @@ async def test_browser_preserves_hooks_wrappers_pickles_surface_and_late_depende
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")
     }
-    assert len(private_names) == 31
+    # +1 `_login_input_humanization_owner`: runtime-used alias for the humanized login
+    # input owner, kept like `_search_protection_owner` (constructed per session at login).
+    assert len(private_names) == 32
     assert "_search_hour_carousel_observation_owner" not in private_names
     assert not hasattr(browser, "__all__")
 

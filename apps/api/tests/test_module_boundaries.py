@@ -4711,6 +4711,8 @@ def test_worker_task_runtime_has_an_exact_import_allowlist() -> None:
     assert imports_from == {
         ("__future__", 0),
         ("collections.abc", 0),
+        ("inspect", 0),
+        ("maintenance.gate", 1),
     }
 
 
@@ -9935,6 +9937,7 @@ DIRECT_CDP_COMPATIBILITY_SYMBOLS = {
 }
 CHROMIUM_LAUNCH_COMPATIBILITY_SYMBOLS = {
     "_TEST_DISABLE_SANDBOX_ENV",
+    "chromium_sandbox_arguments",
     "isolated_test_chromium_arguments",
     "os",
 }
@@ -9981,6 +9984,7 @@ def test_direct_cdp_owner_has_the_exact_definition_and_import_boundary() -> None
     }
     assert imports_from == {
         ("__future__", 0, "annotations", None),
+        ("chromium_launch", 1, "chromium_sandbox_arguments", None),
         ("chromium_launch", 1, "isolated_test_chromium_arguments", None),
         ("collections.abc", 0, "AsyncIterator", None),
         ("contextlib", 0, "asynccontextmanager", None),
@@ -10011,7 +10015,11 @@ def test_chromium_launch_owner_has_the_exact_definition_and_import_boundary() ->
         for alias in node.names
     }
 
-    assert definitions == {"isolated_test_chromium_arguments"}
+    assert definitions == {
+        "_sandbox_opt_in",
+        "isolated_test_chromium_arguments",
+        "chromium_sandbox_arguments",
+    }
     assert imports == {("os", None)}
     assert imports_from == {("__future__", 0, "annotations", None)}
 
@@ -10608,6 +10616,7 @@ def test_korail_reservation_dialog_policy_is_a_stdlib_only_leaf() -> None:
                 ("SRT", 0),
                 ("SRT.errors", 0),
                 ("domain", 2),
+                ("maintenance.admission", 2),
                 ("provider_adapters.srt_identity", 2),
                 ("provider_adapters.srt_netfunnel_logging", 2),
                 ("provider_adapters.srt_station_roster", 2),
@@ -10627,12 +10636,14 @@ def test_korail_reservation_dialog_policy_is_a_stdlib_only_leaf() -> None:
                 ("collections.abc", 0),
                 ("contextlib", 0),
                 ("dataclasses", 0),
+                ("importlib.metadata", 0),
                 ("typing", 0),
                 ("fastapi", 0),
                 ("fastapi.exception_handlers", 0),
                 ("fastapi.exceptions", 0),
                 ("fastapi.responses", 0),
                 ("starlette.middleware.base", 0),
+                ("maintenance.middleware", 2),
                 ("provider_call_context", 2),
                 ("reservations.provider_confirmation.contracts", 2),
                 ("reservations.provider_confirmation.srt", 2),
@@ -12092,6 +12103,7 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         "_load_pydoll_runtime",
         "_load_response_received_event",
         "browser_profile_mode_setting",
+        "chromium_launch_argv_text",
         "dedicated_browser_profile_directory",
         "cleanup_dedicated_profile_singletons",
         "set_chromium_binary",
@@ -12119,7 +12131,9 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         ("typing", 0, "Protocol", None),
         ("typing", 0, "cast", None),
         ("browser_contracts", 2, "BrowserSourceUnavailable", None),
-        ("chromium_launch", 2, "isolated_test_chromium_arguments", None),
+        ("chromium_launch", 2, "chromium_sandbox_arguments", None),
+        ("file_logging", 3, "sanitize_log_text", None),
+        ("cdp_stealth", 1, "capture_stack_stealth_evidence", None),
     }
 
 
@@ -12168,6 +12182,7 @@ def test_pydoll_chromium_lifecycle_has_exact_canonical_production_consumers() ->
             consumers.add(relative_name)
 
     assert consumers == {
+        "rail_waitlist/korail_page_screenshot_probe.py",
         "rail_waitlist/korail_pydoll_browser.py",
         "rail_waitlist/korail_sidecar/pydoll/login_submission_context.py",
         "rail_waitlist/korail_sidecar/pydoll/reservation_list_response.py",

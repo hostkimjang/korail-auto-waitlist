@@ -36,10 +36,13 @@ def request(
     method: str = "POST",
     resource_type: str = "XHR",
     post_data: object = None,
+    headers: object = None,
 ) -> dict[str, object]:
     request_data: dict[str, object] = {"url": url, "method": method}
     if post_data is not None:
         request_data["postData"] = post_data
+    if headers is not None:
+        request_data["headers"] = headers
     return {
         "params": {
             "requestId": request_id,
@@ -559,6 +562,10 @@ def with_initiator(event: dict[str, object], initiator: object) -> dict[str, obj
         ("/ebizweb/integrate/srCheck.do", "integration_check", "conflicting"),
         ("/web_s/fixture-private-path", "business_dynamic", "login_submission"),
         ("/web_s", "official_other", "login_submission"),
+        ("/dynaPath.do", "dyna_wrapper", "login_submission"),
+        ("/dyna/fixture-private-token.js", "dyna_wrapper", "login_submission"),
+        ("/dyna", "official_other", "login_submission"),
+        ("/dyna/", "official_other", "login_submission"),
         ("/ebizweb/common/loginProcess/extra", "official_other", "login_submission"),
         ("/ebizweb/common/LoginProcess", "official_other", "login_submission"),
         ("/fixture-private-path", "official_other", "login_submission"),
@@ -1307,7 +1314,7 @@ def test_json_request_nesting_has_a_platform_independent_limit(
     [
         (None, "absent"),
         (1, "invalid"),
-        ("not-form-data", "invalid"),
+        ("not-form-data", "unknown_shape"),
         (
             json.dumps({key: value for key, value in LOGIN_PAYLOAD.items() if key != "keyname"}),
             "partial_login",
@@ -1324,7 +1331,7 @@ def test_json_request_nesting_has_a_platform_independent_limit(
     ids=(
         "missing",
         "non-string",
-        "malformed-form",
+        "unrecognized-grammar",
         "missing-field",
         "extra-field",
         "duplicate-form-field",
@@ -1476,8 +1483,15 @@ async def test_completed_response_body_is_reduced_to_one_closed_outcome(
     assert len(commands) == 1
     row = owner.diagnostics()[0]
     assert row.response_auth_outcome == expected
-    # Only KORAIL's closed error code survives; every other response value stays private.
+    # Only KORAIL's closed error code and closed DynaPath result code survive (t_808380fb);
+    # every other response value stays private.
     assert row.response_err_codes == (("macro_err1",) if expected == "protection" else ())
+    assert row.response_dyna_path_result_code == (
+        LOGIN_ERR_CODE_UNRECOGNIZED if expected == "protection" else None
+    )
+    assert row.response_body_length == (
+        None if expected == "unavailable" else len(body.encode("utf-8"))
+    )
     assert owner.authentication_verification_mode() == "standard"
     retained = json.dumps(asdict(row)) + repr(vars(owner))
     for private_value in (
@@ -1593,3 +1607,419 @@ async def test_missing_invalid_or_oversize_finished_length_blocks_body_read(
     assert await owner.classify_completed_response(execute) == "unavailable"
     assert called is False
     assert owner.diagnostics()[0].response_auth_outcome == "unavailable"
+
+
+# --- letsKorail SPA login wire shape (2026-11-30 classifier false-positive fix) -----------
+# The deployed SPA bundle sends the login body as multipart/form-data (callApi builds a
+# FormData) and always injects Device+Version. Before this contract was registered the
+# evidence classifier read every multipart body as `invalid`, which operators misread as a
+# malformed credential submission during the macro_err1 protection window.
+
+SPA_LOGIN_PAYLOAD = {**LOGIN_PAYLOAD, "Device": "fixture-private-site", "Version": "999999999"}
+
+
+def multipart_body(fields: dict[str, str], boundary: str = "fixture-boundary") -> str:
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'
+        for name, value in fields.items()
+    ]
+    return "".join(parts) + f"--{boundary}--\r\n"
+
+
+@pytest.mark.parametrize(
+    "post_data",
+    [
+        multipart_body(SPA_LOGIN_PAYLOAD),
+        multipart_body(
+            {key: value for key, value in SPA_LOGIN_PAYLOAD.items() if key != "useKeySec"}
+            | {"useKeySecFlg": "Y"}
+        ),
+        urlencode(SPA_LOGIN_PAYLOAD),
+        json.dumps(SPA_LOGIN_PAYLOAD),
+    ],
+    ids=("multipart", "multipart-keysec-flag-variant", "form", "json"),
+)
+def test_spa_login_wire_shape_is_exact_login(post_data: str) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(post_data=post_data))
+
+    row = owner.diagnostics()[0]
+    assert row.payload_role == "login_submission"
+    assert row.request_payload_shape == "exact_login"
+    retained = json.dumps(asdict(row)) + repr(vars(owner))
+    for private_value in ("fixture-private-site", "fixture-private-encrypted-password"):
+        assert private_value not in retained
+
+
+@pytest.mark.parametrize(
+    ("post_data", "expected_shape"),
+    [
+        ("--fixture-boundary--\r\n", "invalid"),
+        (
+            multipart_body({f"fixture-field-{index}": "v" for index in range(33)}),
+            "invalid",
+        ),
+        (
+            multipart_body({"UserId": "fixture-private-account"}).removesuffix(
+                "--fixture-boundary--\r\n"
+            )
+            + multipart_body({"UserId": "fixture-private-duplicate"}),
+            "invalid",
+        ),
+        (
+            multipart_body(
+                {
+                    "hidTicketNo": "fixture-private-ticket\r\nContent-Disposition: "
+                    'form-data; name="UserId"'
+                }
+            ),
+            "unrelated",
+        ),
+        (multipart_body({"UserId": "fixture-private-account"})[:-5], "invalid"),
+        (
+            multipart_body({"hidTicketNo": "fixture-private-ticket"}),
+            "unrelated",
+        ),
+        ('--x\r\nContent-Disposition: form-data; name="\uac00\uae00"\r\n\r\nv\r\n--x--', "invalid"),
+    ],
+    ids=(
+        "empty",
+        "over-field-limit",
+        "duplicate-field",
+        "header-like-value",
+        "truncated",
+        "unknown-fields",
+        "non-ascii-name",
+    ),
+)
+def test_multipart_payload_bounds_fail_closed_and_drop_values(
+    post_data: str,
+    expected_shape: str,
+) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(post_data=post_data))
+
+    row = owner.diagnostics()[0]
+    assert row.payload_role == "unresolved"
+    assert row.request_payload_shape == expected_shape
+    retained = json.dumps(asdict(row)) + repr(vars(owner))
+    for private_value in (
+        "fixture-private-account",
+        "fixture-private-ticket",
+        "fixture-private-duplicate",
+    ):
+        assert private_value not in retained
+
+
+# --- letsKorail DynaPath login route and closed classifier hardening (t_1e395085) ---------
+# The login page's DynaPath layer monkey-patches XHR/fetch, so the login POST travels on an
+# opaque wire path instead of the bundle's logical /ebizweb/common/loginProcess, and the
+# pinned callsite coordinates go stale whenever the CDN ships a new bundle hash. Both facts
+# must remain closed evidence instead of collapsing into official_other + invalid.
+
+DRIFTED_BUNDLE = "https://cdn.korail.com/bundle/bundle.4faff098392f70fa629a.js?v=1.0.221"
+
+
+def drifted_frame(column: int = 196277, *, name: str = "handleLogin") -> dict[str, object]:
+    return {"functionName": name, "url": DRIFTED_BUNDLE, "lineNumber": 2, "columnNumber": column}
+
+
+@pytest.mark.parametrize(
+    ("url", "drift"),
+    [
+        (PUBLIC_BUNDLE, False),
+        (DRIFTED_BUNDLE, True),
+        ("https://cdn.korail.com/bundle/bundle.fixture.js?v=1.0.221", False),
+        ("https://cdn.korail.com/dyna/dp.helper.js", False),
+        ("https://www.korail.com/bundle/bundle.4faff098392f70fa629a.js", False),
+    ],
+    ids=("pinned", "drifted-hash", "non-hash-bundle", "other-cdn-script", "non-cdn-origin"),
+)
+def test_public_bundle_pin_drift_is_a_closed_boolean_flag(url: str, drift: bool) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(
+        with_initiator(request(), {"stack": {"callFrames": [{**frame(), "url": url}]}})
+    )
+    row = owner.diagnostics()[0]
+    assert row.public_bundle_pin_drift is drift
+    encoded = json.dumps(asdict(row))
+    assert "4faff098392f70fa629a" not in encoded
+    assert DRIFTED_BUNDLE not in encoded
+
+
+def test_dyna_path_login_receives_role_from_complete_handle_login_and_exact_fields() -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(
+        with_initiator(
+            request(
+                url="https://www.korail.com/fixture-private-dyna-wire-path",
+                post_data=multipart_body(SPA_LOGIN_PAYLOAD),
+            ),
+            {"stack": {"callFrames": [drifted_frame(name="request"), drifted_frame()]}},
+        )
+    )
+    owner.on_response_received(response(200))
+    owner.on_loading_finished(terminal())
+    row = owner.diagnostics()[0]
+    assert row.path_family == "official_other"
+    assert row.request_payload_shape == "exact_login"
+    assert row.payload_role == "login_submission"
+    assert row.public_callsite == "unresolved"
+    assert row.initiator_handle_login is True
+    assert row.public_bundle_pin_drift is True
+    assert row.request_role == "login_submission"
+    encoded = json.dumps(asdict(row)) + repr(vars(owner))
+    for private_value in ("fixture-private-dyna-wire-path", "fixture-private-site"):
+        assert private_value not in encoded
+
+
+@pytest.mark.parametrize(
+    ("initiator", "post_data", "expected_role"),
+    [
+        # The handleLogin name without the exact login field set stays unresolved.
+        ({"stack": {"callFrames": [drifted_frame()]}}, None, "unresolved"),
+        # Exact login fields without a handleLogin frame stay unresolved.
+        (
+            {"stack": {"callFrames": [drifted_frame(name="request")]}},
+            multipart_body(SPA_LOGIN_PAYLOAD),
+            "unresolved",
+        ),
+        # A truncated initiator stack keeps the name fact but never the role.
+        (
+            {"stack": {"parentId": "fixture-private-parent", "callFrames": [drifted_frame()]}},
+            multipart_body(SPA_LOGIN_PAYLOAD),
+            "unresolved",
+        ),
+        # The body alone never carries a role without an initiator.
+        (None, multipart_body(SPA_LOGIN_PAYLOAD), "unresolved"),
+    ],
+    ids=("name-without-fields", "fields-without-name", "truncated-stack", "no-initiator"),
+)
+def test_dyna_path_role_inference_stays_bounded_without_both_evidence(
+    initiator: object,
+    post_data: object,
+    expected_role: str,
+) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    event = request(
+        url="https://www.korail.com/fixture-private-dyna-wire-path", post_data=post_data
+    )
+    if initiator is not None:
+        event = with_initiator(event, initiator)
+    owner.on_request_will_be_sent(event)
+    row = owner.diagnostics()[0]
+    assert row.request_role == expected_role
+    assert row.initiator_completion_reason != "invalid_frame"
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (None, None),
+        ({}, ()),
+        (
+            {"Content-Type": "multipart/form-data; boundary=fixture", "Referer": "fixture-private"},
+            (),
+        ),
+        ({"M-Token": "fixtur...alue"}, ("m-token",)),
+        ({"x-DynaPath-M-Token": "v", "m-token": "v2"}, ("m-token", "x-dynapath-m-token")),
+        ({"m-token": None}, ("m-token",)),
+    ],
+    ids=(
+        "uncaptured",
+        "none-present",
+        "allow-list-miss",
+        "one-name",
+        "family-both",
+        "value-ignored",
+    ),
+)
+def test_request_security_headers_retain_closed_allow_list_names_only(
+    headers: object,
+    expected: tuple[str, ...] | None,
+) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(headers=headers))
+    row = owner.diagnostics()[0]
+    assert row.request_security_header_names == expected
+    encoded = json.dumps(asdict(row)) + repr(vars(owner))
+    for value in ("fixture-private-token-value", "multipart/form-data", "fixture-private"):
+        assert value not in encoded
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (None, None),
+        ({"Referer": "fixture-private"}, "missing"),
+        ({"x-dynapath-deferred": "1764576000123"}, "numeric:1764576000123"),
+        ({"X-DynaPath-Deferred": "0"}, "numeric:0"),
+        ({"x-dynapath-deferred": "true"}, "opaque:4"),
+        ({"x-dynapath-deferred": ""}, "opaque:0"),
+        ({"x-dynapath-deferred": "1" * 21}, "opaque:21"),
+        ({"x-dynapath-deferred": "fixture-private"}, "opaque:15"),
+        ({"x-dynapath-deferred": None}, "opaque:unknown"),
+    ],
+    ids=(
+        "uncaptured",
+        "header-missing",
+        "numeric-date",
+        "numeric-zero",
+        "flag-text",
+        "empty",
+        "too-long-digits",
+        "opaque-token",
+        "non-string-value",
+    ),
+)
+def test_dynapath_deferred_request_header_keeps_only_closed_evidence(
+    headers: object,
+    expected: str | None,
+) -> None:
+    # Lead steering t_fe9a7c4b (t_81565dc5): the decoration header's real value is the
+    # next rejection-analysis lever. Digits (the RE-proven date form) survive verbatim;
+    # anything else is reduced to a length so no opaque token leaks.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(headers=headers))
+    row = owner.diagnostics()[0]
+    assert row.request_dynapath_deferred == expected
+    assert row.response_dynapath_deferred is None
+    encoded = json.dumps(asdict(row)) + repr(vars(owner))
+    assert "fixture-private" not in encoded
+
+
+def test_dynapath_deferred_response_header_evidence_is_captured() -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request())
+    event = response()
+    params = event["params"]
+    assert isinstance(params, dict)
+    response_data = params["response"]
+    assert isinstance(response_data, dict)
+    response_data["headers"] = {
+        "X-DynaPath-Deferred": "1764576000456",
+        "Content-Type": "application/json",
+    }
+    owner.on_response_received(event)
+    row = owner.diagnostics()[0]
+    assert row.response_dynapath_deferred == "numeric:1764576000456"
+    assert row.request_dynapath_deferred is None
+
+
+@pytest.mark.parametrize(
+    ("post_data", "expected_shape"),
+    [
+        ("fixture-private-opaque-wrapper-blob", "unknown_shape"),
+        ("<wrapper>fixture-private-xml</wrapper>", "unknown_shape"),
+        (
+            (
+                '--fixture-boundary\r\nContent-Disposition: form-data; name="payload";'
+                ' filename="fixture-file.bin"\r\nContent-Type: application/octet-stream'
+                "\r\n\r\nfixture-private-bytes\r\n--fixture-boundary--\r\n"
+            ),
+            "unknown_shape",
+        ),
+        ('{"broken":', "invalid"),
+        ("", "invalid"),
+        (
+            '--not a boundary\r\nContent-Disposition: form-data; name="x"\r\n\r\nv'
+            "\r\n--not a boundary--\r\n",
+            "invalid",
+        ),
+    ],
+    ids=(
+        "opaque-token",
+        "xml-like",
+        "multipart-file-part",
+        "broken-json",
+        "empty",
+        "invalid-boundary",
+    ),
+)
+def test_unknown_body_grammar_is_separated_from_malformed_body(
+    post_data: str,
+    expected_shape: str,
+) -> None:
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(request(post_data=post_data))
+    row = owner.diagnostics()[0]
+    assert row.payload_role == "unresolved"
+    assert row.request_payload_shape == expected_shape
+    encoded = json.dumps(asdict(row)) + repr(vars(owner))
+    for value in ("fixture-private-opaque", "fixture-private-bytes", "fixture-file.bin"):
+        assert value not in encoded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            '{"dynaPathResultCode":"fixture-private-result","errCode":"macro_err1",'
+            '"errEngMsg":"fixture-private-english","errMsg":"fixture-private-message",'
+            '"globalFlag":"fixture-private-flag","requestId":"fixture-private-request"}',
+            "protection",
+        ),
+        (
+            '{"strResult":"SUCC","h_msg_cd":"IRZ000001",'
+            '"hc14100En":{"strCustNo":"fixture-private-customer"}}',
+            "accepted",
+        ),
+    ],
+    ids=("macro-protection", "succ-on-unwrapped-wire"),
+)
+async def test_spa_multipart_login_body_alone_recognizes_the_login_response(
+    body: str,
+    expected: str,
+) -> None:
+    # Recognition must not depend on a pinned callsite or a legacy urlencoded transport:
+    # the exact wire field set is enough to read the completed response of that request.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    owner.on_request_will_be_sent(
+        with_initiator(
+            request(
+                url="https://www.korail.com/fixture-private-dyna-wire-path",
+                post_data=multipart_body(SPA_LOGIN_PAYLOAD),
+            ),
+            {"stack": {"callFrames": [drifted_frame(name="request"), drifted_frame()]}},
+        )
+    )
+    event = response()
+    params = event["params"]
+    assert isinstance(params, dict)
+    response_data = params["response"]
+    assert isinstance(response_data, dict)
+    response_data["mimeType"] = "application/json; charset=utf-8"
+    owner.on_response_received(event)
+    owner.on_loading_finished(terminal())
+
+    async def execute_command(command: dict[str, object]) -> object:
+        assert command == {
+            "method": "Network.getResponseBody",
+            "params": {"requestId": "login-1"},
+        }
+        return {"result": {"body": body, "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute_command) == expected
+    row = owner.diagnostics()[0]
+    if expected == "protection":
+        assert row.response_err_codes == ("macro_err1",)
+    else:
+        assert row.response_err_codes == ()
+    encoded = json.dumps(asdict(row))
+    for value in (
+        "fixture-private-english",
+        "fixture-private-customer",
+        "fixture-private-result",
+    ):
+        assert value not in encoded

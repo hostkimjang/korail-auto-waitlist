@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 
+import { SETTINGS_FIELD_CONTRACT } from "../src/api/systemSettings";
 import { selectStation } from "./support/stationSelection";
 
 interface ViewportCase {
@@ -33,6 +34,7 @@ const expectedResponsiveApiPaths = [
   "/api/v1/preferences/ui",
   "/api/v1/provider-accounts",
   "/api/v1/provider-runtime-status",
+  "/api/v1/providers",
   "/api/v1/stations",
   "/api/v1/watches",
 ] as const;
@@ -218,6 +220,22 @@ async function installMockApi(page: Page, telemetry: BrowserTelemetry): Promise<
         observation_interval_seconds: 5,
         preferences_updated_at: timestamp(-60_000),
       });
+      return;
+    }
+    if (path.endsWith("/providers")) {
+      telemetry.handledApiPaths.add(path);
+      // The installation switch is on, so only the account state limits automatic reservation.
+      await json(route, ["korail", "srt"].map((provider) => ({
+        provider,
+        timetable: true,
+        official_booking_link: true,
+        official_waitlist_link: false,
+        seat_monitoring: true,
+        reservation_once: true,
+        experimental: false,
+        enabled: true,
+        note: null,
+      })));
       return;
     }
     if (path.endsWith("/stations")) {
@@ -796,5 +814,176 @@ for (const viewport of viewportCases) {
     await expectProviderAccountWithinBounds(page, viewport);
     await expectReservationPolicyWithinBounds(page, viewport);
     await expectHomeApiAndBrowserClean(telemetry);
+  });
+}
+
+for (const viewport of viewportCases) {
+  test(`${viewport.name} keeps update confirmation keyboard accessible`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const telemetry = observeBrowser(page);
+    await installMockApi(page, telemetry);
+    await page.route("**/api/v1/system/update", (route) => json(route, {
+      schema: 1, managed: true, manager_available: true, checked_at: timestamp(),
+      current_version: "1.3.3", latest_version: "1.4.0", plan_id: "a".repeat(64),
+      available: true, reason: "update_available", message: "새 버전을 설치할 수 있습니다.",
+    }));
+    // Other status cards are outside this interaction; malformed safe fixtures
+    // exercise their existing unavailable state without contacting a server.
+    await page.route("**/api/v1/operations/summary", (route) => json(route, {}));
+    await page.route("**/api/v1/seat-status-sources", (route) => json(route, []));
+    await page.goto("/");
+    await page.locator(usesCompactShell(viewport) ? ".bottom-nav .bottom-item" : ".side-nav .nav-item")
+      .filter({ hasText: "설정" }).click();
+    await page.getByRole("navigation", { name: "설정 메뉴" })
+      .getByRole("button", { name: "로그·진행 상태" }).click();
+    const region = page.getByRole("region", { name: "앱 업데이트" });
+    const apply = region.getByRole("button", { name: "v1.4.0 업데이트" });
+    await expect(apply).toBeDisabled();
+    await expectWithinViewport(region, viewport.width);
+    await expectWithinViewport(page.locator(".system-update-consent"), viewport.width);
+    await expectVisibleActionTarget(apply, "update application action");
+    await expectVisibleActionTarget(region.getByRole("button", { name: "업데이트 확인" }), "update check action");
+    const consent = region.getByRole("checkbox", { name: /업데이트 중 잠시 접속이 끊깁니다/ });
+    await consent.focus();
+    await page.keyboard.press("Space");
+    await expect(consent).toBeChecked();
+    await expect(apply).toBeEnabled();
+    await page.keyboard.press("Tab");
+    await expect(region.getByRole("button", { name: "업데이트 확인" })).toBeFocused();
+    const widths = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+    expect(widths.scroll).toBeLessThanOrEqual(widths.client);
+  });
+}
+
+const LONG_INSTALL_PATH =
+  "/Users/someone/Library/Application Support/MacMiniHomeServer/services/railwait-with-a-long-install-folder-name";
+
+function serverSettingsSnapshot(): Record<string, unknown> {
+  const longValue = "x".repeat(180);
+  return {
+    schema: 1, managed: true, manager_available: true, available: true, reason: "ready",
+    revision: "a".repeat(64),
+    fields: SETTINGS_FIELD_CONTRACT.map(({ key, kind, scope }) => (kind === "secret"
+      ? { key, kind, scope, value: null, configured: true }
+      : { key, kind, scope, value: kind === "boolean" ? "false" : "", configured: kind === "boolean" })),
+    raw: `COMPOSE_PROJECT_NAME=railwait\nPOSTGRES_PASSWORD=••••••\nLONG_VALUE=${longValue}\n`,
+    secret_keys: ["POSTGRES_PASSWORD", "TAGO_SERVICE_KEY"],
+    locked_keys: ["COMPOSE_PROJECT_NAME", "RAILWAIT_INSTALL_PROFILE_WITH_A_LONG_NAME"],
+    restart_available: true,
+    install_location: {
+      install_path: LONG_INSTALL_PATH,
+      env_path: `${LONG_INSTALL_PATH}/.env`,
+      host_os: "darwin",
+    },
+  };
+}
+
+for (const viewport of viewportCases) {
+  test(`${viewport.name} keeps server settings within bounds and keyboard operable`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const telemetry = observeBrowser(page);
+    await installMockApi(page, telemetry);
+    await page.route("**/api/v1/system/settings", (route) => json(route, serverSettingsSnapshot()));
+    await page.goto("/");
+    await page.locator(usesCompactShell(viewport) ? ".bottom-nav .bottom-item" : ".side-nav .nav-item")
+      .filter({ hasText: "설정" }).click();
+    await page.getByRole("navigation", { name: "설정 메뉴" })
+      .getByRole("button", { name: "서버 설정" }).click();
+    const region = page.getByRole("region", { name: "서버 설정" });
+    const form = region.getByRole("form", { name: "서버 설정 항목" });
+    await expect(form).toBeVisible();
+
+    await expectWithinViewport(page.locator(".settings-panel"), viewport.width, "settings panel");
+    const groups = form.locator(".server-settings-group");
+    await expect(groups).toHaveCount(4);
+    for (let index = 0; index < 4; index += 1) {
+      await expectWithinViewport(groups.nth(index), viewport.width, `server settings group ${index + 1}`);
+    }
+    const switchRows = region.locator(".server-settings-switch");
+    await expect(switchRows).toHaveCount(6);
+    for (let index = 0; index < 6; index += 1) {
+      await expectVisibleActionTarget(switchRows.nth(index), `server settings switch ${index + 1}`);
+    }
+    await expectVisibleActionTarget(
+      region.getByRole("button", { name: "개발자 확인 값 채우기" }),
+      "developer app link values action",
+    );
+
+    const linkSwitch = region.getByRole("switch", { name: "SRT 예매 홈 앱 연결" });
+    await linkSwitch.focus();
+    await page.keyboard.press("Space");
+    await expect(linkSwitch).toBeChecked();
+    await expect(region.getByText("버전을 입력하기 전까지 이 연결은 꺼진 상태로 동작합니다.")).toBeVisible();
+    await region.getByRole("textbox", { name: "SRT 예매 홈 검증한 앱 버전" }).fill("2.0.41");
+    await expect(region.getByText("웹 화면만 다시 시작합니다(몇 초). 진행 중인 대기에는 영향이 없습니다.")).toBeVisible();
+    const apply = region.getByRole("button", { name: "변경 적용" });
+    await expect(apply).toBeEnabled();
+    await expectWithinViewport(region.locator(".server-settings-review"), viewport.width, "server settings review");
+    await expectVisibleActionTarget(apply, "server settings apply action");
+    await expectVisibleActionTarget(region.getByRole("button", { name: "변경 취소" }), "server settings reset action");
+
+    await region.getByText("고급: .env 직접 편집").click();
+    const editor = region.getByRole("textbox", { name: ".env 원문" });
+    await expect(editor).toBeVisible();
+    await expectVisibleActionTarget(region.locator(".server-settings-advanced > summary"), "advanced editor summary");
+    await expectWithinViewport(region.locator(".server-settings-advanced"), viewport.width, "advanced editor");
+    await expectVisibleActionTarget(region.getByRole("button", { name: "원문 적용" }), "raw apply action");
+
+    const location = region.getByRole("region", { name: "설정 파일 위치" });
+    await expectWithinViewport(location, viewport.width, "install location card");
+    for (const name of [
+      ".env 위치 복사",
+      "Finder에서 .env 보기 명령 복사",
+      "railwait CLI(1.5.0 이상)로 열기 명령 복사",
+    ]) {
+      await expectVisibleActionTarget(location.getByRole("button", { name }), name);
+    }
+
+    const restartPanel = region.getByRole("region", { name: "서비스 다시 시작" });
+    await expectWithinViewport(restartPanel, viewport.width, "service restart panel");
+    const restart = restartPanel.getByRole("button", { name: "앱 서비스 다시 시작" });
+    await expect(restart).toBeDisabled();
+    const restartConsent = restartPanel.locator(".server-settings-consent");
+    await expectVisibleActionTarget(restartConsent, "service restart consent");
+    await restartPanel.getByRole("checkbox").check();
+    await expect(restart).toBeEnabled();
+    await expectVisibleActionTarget(restart, "service restart action");
+
+    const widths = await page.evaluate(() => ({
+      client: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    expect(widths.scroll).toBeLessThanOrEqual(widths.client);
+    expect(telemetry.pageErrors).toEqual([]);
+  });
+}
+
+for (const viewport of viewportCases) {
+  test(`${viewport.name} keeps the manager upgrade guidance within bounds`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const telemetry = observeBrowser(page);
+    await installMockApi(page, telemetry);
+    await page.route("**/api/v1/system/settings", (route) => json(route, {
+      schema: 1, managed: true, manager_available: true, available: false, reason: "manager_upgrade_required",
+      revision: null, fields: [], raw: null, secret_keys: [], locked_keys: [],
+    }));
+    await page.goto("/");
+    await page.locator(usesCompactShell(viewport) ? ".bottom-nav .bottom-item" : ".side-nav .nav-item")
+      .filter({ hasText: "설정" }).click();
+    await page.getByRole("navigation", { name: "설정 메뉴" })
+      .getByRole("button", { name: "서버 설정" }).click();
+    const region = page.getByRole("region", { name: "서버 설정" });
+    await expect(region.getByText("서버 설정을 바꾸려면 설치한 컴퓨터의 관리 서비스를 한 번 교체해야 합니다.")).toBeVisible();
+
+    await expectWithinViewport(region, viewport.width, "manager upgrade guidance");
+    for (const label of ["macOS·Linux", "Windows PowerShell"]) {
+      await expectVisibleActionTarget(region.getByRole("button", { name: `${label} 명령 복사` }), `${label} copy action`);
+    }
+    const widths = await page.evaluate(() => ({
+      client: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    expect(widths.scroll).toBeLessThanOrEqual(widths.client);
+    expect(telemetry.pageErrors).toEqual([]);
   });
 }

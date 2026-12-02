@@ -29,6 +29,7 @@ PUBLIC_SYMBOLS = {
     "ExactVisibleReader",
     "KorailCredentialInput",
     "KorailLoginMethod",
+    "HumanizedLoginInputPort",
     "LoginAttemptState",
     "LoginExecuteScript",
     "LoginGoTo",
@@ -63,6 +64,7 @@ OWNER_DEFINITIONS = {
 OWNER_TYPE_ALIASES = {
     "ExactTextWaiter",
     "ExactVisibleReader",
+    "RandomUniform",
     "ResponseSafetyGuard",
     "SnapshotReader",
 }

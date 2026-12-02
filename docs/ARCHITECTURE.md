@@ -32,6 +32,80 @@ flowchart LR
 
 Docker Compose는 위 서비스를 하나의 배포 단위로 실행합니다. 웹과 API만 외부 요청을 받고, 데이터베이스와 작업 큐는 내부 네트워크에 둡니다.
 
+## 관리형 설치의 업데이트 경계
+
+CLI의 `internal/terminal`은 한국어 단계·입력 안내·실제 경과 시간과 일반 텍스트 출력을 담당한다.
+`internal/setup`은 OS별 도구 탐색·기존 Docker 환경 재사용·공식 패키지 다운로드·서명 검증·네이티브 설치와
+Windows WSL 준비를, `internal/access`는 Tailscale 연결 계획·기존 경로 보존·부분 실패 확인을 맡는다.
+명령의 마법사는 이 경계를 조합하며
+비밀 입력과 설치 정책을 렌더러에 전달하지 않는다. HTTPS 접속 설정 변경은 릴리스 변경과 같은
+백업·유지보수 gate·재시작 절차를 사용하되 허용 origin·보안 쿠키 세 항목만 변경한다.
+
+필수 도구 설치는 `DependencyPlan`의 고정 공식 HTTPS 주소와 예상 배포자를 사용한다. `InstallDependency`는
+현재 사용자 전용 임시 폴더에서 파일을 받고 macOS 코드·패키지 서명 또는 Windows Authenticode를 검증한 뒤
+OS 설치 창을 호출한다. 기존 설치가 발견되면 덮어쓰지 않는다. `InstallResult`의 `Installed`,
+`RebootRequired`, `NeedsUserAction`은 설치 종료·재부팅·권한 또는 로그인 조치를 구분하며 실제 준비 상태는
+별도로 다시 검사한다. 시스템 설치가 시작된 후 취소되면 해당 프로세스 종료까지 기다려 설치 파일을 유지하고,
+DMG 연결 해제가 실패하면 경로를 보존해 보고한다. Linux·비대화형 실행에는 공식 준비 안내를 제공한다.
+
+정상 Lima·Colima 등 기존 로컬 Docker의 context·socket을 재사용하고 전역 context를 변경하지 않는다.
+설치별 프로젝트·볼륨·포트를 분리하며 Tailscale도 기존 노드와 관련 없는 Serve·TCP 경로를 보존한다.
+Tailscale의 `NeedsLogin` 상태에서만 옵션 없는 `up`을 실행해 기존 프로필을 유지한다. `login`으로 프로필을
+전환하거나 이미 연결된 노드에 `up`을 재실행하지 않으며 초기화·오프라인 상태는 재확인·연결 복구로 처리한다.
+첫 Serve 설정의 HTTPS 승인 요구는 해당 적용 명령의 제한된 출력에서 공식 `/f/serve` 주소만 식별한다.
+일회용 주소를 오류 문자열·JSON·상태 파일로 내보내지 않고 대화형 브라우저 인계에만 사용한다.
+기존 경로가 바뀌지 않았고 생성 결과도 불명확하지 않을 때에만 최대 5분간 같은 계획을 재검증하며 대기한다.
+필수 도구의 OS 서명 검증과 Railwait 배포 묶음의 Ed25519 검증은 별도 신뢰 경계다.
+
+첫 로그인은 `tailscale up`의 stdout·stderr를 제한된 메모리 버퍼에서 처리하며 공식 `/a/…` HTTPS 주소만
+검증해 브라우저로 한 번 인계한다. 원문 출력은 전달하지 않는다. 초기화·기기 승인·일시 오프라인은 5분의
+deadline 안에서 상태만 확인하며 기존 노드의 인증을 다시 시작하지 않는다. Docker도 최초 실행 뒤 최대
+5분 확인하고 초기 기본 context에서 Docker Desktop으로 준비된 경우만 탐색 결과 전환을 허용한다.
+
+Windows 재부팅 재개는 현재 사용자의 HKCU `Run`과 비밀값 없는 보호된 옵션 파일을 사용한다.
+표준 사용자에게도 적용되도록 `RunOnce`에 의존하지 않으며, 자기 명령과 일치하는 등록은 소비 시 한 번
+제거한다. `resume.lock` 커널 잠금으로 등록·소비를 직렬화하고 기존 기록·다른 등록은 검증 없이 덮어쓰지
+않는다. 취소·등록 실패는 이번 시도에서 만든 자원만 정리한다. 잠금 파일은 다음 실행의 동기화용으로
+보존하며 관리자 입력은 원문을 복사하지 않고 기존 보호 파일 경로만 보존한다.
+등록 전에 명령의 UTF-16 260단위와 옵션 JSON의 32KiB 제한을 검사한다. 소비 시 자기 명령의 등록을
+먼저 제거하므로 손상된 상태가 로그인마다 반복 실행되지 않으며, 손상된 원본 파일은 복구용으로 보존한다.
+
+초기 키 준비는 `internal/install/initial_secrets.go`와 `push_config.go`가 소유한다. 내부 키 6종은 기본적으로
+각각 별도 난수를 생성하며, 보호된 JSON의 `app_secrets` 또는 마법사의 숨김 입력으로 직접 지정할 수도 있다.
+허용 이름은 `POSTGRES_PASSWORD`, `SECRET_ENCRYPTION_KEY`, `AUTH_SESSION_SECRET`,
+`KORAIL_BROWSER_ADAPTER_TOKEN`, `SRT_PROVIDER_ADAPTER_TOKEN`, `KORAIL_PROVIDER_COOLDOWN_REDIS_PASSWORD`이며
+직접 입력은 URL-safe 영문·숫자·`-`·`_` 32~1024자로 제한한다. VAPID는 JSON `webpush`의
+`public_key`·`private_key`·`subject`를 받거나 P-256 키 쌍을 자동 생성한다. raw 키의 base64url 형식,
+유효한 32바이트 비밀키와 대응 공개점의 일치, 호스트만 담은 HTTPS 또는 mailto subject를 검증한다.
+새 설치의 자동 subject는 계획된 HTTPS 주소에서 포트·경로를 제외한 호스트 주소이며 로컬 전용이면
+`https://github.com`이다. 실제 운영자 연락처는 수동으로 지정할 수 있다. 기존 PEM·DER 키도 표현을
+보존하고 subject 호환성만 보완한다. 외부 TAGO 키는 발급하지 않는다.
+
+재개는 기존 내부 키와 VAPID 키를 유지하며 회전 요청은 거절한다. 기존 설치에 누락된 VAPID 설정은
+`configure_push` 후보를 보호된 파일에 보존하고 기존 계획·drain·암호화 백업·재생성·health 경계로 적용한다.
+후보는 VAPID 세 항목 외의 변경을 거절하고 이미 존재하는 키 쌍도 교체하지 않는다. 기존 키가 한쪽만 있거나
+손상됐으면 자동 복구로 덮어쓰지 않는다. 키 준비와 브라우저·OS 알림 권한, 실제 전달 결과는 별도 상태다.
+
+재개 명령은 `wizard_resume.go`가 실제 실행 파일과 설치 옵션에서 구성한다. 파일 인자는 절대경로로
+유지하고 POSIX·PowerShell별로 문자열을 인용한다. 입력 JSON의 경로만 보존하며 내용은 명령에 넣지 않는다.
+앱 설치 기록 전에는 상태 조회 명령을 생략하고 stdin JSON은 다시 전달하도록 안내한다.
+
+CLI와 호스트 관리 프로세스는 Go 단일 바이너리의 별도 모드다. 웹 API는 Docker socket·shell에 접근하지
+않고, 고정 DTO의 업데이트 요청 파일만 쓰며 관리자 인증·CSRF를 적용한다. 관리 프로세스는 서명된
+릴리스·호환성·만료된 계획 여부를 다시 검사한다. 배포 묶음은 Compose의 build를 제거하고 이미지 digest를
+고정한다. API만 요청 디렉터리와 인증 파일을 받고, 작업자는 maintenance control·operation lock만 읽는다.
+
+로컬 패키지는 공식 릴리스와 별도 형식·검증키를 사용한다. 사용자가 지정한 공개키로 manifest와
+이미지 archive를 검증하고 Docker에 태그 없이 적재하며, Compose는 서명된 이미지 식별자와
+`pull_policy: never`를 사용한다. 설치 원본과 키를 보존해 재개할 수 있지만 공식 업데이트로
+전환하지는 않는다. 소스 작업 트리의 해시와 dirty 여부는 패키지 생성 시점의 출처이며,
+기존 이미지가 그 소스에서 빌드됐다는 증명과 구분한다.
+
+공유 Linux `flock`은 입장한 HTTP·worker·sidecar·background 작업의 수명 동안 유지된다. 업데이트는
+새 작업을 막은 뒤 같은 파일에서 배타 잠금을 획득할 수 있는지 확인하며, async 취소 후 살아 있는
+동기 thread·브라우저 작업도 종료 전까지 drain되지 않는다. 저장소·UNKNOWN·cooldown 기록은 초기화하지 않는다.
+자세한 목표 설계와 현재 한계는 [설치·업데이트 설계](INSTALL_UPDATE_DESIGN.md)를 따른다.
+
 ## 구성 요소
 
 ### 웹 앱
@@ -150,6 +224,8 @@ KORAIL 로그인 DOM 드라이버는 입력과 화면 전이를, `pydoll/login_s
 제출 진단용 JSON 요청과 완료 응답은 64 KiB와 중첩 64단계를 상한으로 파싱합니다. 문자열 안의 괄호와
 이스케이프는 중첩으로 세지 않으며, Python·OS별 JSON 파서의 재귀 허용량에 의존하지 않습니다.
 깊이 초과는 요청의 `invalid`, 응답의 `unavailable`로 닫고 원문 값은 보관하지 않습니다.
+SPA multipart는 경계 사이 각 헤더의 필드 이름만 확인해 본문 형태를 판정합니다. 추가 형태 인식은
+실제 요청이나 응답 판정에 사용하지 않습니다.
 헤더·공식 세션 응답을 기다리는 동안 요청 그룹이 바뀌면 내부 revision으로 이전 결과를 폐기합니다.
 추가 요청이 해당 await 안에서 완료돼도 이전 양성·음성을 재사용하지 않으며 세션 확인 1회 제한을
 유지합니다. revision은 로그나 공개 응답에 내보내지 않습니다.
@@ -157,8 +233,8 @@ KORAIL 로그인 DOM 드라이버는 입력과 화면 전이를, `pydoll/login_s
 같은 계정 generation의 300~900초 재시도 간격에 사용됩니다. 실제 제출되지 않은 로컬 장애의 빠른 복구와
 명시적인 자격증명 거절·보호 응답의 기존 제한은 각각 유지합니다.
 
-로그인 제출 실패의 내부 진단은 관측 상태(`state`), 닫힌 실패 사유(`failure`), HTTP 상태(`status`)만
-sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 초과, 여러 공식 POST가 관측된 불확실성을
+로그인 제출 실패의 내부 진단은 관측 상태(`state`), 닫힌 실패 사유(`failure`), HTTP 상태(`status`)와
+실패 계층(`failure_layer`)을 sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 초과, 여러 공식 POST가 관측된 불확실성을
 구분하며 URL·본문·쿠키·입력값·요청 식별자는 기록하지 않습니다. 여러 POST 자체는 실패가 아니며,
 미완료 요청은 대기하고 식별자 누락·관측 상한 초과는 불명으로 중단합니다. 공개 API의 실패 응답과 재시도 간격은
 그대로 유지하며, 진단 필드를 추가했다는 사실을 실제 로그인 복구로 해석하지 않습니다.
@@ -167,6 +243,11 @@ sidecar 로그에 남깁니다. 이 값으로 실제 HTTP 오류, 응답 시간 
 입력값이 같거나 HTTP 200이 반환됐다는 사실만으로 인증을 완료 처리하지 않으며, HTTP 500이나
 관측 불명도 자격증명 오류로 단정하지 않습니다. 수동 브라우저의 성공은 서버 session의 `READY`나
 공식 좌석·예약 성공의 근거로 투영하지 않습니다.
+
+Pydoll 어댑터는 탭의 문서 시작 스크립트를 등록하거나 회수하지 않으며 등록 식별자도 추적하지 않습니다.
+선택형 로그인 진단을 켜면 해당 시점의 현재 문서에 추가 진단을 적용합니다. 이 진단은 인증 판정이나
+보호 응답 이후의 대기·재시도 규칙을 바꾸지 않습니다. 설정의 기본값과 적용 범위는
+[운영 안내의 KORAIL 로그인 설정](OPERATIONS.md#korail-로그인-설정)을 참고하세요.
 
 로그인 DOM 드라이버는 현재 활성 패널의 요청한 방식과 유일한 입력칸·버튼을 확인해 이미 선택된 탭의
 재클릭을 생략합니다. 현재 입력칸의 연결·표시·입력 가능 상태와 빈 값을 boolean으로 확인하고
@@ -212,21 +293,17 @@ v1.2.3부터 공지 제목·본문·이미지 대체 텍스트에 의존하지 �
 겹친 창은 실제 닫기 위치의 hit test로 누를 수 있는 창을 찾고,
 긴 공지는 닫기 버튼까지 스크롤합니다. DOM identity와 콘텐츠 fingerprint를 메모리에서만 사용해 창당
 한 번 닫으며 새 공지가 같은 modal에 교체돼도 구분합니다. 한 호출은 최대 5개·5초이며 체크박스는
-변경하지 않고 공지 본문 링크도 누르지 않습니다. 모든 표시 modal이 공지 구조로 검증돼야 처리하며
-확인·동의·복수 버튼·입력 폼·iframe·구조 미확인·보호 신호·불확실 닫기는 조회 실패로 끝납니다.
+변경하지 않고 공지 본문 링크도 누르지 않습니다. v1.4.1부터 판정은 화면에 그려진 창을 기준으로 합니다.
+같은 모듈의 브라우저 스크립트가 대화상자와, 대화상자 표시 없이 화면 가운데 영역을 덮는 고정 레이어에서 공지
+근거(코레일 공지 틀 또는 그만 보기 체크박스·단추)를 찾고, 보이는 이름이 정확한 닫기 어휘인 단추만 누릅니다.
+접근성 이름은 같은 뜻이나 장식만 허용합니다. 추가 CTA·링크·체크박스는 누르지 않으므로 판정을 막지 않으며,
+입력·form 제출·본문 밖 iframe·중첩 대화상자·모호한 닫기·근거 없는 대화상자는 닫힌 거부 사유 코드와 함께 조회
+실패로 끝납니다. 대화상자로 표시되지 않은 레이어는 검증될 때만 닫고 그 밖에는 호출자 흐름에 맡깁니다. 기존 공지
+틀은 고정 selector(strict)로, 그 밖의 변형은 스크립트가 표시한 닫기 단추(fallback)로 누릅니다. 거부 사유와
+구조 요약은 `notice_observations.py`가 Redis에 보관하고, `search_coordinator.py`가 공식 조회 성공 뒤 같은
+writer로 지웁니다. 보호 신호와 불확실한 닫기는 계속 조회 실패로 끝납니다.
 시간표 application은 공식 조회 실패 뒤 TAGO의 미관측 좌석에 닫힌 실패 사유를 전달합니다. 실제
 설정 누락·제공원 실패·보호 응답을 구분하고, 이후 검증된 공식 근거의 overlay와 등록 제한은 유지합니다.
-
-v1.3.3은 strict/fallback에 같은 안전 판정을 적용합니다. `.layerWrap.emer_pop .pop_content` 또는
-명확히 연결된 공지 숨김 checkbox가 공개 근거입니다. 클래스가 달라지거나 닫기가 접근성 이름이 있는
-아이콘으로 바뀌어도 이 근거와 정확한 닫기 이름·비업무 제어를 검증하면 처리합니다. 입력 라벨은
-label·aria-label·aria-labelledby·title을 함께 확인하며 기존 layer의 무라벨 `popClose숫자`만 실측 예외입니다.
-폼·편집 영역·사용자 정의 입력·결제/동의/예약 행동·모호한 추가 버튼·중첩 dialog는 제외합니다.
-DOM identity와 content fingerprint는 같은 layer에 이어지는 새 공지를 구분하고, 별도 close-node identity는
-버튼 조회와 클릭 사이의 교체를 검출합니다. 두 단계 모두 상한 5회·5초와 불명확한 전달 중단을 유지합니다.
-예약 문맥에서도 새 공지 구조를 처리하되 공개 표식이 없는 예약 창은 기존 예약 정책에 남깁니다.
-닫기 없는 창의 Escape/native close 추측은 제거했습니다. 실패 진단에는 닫힌 제어 분류만 보존하며
-임의 클래스/버튼 문구는 저장하지 않습니다. 새 구조 관측은 fixture·수정안 검토의 입력이지 자동 배포가 아닙니다.
 
 ### 대기 등록
 
@@ -448,7 +525,12 @@ iOS·iPadOS 16.4 이상은 홈 화면에 설치한 Web App에서 표준 Web Push
 - 인증 필요·운영사 보호 신호는 예약 명령 경계를 기준으로 분리합니다. 영속된 `reservation_requested` 전에 끝난 시도만 `AUTH_REQUIRED`·`PROVIDER_BLOCKED`와 재인증 뒤 `auth:` 예약 episode를 가질 수 있습니다. 그 단계 뒤의 terminal 또는 최초 공식 확인에서 같은 신호가 나오면 명령 결과를 `UNKNOWN`으로 보존하고 계정·watch만 `auth_required`로 멈추며, 같은 credential generation을 다시 인증해도 새 예약 없이 read-only reconciliation만 재개합니다. 단, 같은 최초 확인에서 provider별 exact `CONFIRMED_PAYMENT_REQUIRED`·`CONFIRMED_PAID` 양성 근거를 얻었다면 그 근거가 terminal의 인증·보호 신호보다 우선합니다. 재확인 중의 인증·보호 신호는 6회 evidence 횟수를 소비하지 않고 기존 수동 승인 marker를 지우며, 새 generation은 과거 시도의 예약 상태를 자동으로 이어서 판단하지 않습니다. legacy `AUTH_REQUIRED`·`PROVIDER_BLOCKED` 행도 `reservation_requested`가 남아 있으면 재인증 시 `UNKNOWN`으로 정규화하고 예약 claim을 허용하지 않습니다. 인증·보호 근거는 해당 provider와 credential generation의 계정 행에 먼저 적용합니다. 외부 I/O 중 watch 삭제가 이긴 경합에서는 존재하지 않는 watch 전이·outbox를 만들지 않지만 계정 강등만 커밋해 provider-global 호출 gate가 삭제된 aggregate와 함께 사라지지 않게 합니다.
 - `NOT_AVAILABLE` 뒤에는 확정적인 판매 불가 관측과 그 이후의 새 행동 가능 관측이 모두 있어야 다음 가용성 에피소드를 엽니다. 연속 행동 가능 관측만으로 즉시 재시도하지 않습니다.
 - adapter가 정상 반환한 `FAILED`는 예약 명령 전달 전 종료가 확인된 결과이므로 공식 예약 내역 수동 확인을 요구하지 않습니다. 반대로 KORAIL·SRT 외부 호출 경계를 탈출한 timeout·transport·5xx·응답 검증 예외는 명령 전달 여부를 증명할 수 없으므로 `UNKNOWN`으로 보존해 공식 확인과 재조정으로 보냅니다. KORAIL은 예약 click 사실이나 `reservation_requested` 시각 중 하나만 남은 부분 증거도 전달 가능성으로 간주해 `UNKNOWN`으로 잠급니다. `0040_legacy_failed_unknown`은 이 구분을 영속하기 전 외부 provider가 남긴 `FAILED/PROVIDER_UNAVAILABLE` 중 확인·재조정 근거가 없는 완료 행을 배포 시 한 번 `UNKNOWN`으로 보수 정규화하고 즉시 읽기 전용 재확인을 예약합니다. 이 데이터 fence는 downgrade로 되돌리지 않으며, 구버전으로 복귀해야 하면 업그레이드 전 검증 백업을 복원합니다. 보호 응답과 공식 부재가 두 번 확인되지 않은 `UNKNOWN`은 자동으로 새 시도를 열지 않고 공식 예약 내역 확인 또는 계정·운영 상태 확인을 안내합니다.
-- 공식 확인에서 결제보류 종료가 확정되면 감시로 복귀하되, 예약 목록 부재와 목록에 남은 결제기한 경과를 같은 보류 종료 정책으로 다룹니다. 두 경우 모두 보류 종료 뒤 확정 비가용 관측과 그 이후의 새 행동 가능 관측이 있어야 다음 에피소드를 엽니다.
+- 공식 확인에서 미결제 보류 종료가 확정되면 좌석 감시는 재개하고 작업 전체의 자동 예매는 사용자 승인까지
+  멈춥니다. 예약 목록의 대상 부재와 결제기한 경과에 같은 정책을 적용합니다. 다른 후보에 새 좌석이 나오거나
+  같은 좌석이 매진 뒤 다시 열려도 승인 전에는 예매하지 않습니다. 이전 정책이 발행한 자동 재예매 키도 실행 단계에서
+  차단합니다. 결제보류 종료 이벤트는 이벤트 종류와 `status`로 감시 재개를, `automatic_reservation_retry=false`로
+  자동 예매 중단을 각각 나타냅니다. 보류별 `manual_rearm_revision`을 확인 요청과 대조해 이미 다른 보류로
+  바뀐 작업에 오래된 대화상자의 승인이 적용되지 않게 합니다.
 - 미래 결제기한이 있는 `PAYMENT_REQUIRED`는 최초 공식 확인과 별도로 기한 전 후속 read-only reconciliation을 최대 6회 실행합니다. 첫 후속 확인은 즉시 실행하고, 완료된 후속 확인 횟수 기준 다음 간격은 30초, 30초, 2분, 5분, 10분이며 여섯 번째 뒤에는 추가 기한 전 확인을 예약하지 않습니다. 기한 경계에서는 기존 post-deadline final read를 별도로 한 번 수행할 수 있습니다. 기한 전 확인은 attempt 자신의 보류가 아직 끝나지 않았고(`post_deadline_reconciled_at` 없음) 자신의 결제기한도 지나지 않은 경우에만 선택합니다. 종료된 보류 뒤 재시작으로 새 attempt가 watch를 다시 `PAYMENT_REQUIRED`로 만들어도 이전 attempt는 watch의 새 기한을 근거로 다시 확인하지 않습니다. KORAIL 미결제 목록은 좌석을 주지 않으므로 결제기한이 기록된 attempt는 그 기한과 정확히 같은 보류만 결제보류로 확정하고, 기한이 다르거나 없는 보류는 같은 여정의 다른 예약으로 보고 `official_record_ambiguous`의 `INCONCLUSIVE`로 강등합니다. 인증 필요·운영사 보호 신호는 이 evidence 횟수를 소비하지 않고 계정 자동 호출을 멈추지만, 기존 결제기한·후보·공식 인계 CTA는 보존합니다. 동일 credential generation이 다시 인증된 뒤에만 결제 상태 읽기를 재개합니다. 정확한 `CONFIRMED_PAID` 양성 근거는 `PAYMENT_REQUIRED`를 `COMPLETED`로 해소합니다. 모든 `UNKNOWN` 공식 확인은 `unknown_result_follow_up`을 사용합니다. 예약 요청 뒤 영속되고 현재 승객 수와 정확히 일치하는 신뢰 가능한 비공개 `confirmation_correlation_seats`가 있는 경우에만 양성 결과를 허용합니다. 상관 좌석이 없으면 예약 상태 근거로 `NOT_FOUND`·`INCONCLUSIVE`만 수용하며 provider가 반환한 결제완료·결제보류는 공용 경계에서 `INCONCLUSIVE`로 강등합니다. KORAIL은 이 purpose에서 상관 좌석과 유일한 공식 발권 카드가 정확히 일치한 `CONFIRMED_PAID`만 허용하며, 좌석등급·호차·좌석을 제공하지 않는 미결제 목록으로 보류를 확정하지 않습니다. SRT는 provider가 반환한 공식 예약 결과에서 모든 승객의 정규화된 호차·좌석을 확보한 채 `UNKNOWN` fence로 이동한 경우에만, 공식 record의 여정·객실·인원·좌석 집합까지 유일하게 일치한 미결제 보류 또는 결제 완료를 허용합니다. `confirmation_correlation_seats`는 불확실한 동안 공개 REST·SSE·UI에 노출하거나 `reserved_seats`로 투영하지 않습니다. 단, SRT의 exact 공식 미결제 보류가 확인되면 그때 상관 좌석을 확정 `reserved_seats`로 승격하고 비공개 필드를 비웁니다. 결제 완료에서는 원래 attempt의 outcome·reason을 감사 근거로 보존하고, watch의 결제기한·공식 인계 URL·다음 관측을 지우며, 모든 나머지 후보를 종료합니다. active pre-reservation 상태인 `SCHEDULED`·`OFFICIAL_WAITLIST`·`SEAT_FOUND`·`RESERVING`은 먼저 `WATCHING`으로 정규화하고, 기존 `WATCHING`·`PAYMENT_REQUIRED`를 포함해 실제 `COMPLETED`로 전이한 경우에만 결제 완료 outbox를 attempt별로 한 번 생성합니다. provider I/O 동안 watch가 `PAUSED`·`AUTH_REQUIRED`·`COOLDOWN`으로 바뀐 보존 경합에서는 기존 watch 상태를 유지하되 exact paid 근거를 절대 fence로 남기고 결제·관측·재시도 상태와 모든 후보의 수동 승인 marker를 닫은 뒤 `confirmed_paid`의 `watch.reservation_reconciled`만 발행합니다. 이때 `watch.payment_completed`나 수동 확인 알림을 합성하지 않으며 비공개 상관 좌석은 REST·SSE·UI에 노출하지 않습니다. 해당 confirmation이 attempt에 투영된 뒤에는 바깥 watch 상태 전이가 아직 반영되지 않았어도 웹의 긴급 결제 카드·공식 결제 CTA·수동 재시도 안내를 숨깁니다. 부재·불명확 결과를 결제 완료로 추정하지 않습니다.
 - `watch.payment_completed` SSE는 event type과 aggregate/watch/candidate identity, terminal, `payment_required | watching → completed`, exact `reason=confirmed_paid`, `automatic_reservation_retry=false`의 닫힌 필드만 검증하고 payload의 raw message를 UI 근거로 사용하지 않습니다. 같은 `watch:{id}` subject의 sticky 결제 안내나 `UNKNOWN` 수동 확인 안내를 timed 성공 알림으로 교체하며, event가 유실돼도 canonical 목록의 exact `CONFIRMED_PAID` 근거와 완료 edge가 같은 복구를 수행합니다. `watch.reservation_reconciled`의 다른 outcome이나 불완전한 후보 문맥만으로 완료 알림을 합성하지 않습니다. timed 완료 알림의 닫기는 dismissal ledger에 저장하지 않습니다.
 - 사용자가 홈의 확인 대화상자에서 명시적으로 동의하면 `POST /watches/{watch_id}/reservation-rearm`이 종료된 결제보류 또는 반복해서 결론을 내지 못한 유일한 `UNKNOWN` 원본 시도와 승인 시각을 후보에 저장하고 즉시 일반 관측 작업만 예약합니다. `UNKNOWN`에서는 정확한 열차·운행일·출발시각·좌석등급의 예약이 공식 앱·홈페이지에 없음을 확인하는 필수 동의를 받습니다. 명령 자체는 운영사를 호출하거나 예약하지 않습니다. 승인 뒤 같은 원본 후보에서 더 늦게 생성된 운영사 공식 `AVAILABLE`·`LIMITED` 관측만 source attempt를 가리키는 별도 child episode를 열며, DB의 고유 episode fence가 provider 호출을 한 번으로 제한합니다. claim 시점에는 watch 전체의 미해소 `UNKNOWN`·정확한 결제 근거, 현재 계정 generation, source attempt와 confirmation 상태, 관측 출처·시각을 다시 확인하므로 다른 후보의 새 가용성도 fence를 우회하지 못하고 그 사이 결제보류·결제완료·인증 오류·공식 부재 확정으로 바뀌면 실행하지 않습니다. 매진·입석·불확실 관측은 승인을 소비하지 않고, 진행 중 예약·미종료 보류·출발 경과·미인증 계정과 수동 child가 만든 두 번째 `UNKNOWN`의 연쇄 재개는 거절합니다.
@@ -624,29 +706,6 @@ KORAIL browser source의 단발 예약 입력·결과 순수 정책은
 type을 호출 시점에 해석하는 호환 wrapper로 남습니다. 이 late-dispatch 계약 때문에 source class를 단순 alias
 facade로 바꾸지 않고, 독립 정책을 먼저 추출합니다.
 
-예매 도중 다시 나타난 공개 공지는 예약 안내창 판정 전에 처리합니다. 공식 검색 경로의
-기존 `.ReactModal__Content .layerWrap.emer_pop` 또는 v1.3.3의 공개 표식이 있는 새 구조를
-별도로 검사하고, 검증된 닫기 control만 한 번씩 누른 뒤 fresh snapshot을 읽습니다. 예약 안내창과 겹쳐 있어도 공지의 내용 링크·설문 참여·오늘
-그만 보기·예약 동의는 건드리지 않습니다. 예약 문맥에서는 공개 표식이 확인된 fallback만 사용하며 Escape는 사용하지 않습니다.
-한 예약 시도에서 최대 5회 닫기로 제한합니다. 남은 다중·미분류 dialog는 기존처럼 중단합니다.
-
-예약 보호 판정은 `pydoll/reservation_protection.py`가 소유합니다. HTTP 200이라도 관측기가 검증한
-`business_macro_err1`은 보호 결과이며 DOM control을 조회하거나 누르기 전에 종료합니다. HTTP 상태,
-업무 JSON, 본문, 보이는 보호 surface를 구분하고 기존 화면 marker와 403·429 중단은 유지합니다.
-로그에는 원문·URL 대신 phase·닫힌 trigger/source/resource와 제한된 요소 수만 기록합니다.
-
-`button.reservbtn`의 `예매`는 연결·활성·가시 상태와 중앙 hit target을 확인한 뒤 기존 네이티브 마우스로
-누릅니다. 버튼이 가려져 있으면 요청 단계로 기록하지 않고 공지 처리 루프로 돌아갑니다. 버튼 자신의 click
-이벤트가 관측된 경우에만 `reservation_requested`를 남기며, 관측 listener는 읽은 직후 제거합니다.
-클릭·관측 전송이 불명확하면 재클릭 금지를 유지한 채 공식 결과 화면을 계속 판독하고, 끝까지 확인되지
-않으면 `UNKNOWN` fence를 유지합니다. 반대로 네이티브 입력이 완료되고, 연결된 대상의 listener가 click을
-받지 않았으며 다른 요소에 가려졌음이 확인될 때만 미전달로 판정해 공지 처리로 돌아갑니다. 예약 안내의
-확인 버튼에도 같은 검증을 적용해 가로막힌 입력이 안내 처리 1회를 소모하지 않게 합니다. 공개 공지는
-최초 snapshot 뒤 dialog 열거 시점에도 다시 확인해 늦게 생성된 공지를 예약 선택으로 오분류하지 않습니다.
-좌석 선택에도 같은 입력 검증을 적용합니다. 전달이 불명확하면 좌석 선택을 반복하지 않고, 예매 버튼에
-앞서 여정·열차·좌석 등급이 정확한 공식 보존 상태를 추가 확인합니다. 이 단계도 실제 운영사 예약 성립을
-증명하지 않으므로 공식 예약 내역의 양성 확인은 별도로 필요합니다.
-
 KORAIL Pydoll 예약 팝업의 닫힌 분류는
 `korail_sidecar/pydoll/reservation_dialog_policy.py`가 소유합니다. 공식 `role=dialog` 안의 유일한 제목·본문과
 visible control label을 메모리에서만 정규화하며, 예약 callback의 `이용안내/확인`과 예약 결과의
@@ -658,12 +717,6 @@ visible control label을 메모리에서만 정규화하며, 예약 callback의 
 기존 예약 경계의 `예약내역확인/다른여정예약`, 다중·추가 control·구조 또는 문구가 달라진 dialog는 어떤
 버튼도 누르지 않고 manual-action 결과와 읽기 전용 공식 예약 목록 확인으로 넘깁니다. 로그에는
 원문 제목·본문·URL 대신 phase·닫힌 kind·control shape·dialog count·action enum만 기록합니다.
-
-공식 안내 조치로 정상 반환한 `ACTION_REQUIRED`·`CONSENT_REQUIRED`는 인증 실패가 아니므로 현재 계정 세대의
-인증 세션을 보존해 읽기 전용 공식 예약 내역 확인에 사용합니다. 요청 뒤 불명확한 결과의 durable fence와
-재예약 금지는 유지합니다. 보호·인증 실패·취소·브라우저 예외·전송 결과 불명은 기존처럼 세션을 폐기합니다.
-미분류 안내창은 원문을 남기지 않고 닫힌 제목·control 종류, 제목·본문 요소 수, 공식 구조 여부와 자동 처리
-설정만 추가로 기록해 선택자 변화와 지원하지 않는 행동을 구분합니다.
 
 KORAIL browser sidecar의 process-local HTTP client는 `korail_sidecar/client.py`가 canonical owner입니다. 정확한
 내부 origin 또는 test fixture origin만 허용하고 redirect·proxy 환경 상속을 끈 채 search·login·session·예약·
@@ -768,10 +821,15 @@ production sidecar의 `/readyz`는 브라우저 준비 상태뿐 아니라 공�
 고정 key `rail-waitlist:korail:provider-admission:v1`에는 계정 정보 없이 닫힌 이유·UTC 종료 시각·실제
 로그인 5xx 횟수를 저장합니다. Lua는 Redis `TIME`으로 읽고 원자적으로 가장 늦은 종료 시각을 보존하며,
 같은 시각에는 보호 이유를 우선합니다. 실제 로그인 5xx는 최대 세 단계 300→600→900초, 조회의 공식
-서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초), 호출
-제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 그대로 적용하며 기존의 더 긴 대기를 줄이지
+서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하되
+KORAIL 공통 대기(로그인·조회·예약 공유)의 연속 보호·레이트리밋 판정에는 6시간→12시간→24시간 상승 하한을
+적용합니다. 승격 단계는 고정 key `rail-waitlist:korail:protection-escalation:v1`(TTL 7일)에 영속돼 재시작을
+견디고, 새 공식 인증 성공만 리셋합니다(조회 성공은 리셋하지 않습니다). 호출
+제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 적용하며 기존의 더 긴 대기를 줄이지
 않습니다. 예전의 900초 하한은 사용하지 않습니다. 새 공식
-인증 성공은 횟수만 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
+인증 성공은 횟수와 승격 단계를 초기화하고 대기는 남깁니다. 조회 성공·계정 세대 변경은 둘 다 초기화하지 않습니다.
+철도 계정 연결 해제(DELETE)는 admission 대기·승격 단계·제출 마커를 함께 삭제해 새 크리덴셜 등록이
+이전 백오프에 막히지 않습니다(리셋 실패는 언링크를 되돌리지 않고 로그만 남깁니다).
 실제 갱신 뒤 hash TTL은 1일이며 읽기는 갱신하지 않습니다.
 
 저장된 계정의 `last_auth_status=authenticated`와 현재 keepalive 결과는 구분합니다. 그 상태의 계정이
@@ -904,38 +962,17 @@ actor만 이 owner를 직접 사용하고 역으로 조립 모듈을 참조하�
 runtime Callable alias 3개를 같은 객체로 복원하는 definition-free compatibility facade입니다. canonical·legacy·
 browser·reservation actor import 순서와 optional Pydoll backend의 지연 import 계약도 유지합니다.
 
-API의 provider session manager는 시작할 때 활성 계정을 예열하고 이후 10초마다 비밀값 없는 session telemetry를
-확인합니다. 같은 credential generation의 `READY` session이 마지막 공식 인증 확인 기준으로 재사용 가능하고
-갱신 임계값보다 많이 남았으면 외부 요청을 생략합니다. `COLD`·`STALE`, generation 불일치, sidecar 재시작으로
-session이 사라진 경우 또는 남은 재사용 시간이 임계값 이하인 경우에만 bounded prewarm을 시작합니다.
-KORAIL prewarm은 같은 auth lock 안에서 기존 session을 공식 same-origin 확인 요청으로 한 번 검증하고, 성공하면
-`last_verified`·`last_used`를 갱신합니다. 검증에 실패하거나 응답이 로그인 상태를 확정하지 못한 session은 먼저
-폐기한 뒤 같은 호출 안에서 새 로그인을 한 번 수행합니다. 즉 keepalive 불확실성 때문에 계정이 다음 주기까지
-미인증으로 남지 않습니다. 실패 backoff는 원인에 따라 나뉩니다. 운영사의 자격증명 판정인 `auth_required`는
-60초부터 최대 900초까지, 보호 응답은 1800초부터 최대 7200초까지 적용합니다. 코레일 탐지가 로그인 제출 간격으로
-차단하므로 보호 직후의 짧은 재시도를 피합니다(11월 1~2일 실측에서 보호 뒤 900초 재시도는 3회 중 2회 재차단,
-1800초 재시도는 2회 모두 통과). 반면 자격증명 확인에 도달하지도 못한
-어댑터·DB 실패는 5초부터 최대 60초까지만 기다려 어댑터가 살아나는 즉시 session이 복구됩니다. 저장된
-`auth_required` 상태는 같은 DB revision에서 운영사 판정 기준 최대 5회까지 복구를 시도하고, `provider_blocked`는
-횟수 제한 대신 보호 backoff 간격으로 계속 복구를 시도합니다. 어댑터 장애처럼 운영사에 닿지 못한 실패는 이
-복구 예산을 소비하지 않으며, 보호 응답과 취소는 session을 재사용하지 않고 fail-closed합니다.
+API의 provider session manager는 시작 시와 10초 주기마다 세션 상태를 확인합니다. 갱신 임계값 이하인 READY 세션,
+COLD·STALE 세션, 계정 세대 불일치, 그리고 KORAIL keepalive 기한이 된 세션은 예열 후보입니다. 관리자는 예열 직전에
+같은 운영사의 세션 수요를 조회하고, DB 상태 복구 정합성 처리 직전에도 같은 게이트를 지납니다. 자동 예약 감시와
+정책과 무관하게 `auth_required`로 인증 복구를 기다리는 감시가 수요이며, 수요가 없거나 조회할 수 없는 주기에는
+외부 호출도 상태 전이도 시작하지 않습니다. REQUIRED 요청은 이 게이트의 대상이 아닙니다.
 
-로컬 재사용 기한이 남았어도 코레일 서버는 유휴 로그인 세션을 먼저 만료시킵니다(11월 2일 약 1시간 반 미사용
-session의 `loginCheck`가 `logged_out`, 레츠코레일 로그인 안내는 10분 무입력 로그아웃). 그래서 session manager는
-KORAIL `READY` session의 마지막 공식 확인 경과(`last_verified_age_seconds`)가
-`KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초, 0이면 끔, 300~3600) 이상이고
-자동 예약 감시가 있으면 갱신 임계값과 별개로 같은 prewarm 경로를 호출합니다. 자동 예약 감시는
-`RESERVE_ONCE_BEFORE_PAYMENT` 정책의 KORAIL watch 중 `scheduled`·`watching`·`official_waitlist`·`seat_found`·
-`cooldown` 상태가 하나라도 있는지로 판단하며(`provider_account_management/session_keepalive.py`, keepalive가
-필요한 tick에만 `LIMIT 1` 조회), 조회 실패는 그 tick의 keepalive만 건너뜁니다. 이 경로의 auth actor는 자격증명을
-제출하지 않고 `loginCheck`만 호출해 양성이면 `last_verified`를 갱신하므로 재사용 기한이 계속 연장되고,
-로그아웃이거나 판독 불가면 위와 같이 session을 폐기한 뒤 아래 제출 간격 하한을 지키는 BACKGROUND 로그인으로
-넘어갑니다. manager는 마지막 공식 확인이 keepalive 간격 안에 있을 때만 이전 실패의 backoff를 지웁니다. 그래서
-keepalive가 실패해 snapshot이 여전히 `READY`로 보이거나 그 뒤 감시 조회가 실패해도 매 tick 재시도하지 않습니다.
-같은 revision에 보호 정지가 걸려 있어도 재사용 가능한 session이 정지를 먼저 풀기
-때문에 keepalive가 보호 backoff에 묶이지 않습니다. 성공한 keepalive는 기존 예열 성공과 같이 계정의
-`last_authenticated_at`을 갱신하고 인증 대기 watch 재개를 확인합니다. SRT는 재사용 prewarm이 `last_verified`를
-갱신하지 않으므로 이 keepalive 대상이 아닙니다.
+KORAIL 예열은 먼저 같은 세션의 공식 `loginCheck`를 실행합니다. 공식 양성은 검증 시각과 로컬 재사용 기한을 갱신합니다.
+만료·미확인 상태는 인증 성공으로 표시하지 않고 `not_checked`로 전이하며, 이전 성공 시각과 계정 보호 revision은 보존합니다.
+실제 BACKGROUND 로그인 제출이 관측된 보호 실패에만 별도 2h → 6h → 12h 계단을 적용합니다. API 관리자는 이 계단과
+다음 예열 시점을, 사이드카는 공통 보호와 제출 간격 하한을 관리합니다. 공식 성공으로 계단을 초기화하며, API 재시작 시
+DB 보호 정지만 복구해 첫 구간부터 다시 기다립니다. 자세한 운영 기준은 [운영 가이드](OPERATIONS.md)를 참고하세요.
 
 adapter 재시작이나 TTL 만료로 메모리 session이 없을 때 `dedicated_auto` 영속 profile은 로그인 화면으로 가기
 전에 공식 `loginCheck`를 한 번 호출합니다. 헤더는 이 응답으로 비동기 hydration되므로 cold start 직후의 즉시
@@ -1529,6 +1566,18 @@ DB cache, `TagoClient` 검증 cache에 동일하게 사용합니다. 상류가 �
 변경된 KORAIL 코드를 반환하면 추측하지 않고 갱신을 실패시켜 마지막 정상 snapshot을 유지합니다. cache schema
 v4와 migration `0041_station_cache_v4`는 보정 전 v2/v3 snapshot을 stale로 남겨 재수집하게 하며 기존 payload의
 version을 데이터 migration으로 올리지 않습니다. KORAIL 4자리 역 코드는 TAGO node ID로 변환하지 않습니다.
+
+릴리스에 포함하는 역 목록 스냅샷은 `timetable_management/bundled_station_catalog.py`가 소유합니다. 데이터 파일
+`timetable_management/data/bundled_station_catalog.json`은 실제 설치의 DB cache payload에서
+`apps/api/scripts/build_bundled_station_catalog.py`로 만들고, 출처(TAGO·코레일 역 안내 URL)·수집 시각·catalog
+schema version을 함께 기록합니다. 로더는 형식·schema version·출처·노드 ID 중복·표시 역 ⊆ 식별 역을 검증하고,
+어기면 스냅샷을 쓰지 않습니다. application은 유효한 DB cache를 항상 우선합니다. TAGO 키가 없으면 수집·lease·실패
+기록 없이 스냅샷을 바로 돌려주고, 키가 있는데 cache가 없고 수집이 실패하거나 시간을 넘기면 503 대신 스냅샷을
+돌려줍니다. 스냅샷은 DB cache에 저장하지 않으므로 키를 설정한 뒤에는 기존 수집 경로가 곧바로 최신 목록을
+받습니다. `TagoClient` 검증 cache도 스냅샷으로 채우지 않아, 공식 조회 실패 때의 TAGO 대체 시간표에는 여전히
+실제 TAGO 키가 필요합니다. 응답의 `catalog_origin`(`collected`·`bundled_snapshot`·`mock`, 기본값 `collected`)이
+이 구분을 전달하고, `retrieved_at`은 스냅샷의 원래 수집 시각입니다. catalog schema version을 올리면 스냅샷도
+다시 만들어야 하며 계약 테스트가 이를 강제합니다.
 웹의
 `features/new-wait/stationSearch.ts`는 같은 명시적 대응의 현재·이전 이름을 검색 alias로 유지하되, 선택값과
 API 요청에는 서버가 반환한 현재 표시명과 TAGO `node_id`를 그대로 사용합니다.
@@ -1650,8 +1699,14 @@ default·enum 저장값·relationship·transaction 계약을 바꾸지 않습니
 
 - 관리자 비밀번호는 Argon2id 해시로 저장합니다.
 - 철도 계정과 알림 채널의 비밀값은 애플리케이션 키로 암호화합니다.
-- 세션 쿠키는 HttpOnly와 SameSite 정책을 사용합니다.
-- 상태 변경 요청은 허용된 출처와 CSRF 값을 확인합니다.
+- 세션 쿠키는 HttpOnly와 SameSite 정책을 사용합니다. `AUTH_COOKIE_SECURE=true`이면 Secure를 붙이되, 평문 HTTP
+  loopback 같은 출처 요청에는 붙이지 않습니다. 이 요청은 같은 컴퓨터 밖으로 나가지 않고, 일부 브라우저는 평문
+  HTTP로 받은 Secure 쿠키를 저장하지 않아 로컬 로그인이 풀리기 때문입니다.
+- 상태 변경 요청은 출처(Origin)와 CSRF 값을 확인합니다. 출처는 `AUTH_ALLOWED_ORIGINS`에 있거나, 브라우저가
+  요청한 자기 loopback 주소(`127.0.0.0/8`·`localhost`·`::1`의 Host)와 정확히 같아야 합니다(`auth.loopback_same_origin`).
+  설치 프록시는 loopback에만 열리고 Host를 그대로 넘기므로, 원격 HTTPS 접속을 켠 설치에서도 같은 컴퓨터의
+  로컬 주소를 쓸 수 있습니다. 브라우저가 `Sec-Fetch-Site`를 보내면 `same-origin`이어야 합니다. 다른 포트·다른
+  이름·DNS 재바인딩 이름·LAN 주소는 이 예외에 들지 않습니다.
 - 비밀번호, 쿠키, 토큰, 결제정보를 URL·로그·이벤트에 넣지 않습니다.
 
 관리자 인증의 HTTP schema 3개와 `AdminAccount`·`AdminSession` mapper는 각각

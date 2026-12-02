@@ -236,6 +236,11 @@ class FakeLoginInput(FakeElement):
         assert return_by_value is True
         assert "inputs[0] === this" in script and "this.value === expected" in script
         assert len(arguments) == 2
+        if "expectedLength" in script:
+            # The t_f7be51dd input-state probe also runs on inputs; this fake
+            # models "probe unavailable" with a non-mapping value, and the call
+            # is deliberately not counted as an attestation.
+            return {"result": {"result": {"value": False}}}
         selector, expected = (argument["value"] for argument in arguments)
         valid = (
             selector == self.selector
@@ -366,6 +371,9 @@ async def test_session_clicks_exact_seat_and_reservation_once_then_stops_at_logi
         "_probe_official_authenticated_session",
         official_session_probe,
     )
+    # Activation seam must report confirmed foreground (t_c49fbbe9 gate) for the
+    # in-place login leg to reach its historical fail-closed outcome.
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     result = await session.reserve_once(reservation_request())
 
@@ -1399,7 +1407,14 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
     tab_selector: str,
     identity_selector: str,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    # The login form contract in this file is input-mode independent; the humanized
+    # raw-CDP input contract is pinned in tests/test_korail_pydoll_login_input_humanization.py.
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement(login_method.value)
     login_id = FakeLoginInput(identity_selector)
@@ -1423,7 +1438,7 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
             return [scoped_login, duplicate_outside_form]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1467,7 +1482,12 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
 async def test_login_submit_waits_for_method_tab_to_render_then_clicks_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("membership_number")
     login_id = FakeLoginInput(KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector)
@@ -1487,6 +1507,7 @@ async def test_login_submit_waits_for_method_tab_to_render_then_clicks_once(
     monkeypatch.setattr(session, "_visible_elements", visible)
     login_controls = AsyncMock(return_value=(login_id, password, submit))
     monkeypatch.setattr(session, "_wait_for_login_controls", login_controls)
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     submitted = await session._submit_login_form(reservation_request().credential)
 
@@ -1520,6 +1541,7 @@ async def test_login_submit_fails_closed_when_method_tab_never_becomes_unique(
     monkeypatch.setattr(session, "_visible_elements", visible)
     login_controls = AsyncMock()
     monkeypatch.setattr(session, "_wait_for_login_controls", login_controls)
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     submitted = await session._submit_login_form(reservation_request().credential)
 
@@ -1532,7 +1554,12 @@ async def test_login_submit_fails_closed_when_method_tab_never_becomes_unique(
 async def test_session_in_place_login_submits_once_without_navigation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("membership_number")
     login_id = FakeLoginInput(KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector)
@@ -1556,7 +1583,7 @@ async def test_session_in_place_login_submits_once_without_navigation(
             return [submit]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1591,7 +1618,12 @@ async def test_session_in_place_login_submits_once_without_navigation(
 async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("phone")
     login_id = FakeLoginInput(KorailLoginMethod.PHONE.identity_selector)
@@ -1604,7 +1636,7 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
             return [method_tab]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1644,14 +1676,19 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
     assert login_id.clear_calls == password.clear_calls == 0
     assert login_id.attestations == password.attestations == [True, True]
     assert submit.clicks == 1
-    assert session._tab.go_to.await_count == 2
+    assert session._tab.go_to.await_count == 3  # main entry + login + return to search
 
 
 @pytest.mark.asyncio
 async def test_session_accepts_official_session_before_login_header_hydrates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     install_completed_login_submission(session)
     method_tab = FakeElement("phone")
     login_id = FakeLoginInput(KorailLoginMethod.PHONE.identity_selector)
@@ -1664,7 +1701,7 @@ async def test_session_accepts_official_session_before_login_header_hydrates(
             return [method_tab]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(
         session,
@@ -1700,7 +1737,7 @@ async def test_session_accepts_official_session_before_login_header_hydrates(
     assert login_id.attestations == password.attestations == [True, True]
     assert submit.clicks == 1
     official_session_probe.assert_awaited_once_with()
-    assert session._tab.go_to.await_count == 2
+    assert session._tab.go_to.await_count == 3  # main entry + login + return to search
 
 
 @pytest.mark.asyncio
@@ -1718,7 +1755,12 @@ async def test_reservation_login_rejects_changed_input_before_submission(
     changed_input: str,
     stage: str,
 ) -> None:
-    session = _PydollSession("https://www.korail.com/ticket/login", 1_000, True)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/login",
+        1_000,
+        True,
+        humanized_login_input=False,
+    )
     identity_selector = KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector
     login_id = FakeLoginInput(identity_selector)
     password = FakeLoginInput("input#password[name='password'][type='password']")
@@ -1741,13 +1783,25 @@ async def test_reservation_login_rejects_changed_input_before_submission(
         session._login_driver, "_find_login_controls", AsyncMock(return_value=controls)
     )
     monkeypatch.setattr(session, "_wait_for_login_controls", AsyncMock(return_value=controls))
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
 
     with pytest.raises(BrowserSourceUnavailable) as error:
         await session._submit_login_form(reservation_request().credential)
 
     assert error.value.stage == stage
     assert submit.clicks == 0
-    assert login_id.clear_calls == password.clear_calls == 0
+    if changed_input == "input_not_delivered":
+        # Card t_f7be51dd: a value that never arrives gets one clear + retype of
+        # that field before the same fail-closed rejection — the healthy field
+        # and the credential POST are untouched.
+        assert login_id.clear_calls == 1
+        # FakeElement.clear wipes typed_values, so the single survivor is the
+        # retype itself — proof the field was re-entered after the clear.
+        assert login_id.typed_values == [reservation_request().credential.login_id]
+        assert password.clear_calls == 0
+        assert login_id.attestations.count(False) == 2  # gate rejected the retype too
+    else:
+        assert login_id.clear_calls == password.clear_calls == 0
     assert session._login_driver._submission is None
 
 
@@ -1885,7 +1939,7 @@ async def test_login_search_confirmation_uses_header_after_uncertain_official_pr
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_wait_for_exact_text", AsyncMock())
     monkeypatch.setattr(
         session,
@@ -1918,7 +1972,7 @@ async def test_login_search_confirmation_propagates_explicit_official_probe_prot
     error: Exception,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_wait_for_exact_text", AsyncMock())
     monkeypatch.setattr(
         session,
@@ -2562,7 +2616,7 @@ async def test_session_fails_closed_when_selected_login_form_does_not_match(
             return [scoped_login]
         return []
 
-    session._tab = SimpleNamespace(go_to=AsyncMock())
+    session._tab = SimpleNamespace(go_to=AsyncMock(), bring_to_front=AsyncMock(return_value=None))
     monkeypatch.setattr(session, "_visible_elements", visible)
     monkeypatch.setattr(session, "_has_exact_visible", AsyncMock(return_value=False))
 
@@ -2578,18 +2632,31 @@ async def test_session_fails_closed_when_selected_login_form_does_not_match(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failed_goto", "stage"),
+    [(1, "login_main_navigate"), (2, "login_page_navigate")],
+)
 async def test_session_maps_login_browser_errors_to_a_safe_stage(
     monkeypatch: pytest.MonkeyPatch,
+    failed_goto: int,
+    stage: str,
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
     install_completed_login_submission(session)
-    session._tab = SimpleNamespace(go_to=AsyncMock(side_effect=RuntimeError("opaque")))
+    calls = iter(range(1, 100))
+
+    async def go_to(_url: str, timeout: int) -> None:
+        del timeout
+        if next(calls) == failed_goto:
+            raise RuntimeError("opaque")
+
+    session._tab = SimpleNamespace(go_to=go_to)
     monkeypatch.setattr(session, "_has_exact_visible", AsyncMock(return_value=False))
 
     with pytest.raises(BrowserSourceUnavailable) as captured:
         await session.ensure_authenticated(reservation_request().credential)
 
-    assert captured.value.stage == "login_page_navigate"
+    assert captured.value.stage == stage
 
 
 @pytest.mark.asyncio

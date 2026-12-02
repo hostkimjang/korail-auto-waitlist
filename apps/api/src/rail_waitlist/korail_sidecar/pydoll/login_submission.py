@@ -22,7 +22,12 @@ type LoginSubmissionFailure = Literal[
     "missing", "timeout", "http_error", "network_error", "invalid_response", "ambiguous"
 ]
 type LoginRequestPathFamily = Literal[
-    "public_key", "public_login", "integration_check", "business_dynamic", "official_other"
+    "public_key",
+    "public_login",
+    "integration_check",
+    "business_dynamic",
+    "dyna_wrapper",
+    "official_other",
 ]
 type LoginRequestRole = Literal[
     "login_bootstrap", "login_submission", "integration_check", "conflicting", "unresolved"
@@ -31,6 +36,7 @@ type LoginRequestPayloadRole = Literal["login_submission", "unresolved"]
 type LoginRequestPayloadShape = Literal[
     "absent",
     "invalid",
+    "unknown_shape",
     "unrelated",
     "partial_login",
     "login_with_additions",
@@ -72,6 +78,20 @@ type LoginExecuteCommand = Callable[[dict[str, object]], Awaitable[object]]
 # These zero-based UTF-16 spans identify calls in that exact bundle only. They are
 # diagnostic evidence, never authentication policy or a meaning inferred from /web_s/.
 _PUBLIC_CALLSITE_BUNDLE_PATH = "/bundle/bundle.fcfd32491c1f6e0b2541.js"
+_PUBLIC_CALLSITE_BUNDLE_HASH = "fcfd32491c1f6e0b2541"
+# LetsKorail serves login.html with /dynaPath.do (stage 1) and loads a server-issued
+# /dyna/<token>.js stage 2 that monkey-patches XHR/fetch, so the login POST travels on an
+# opaque wire path. These same-origin script endpoints are a closed family; the token and
+# the rest of the path are discarded like every other provider path.
+_DYNA_PATH_DO_PATH = "/dynaPath.do"
+_DYNA_TOKEN_PATH_PREFIX = "/dyna/"
+# Header names the DynaPath/DynaTrace mobile anti-automation ecosystem is known to use.
+# Only existence of these closed names is captured; other header names and every header
+# value (including any token) stay private.
+_LOGIN_SECURITY_HEADER_ALLOW_LIST = frozenset({"m-token", "x-dynapath-m-token"})
+# A CDN bundle path with a different content hash means the pinned callsite columns above
+# are stale; that fact is retained as one boolean, never as the observed hash or URL.
+_CDN_BUNDLE_HASH_PATH_PATTERN = re.compile(r"/bundle/bundle\.([0-9a-f]{8,64})\.js")
 _PUBLIC_KEY_PATH = "/ebizweb/tour/mypage/pwd_action/pblk"
 _BODY_LIMIT = 65_536
 _JSON_DEPTH_LIMIT = 64
@@ -87,24 +107,46 @@ _LOGIN_PAYLOAD_BASE_FIELDS = frozenset(
         "deviceId",
     }
 )
+# The letsKorail SPA adds Device and Version to its wire form. Recognize the exact
+# field-name set in diagnostics only; it must not affect the login verdict.
+_SPA_LOGIN_INJECTED_FIELDS = frozenset({"Device", "Version"})
 _LOGIN_PAYLOAD_FIELD_SETS = frozenset(
     {
         _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec"},
         _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySecFlg"},
     }
 )
+_SPA_LOGIN_PAYLOAD_FIELD_SETS = frozenset(
+    keys | _SPA_LOGIN_INJECTED_FIELDS for keys in _LOGIN_PAYLOAD_FIELD_SETS
+)
 _LOGIN_PAYLOAD_KNOWN_FIELDS = _LOGIN_PAYLOAD_BASE_FIELDS | {"useKeySec", "useKeySecFlg"}
-# KORAIL's own error code (for example ``macro_err1``) is a short closed token. Only the
-# top-level ``errCode`` value is retained; messages, identifiers and every other value stay
-# private. A present value of any other shape is recorded as a fixed placeholder.
+# Retain only bounded values from the two known top-level code fields, not other values.
 _LOGIN_ERR_CODE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+# The observed popup code is -8002. Do not admit arbitrary strings or long numeric IDs
+# from the result-code field while its full upstream value domain is not known.
+_DYNA_PATH_RESULT_CODE_PATTERN = re.compile(r"-?[0-9]{1,4}")
 LOGIN_ERR_CODE_UNRECOGNIZED = "<unrecognized>"
+# Match only the disposition of a boundary-delimited, header-only FormData field.
+_MULTIPART_BOUNDARY_PATTERN = re.compile(r"--[A-Za-z0-9'()+_,./:=?-]{1,70}")
+_MULTIPART_FORM_FIELD_PATTERN = re.compile(
+    r'Content-Disposition:[ \t]*form-data;[ \t]*name="([^"\r\n]{1,128})"', re.IGNORECASE
+)
+_MULTIPART_FORM_FIELD_LIMIT = 32
 
 
 def sanitized_login_err_code(value: object) -> str:
     """Return a code-shaped provider error code or a fixed placeholder, never free text."""
 
     if isinstance(value, str) and _LOGIN_ERR_CODE_PATTERN.fullmatch(value):
+        return value
+    return LOGIN_ERR_CODE_UNRECOGNIZED
+
+
+def sanitized_dyna_path_result_code(value: object) -> str:
+    """Preserve short signed decimal codes, not arbitrary upstream strings."""
+    if type(value) is int and -9999 <= value <= 9999:
+        return str(value)
+    if isinstance(value, str) and _DYNA_PATH_RESULT_CODE_PATTERN.fullmatch(value):
         return value
     return LOGIN_ERR_CODE_UNRECOGNIZED
 
@@ -144,6 +186,21 @@ class LoginRequestDiagnostic:
     response_auth_outcome: LoginResponseAuthOutcome = "not_observed"
     response_schema_fields: tuple[str, ...] = ()
     response_err_codes: tuple[str, ...] = ()
+    request_security_header_names: tuple[str, ...] | None = None
+    # None means CDP did not supply request headers; an empty tuple means the headers were
+    # observed and none of the closed security names was present. Values are never kept.
+    # Closed evidence for the DynaPath decoration header (lead steering t_fe9a7c4b, from
+    # t_81565dc5): None = header map not supplied, "missing" = map observed and header
+    # absent, "numeric:<digits>" = the exact value kept only when it is pure digits (the
+    # RE evidence says this header carries date-style numbers), otherwise "opaque:<len>".
+    request_dynapath_deferred: str | None = None
+    response_dynapath_deferred: str | None = None
+    # True when an initiator frame came from a differently hashed official-CDN bundle, so
+    # the pinned callsite columns above cannot decide this request's role.
+    public_bundle_pin_drift: bool = False
+    # Diagnostic only: a missing code is distinct from a body that was not observed.
+    response_dyna_path_result_code: str | None = None
+    response_body_length: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +214,7 @@ class _InitiatorDiagnostic:
     callsite: LoginPublicCallsite = "unresolved"
     public_frames: tuple[LoginPublicFrameDiagnostic, ...] = ()
     public_frames_truncated: bool = False
+    bundle_pin_drift: bool = False
 
 
 def _initiator_kind(value: object) -> LoginInitiatorKind:
@@ -202,6 +260,70 @@ def _source_scope(url: object) -> LoginInitiatorSourceScope:
     except ValueError:
         return "empty_or_invalid"
     return "third_party"
+
+
+def _public_bundle_pin_drift(url: object) -> bool:
+    """True only for an official-CDN hashed bundle path that differs from the pinned one."""
+
+    if not isinstance(url, str) or len(url) > 16384 or any(ord(char) < 33 for char in url):
+        return False
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "cdn.korail.com"
+            or parsed.port not in {None, 443}
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return False
+        match = _CDN_BUNDLE_HASH_PATH_PATTERN.fullmatch(parsed.path)
+    except ValueError:
+        return False
+    return match is not None and match[1] != _PUBLIC_CALLSITE_BUNDLE_HASH
+
+
+def _security_header_names(headers: object) -> tuple[str, ...] | None:
+    """Keep the presence of allow-listed request header names and discard every value."""
+
+    if not isinstance(headers, Mapping):
+        return None
+    names = {
+        key.lower()
+        for key in headers
+        if isinstance(key, str) and key.lower() in _LOGIN_SECURITY_HEADER_ALLOW_LIST
+    }
+    return tuple(sorted(names))
+
+
+_LOGIN_DEFERRED_HEADER_NAME = "x-dynapath-deferred"
+_DEFERRED_NUMERIC_VALUE_PATTERN = re.compile(r"[0-9]{1,20}")
+
+
+def _deferred_header_evidence(headers: object) -> str | None:
+    """Classify the DynaPath decoration header without keeping opaque values.
+
+    The header is decoration, not credential, and t_81565dc5 showed its numeric form
+    encodes a date comparison — so digit-only values are kept verbatim while anything
+    else is reduced to its length. Never returns the raw value for non-digit forms.
+    """
+
+    if not isinstance(headers, Mapping):
+        return None
+    observed = False
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == _LOGIN_DEFERRED_HEADER_NAME:
+            observed = True
+            if isinstance(value, str):
+                if _DEFERRED_NUMERIC_VALUE_PATTERN.fullmatch(value):
+                    return f"numeric:{value}"
+                if len(value) <= 1000:
+                    return f"opaque:{len(value)}"
+                return "opaque:>1000"
+            break
+    if not observed:
+        return "missing"
+    return "opaque:unknown"
 
 
 def _response_media(value: object) -> LoginResponseMedia:
@@ -266,39 +388,108 @@ def _load_bounded_json(value: str) -> object:
     return payload
 
 
-def _bounded_payload_keys(value: object) -> frozenset[str] | None:
+type _PayloadParseOutcome = Literal["fields", "malformed", "unrecognized"]
+
+
+def _multipart_form_field_names(
+    value: str,
+) -> tuple[frozenset[str] | None, _PayloadParseOutcome]:
+    opening_end = value.find("\r\n", 0, 75)
+    if opening_end < 0 or not _MULTIPART_BOUNDARY_PATTERN.fullmatch(value, 0, opening_end):
+        return None, "malformed"
+    delimiter = "\r\n" + value[:opening_end]
+    start = opening_end + 2
+    names: set[str] = set()
+    while len(names) < _MULTIPART_FORM_FIELD_LIMIT:
+        header_end = value.find("\r\n\r\n", start, start + 200)
+        if header_end < 0:
+            # A body that ends before any part header closes is truncated; a header block
+            # that continues past the bounded window is a grammar we do not parse, not a
+            # malformed credential submission.
+            if value.find("\r\n\r\n", start) < 0:
+                return None, "malformed"
+            return None, "unrecognized"
+        header = _MULTIPART_FORM_FIELD_PATTERN.fullmatch(value, start, header_end)
+        if header is None:
+            # Present but outside the closed text-field pattern (for example a file part
+            # with filename and Content-Type parameters): unknown grammar, not invalid.
+            return None, "unrecognized"
+        if header[1] in names:
+            return None, "malformed"
+        names.add(header[1])
+        # Scan for the MIME delimiter only. Never copy or parse the field value.
+        end = value.find(delimiter, header_end + 4)
+        while end != -1:
+            after = end + len(delimiter)
+            if value.startswith("--", after) and value[after + 2 :] in {"", "\r\n"}:
+                return frozenset(names), "fields"
+            if value.startswith("\r\n", after):
+                start = after + 2
+                break
+            end = value.find(delimiter, after)
+        else:
+            return None, "malformed"
+    return None, "malformed"
+
+
+def _bounded_payload_keys(value: object) -> tuple[frozenset[str] | None, _PayloadParseOutcome]:
     """Read only a bounded field-name set and immediately discard all values."""
 
     if not isinstance(value, str):
-        return None
+        return None, "malformed"
     try:
         if len(value.encode("utf-8")) > _BODY_LIMIT:
-            return None
+            return None, "malformed"
+        if not value.strip():
+            # A POST that declares a body and carries none is malformed, not unknown.
+            return None, "malformed"
+        if value.startswith("--"):
+            multipart_keys, outcome = _multipart_form_field_names(value)
+            if multipart_keys is None:
+                return None, outcome
+            if not _payload_key_names_are_valid(tuple(multipart_keys)):
+                return None, "malformed"
+            return multipart_keys, "fields"
         if value.lstrip().startswith("{"):
-            payload = _load_bounded_json(value)
+            try:
+                payload = _load_bounded_json(value)
+            except ValueError:
+                # A body that declares itself as JSON and then fails to decode is
+                # malformed, not an unknown grammar.
+                return None, "malformed"
             if not isinstance(payload, Mapping) or len(payload) > 32:
-                return None
+                return None, "malformed"
             keys = tuple(payload)
         else:
-            pairs = parse_qsl(
-                value,
-                keep_blank_values=True,
-                strict_parsing=True,
-                max_num_fields=32,
-            )
+            if value.count("&") >= _MULTIPART_FORM_FIELD_LIMIT:
+                return None, "malformed"
+            try:
+                pairs = parse_qsl(
+                    value,
+                    keep_blank_values=True,
+                    strict_parsing=True,
+                    max_num_fields=32,
+                )
+            except ValueError:
+                # Strict urlencoded parsing rejected the body: its grammar is not one the
+                # classifier knows (opaque wrapper payloads included). That is an unknown
+                # shape, not evidence that our submission was malformed.
+                return None, "unrecognized"
             keys = tuple(key for key, _ in pairs)
             if len(keys) != len(set(keys)):
-                return None
-        if not keys or any(
-            not isinstance(key, str)
-            or not 0 < len(key) <= 128
-            or any(ord(char) < 33 or ord(char) > 126 for char in key)
-            for key in keys
-        ):
-            return None
-        return frozenset(keys)
+                return None, "malformed"
+        if not keys or not _payload_key_names_are_valid(keys):
+            return None, "malformed"
+        return frozenset(keys), "fields"
     except Exception:  # noqa: BLE001 -- provider-controlled diagnostics fail closed.
-        return None
+        return None, "malformed"
+
+
+def _payload_key_names_are_valid(keys: tuple[str, ...]) -> bool:
+    return all(
+        isinstance(key, str) and 0 < len(key) <= 128 and all(33 <= ord(char) <= 126 for char in key)
+        for key in keys
+    )
 
 
 def _request_payload_diagnostics(
@@ -306,10 +497,10 @@ def _request_payload_diagnostics(
 ) -> tuple[LoginRequestPayloadRole, LoginRequestPayloadShape]:
     if value is None:
         return "unresolved", "absent"
-    keys = _bounded_payload_keys(value)
+    keys, outcome = _bounded_payload_keys(value)
     if keys is None:
-        return "unresolved", "invalid"
-    if keys in _LOGIN_PAYLOAD_FIELD_SETS:
+        return "unresolved", "unknown_shape" if outcome == "unrecognized" else "invalid"
+    if keys in _LOGIN_PAYLOAD_FIELD_SETS or keys in _SPA_LOGIN_PAYLOAD_FIELD_SETS:
         return "login_submission", "exact_login"
     if _LOGIN_PAYLOAD_BASE_FIELDS < keys:
         return "unresolved", "login_with_additions"
@@ -364,8 +555,8 @@ def _response_body_diagnostic(
     response: object,
     *,
     recognized_login_request: bool,
-) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], tuple[str, ...]]:
-    outcome, schema_fields, payload = _response_body_outcome(
+) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], tuple[str, ...], str | None, int | None]:
+    outcome, schema_fields, payload, body_length = _response_body_outcome(
         response, recognized_login_request=recognized_login_request
     )
     err_codes = (
@@ -373,58 +564,65 @@ def _response_body_diagnostic(
         if payload is not None and "errCode" in payload
         else ()
     )
-    return outcome, schema_fields, err_codes
+    dyna_path_code = None
+    try:
+        if payload is not None and "dynaPathResultCode" in payload:
+            dyna_path_code = sanitized_dyna_path_result_code(payload["dynaPathResultCode"])
+    except Exception:  # noqa: BLE001 -- evidence collection must not change the verdict.
+        dyna_path_code = "<unavailable>"
+    return outcome, schema_fields, err_codes, dyna_path_code, body_length
 
 
 def _response_body_outcome(
     response: object,
     *,
     recognized_login_request: bool,
-) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], Mapping[str, object] | None]:
+) -> tuple[LoginResponseAuthOutcome, tuple[str, ...], Mapping[str, object] | None, int | None]:
     try:
         envelope = response if isinstance(response, Mapping) else None
         result = envelope.get("result") if envelope is not None else None
         if not isinstance(result, Mapping):
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         raw = result.get("body")
         encoded = result.get("base64Encoded")
         if not isinstance(raw, str) or not isinstance(encoded, bool):
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         if len(raw) > _BODY_LIMIT * 4 // 3 + 4:
-            return "unavailable", (), None
+            return "unavailable", (), None, None
         body = base64.b64decode(raw, validate=True) if encoded else raw.encode("utf-8")
         if len(body) > _BODY_LIMIT:
-            return "unavailable", (), None
+            return "unavailable", (), None, None
+        body_length = len(body)
         payload = _load_bounded_json(body.decode("utf-8"))
         if not isinstance(payload, Mapping):
-            return "not_login_result", (), None
+            return "not_login_result", (), None, body_length
         schema_fields = _response_schema_fields(payload)
         if payload.get("errCode") == "macro_err1":
-            return "protection", schema_fields, payload
+            return "protection", schema_fields, payload, body_length
         login_shape = recognized_login_request or any(
             key in payload for key in ("hc14100En", "S_PASSCHG_YN", "s_chkauth_yn", "intgFlg")
         )
         result_code = payload.get("strResult")
         if not login_shape or not isinstance(result_code, str):
-            return "not_login_result", schema_fields, payload
+            return "not_login_result", schema_fields, payload, body_length
         if result_code != "SUCC":
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         message_code = payload.get("h_msg_cd")
         if message_code not in {"IRZ000001", ""}:
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         if payload.get("S_PASSCHG_YN") == "Y":
-            return "challenge", schema_fields, payload
+            return "challenge", schema_fields, payload, body_length
         profile = payload.get("hc14100En")
         if not isinstance(profile, Mapping):
-            return "rejected", schema_fields, payload
+            return "rejected", schema_fields, payload, body_length
         if profile.get("strNotiTpCd") in {"MC", "MS", "MM"}:
-            return "challenge", schema_fields, payload
+            return "challenge", schema_fields, payload, body_length
         customer_number = profile.get("strCustNo")
         if isinstance(customer_number, str) and 0 < len(customer_number) <= 256:
-            return "accepted", schema_fields, payload
-        return "rejected", schema_fields, payload
+            return "accepted", schema_fields, payload, body_length
+        return "rejected", schema_fields, payload, body_length
     except Exception:  # noqa: BLE001 -- provider-controlled diagnostics fail closed.
-        return "unavailable", (), None
+        return "unavailable", (), None, None
 
 
 def _path_family(url: str) -> LoginRequestPathFamily:
@@ -438,12 +636,19 @@ def _path_family(url: str) -> LoginRequestPathFamily:
         return "integration_check"
     if path.startswith("/web_s/"):
         return "business_dynamic"
+    if path == _DYNA_PATH_DO_PATH or (
+        path.startswith(_DYNA_TOKEN_PATH_PREFIX) and len(path) > len(_DYNA_TOKEN_PATH_PREFIX)
+    ):
+        return "dyna_wrapper"
     return "official_other"
 
 
 def _request_role(
     path_family: LoginRequestPathFamily,
     public_callsite: LoginPublicCallsite,
+    *,
+    login_payload: bool = False,
+    handle_login: bool = False,
 ) -> LoginRequestRole:
     path_role: LoginRequestRole = (
         "login_bootstrap"
@@ -469,6 +674,20 @@ def _request_role(
         return "conflicting"
     if path_role != "unresolved" and callsite_role != "unresolved":
         return path_role if path_role == callsite_role else "conflicting"
+    if (
+        path_role == "unresolved"
+        and callsite_role == "unresolved"
+        and login_payload
+        and handle_login
+    ):
+        # DynaPath rewrites the login wire path to an opaque endpoint and a CDN bundle
+        # update makes the pinned callsite columns stale, so both authoritative sources
+        # are routinely silent for a real login. A complete initiator that observed the
+        # handleLogin frame plus a body carrying the exact closed login field set gives
+        # the wrapped endpoint its meaning. This is weaker than a pinned callsite, stays
+        # observable through initiator_handle_login + public_callsite, and never applies
+        # to an incomplete initiator.
+        return "login_submission"
     return path_role if path_role != "unresolved" else callsite_role
 
 
@@ -514,6 +733,7 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
     bootstrap_call = False
     login_call = False
     integration_call = False
+    bundle_pin_drift = False
     seen: set[int] = set()
     frame_count = 0
     public_frames: list[LoginPublicFrameDiagnostic] = []
@@ -534,6 +754,7 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
             callsite=callsite,
             public_frames=tuple(public_frames),
             public_frames_truncated=public_frames_truncated,
+            bundle_pin_drift=bundle_pin_drift,
         )
 
     for _ in range(8):
@@ -552,6 +773,8 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
             scope = _source_scope(frame.get("url"))
             if scope not in source_scopes:
                 source_scopes.append(scope)
+            if not bundle_pin_drift and _public_bundle_pin_drift(frame.get("url")):
+                bundle_pin_drift = True
             name = frame.get("functionName")
             if not isinstance(name, str) or len(name) > 256:
                 return result("invalid_frame")
@@ -692,6 +915,7 @@ class PydollLoginSubmission:
         self._response_sizes: dict[str, int | None] = {}
         self._body_read_attempted_sequences: set[int] = set()
         self._diagnostics: list[LoginRequestDiagnostic] = []
+        self._confirmed_login_payload_sequences: set[int] = set()
         self._diagnostic_evidence_complete = True
         self._transport_failed_sequences: set[int] = set()
         self._group_revision = 0
@@ -709,6 +933,7 @@ class PydollLoginSubmission:
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
         self._diagnostics.clear()
+        self._confirmed_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
         self._diagnostic_evidence_complete = True
         self._snapshot = LoginSubmissionSnapshot("missing")
@@ -727,6 +952,7 @@ class PydollLoginSubmission:
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
         self._diagnostics.clear()
+        self._confirmed_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
 
     def snapshot(self) -> LoginSubmissionSnapshot:
@@ -783,12 +1009,20 @@ class PydollLoginSubmission:
             outcome: LoginResponseAuthOutcome = "unavailable"
             schema_fields: tuple[str, ...] = ()
             err_codes: tuple[str, ...] = ()
+            dyna_path_code: str | None = None
+            response_body_length: int | None = None
         else:
-            outcome, schema_fields, err_codes = _response_body_diagnostic(
+            (
+                outcome,
+                schema_fields,
+                err_codes,
+                dyna_path_code,
+                response_body_length,
+            ) = _response_body_diagnostic(
                 response,
                 recognized_login_request=(
                     diagnostic.request_role == "login_submission"
-                    or diagnostic.payload_role == "login_submission"
+                    or diagnostic.sequence in self._confirmed_login_payload_sequences
                 ),
             )
         if (
@@ -802,6 +1036,8 @@ class PydollLoginSubmission:
             response_auth_outcome=outcome,
             response_schema_fields=schema_fields,
             response_err_codes=err_codes,
+            response_dyna_path_result_code=dyna_path_code,
+            response_body_length=response_body_length,
         )
         return outcome
 
@@ -919,11 +1155,20 @@ class PydollLoginSubmission:
                 if method == "POST"
                 else ("unresolved", "absent")
             )
+            if payload_role == "login_submission":
+                # The exact wire field set alone lets the completed-response classifier
+                # read this request's body, independently of transport or callsite pin.
+                self._confirmed_login_payload_sequences.add(len(self._diagnostics) + 1)
             self._diagnostics.append(
                 LoginRequestDiagnostic(
                     sequence=len(self._diagnostics) + 1,
                     path_family=path_family,
-                    request_role=_request_role(path_family, initiator.callsite),
+                    request_role=_request_role(
+                        path_family,
+                        initiator.callsite,
+                        login_payload=payload_role == "login_submission",
+                        handle_login=initiator.handle_login and initiator.complete,
+                    ),
                     payload_role=payload_role,
                     request_payload_shape=request_payload_shape,
                     initiator_handle_login=initiator.handle_login,
@@ -935,6 +1180,9 @@ class PydollLoginSubmission:
                     public_callsite=initiator.callsite,
                     initiator_public_frames=initiator.public_frames,
                     initiator_public_frames_truncated=initiator.public_frames_truncated,
+                    request_security_header_names=_security_header_names(request.get("headers")),
+                    request_dynapath_deferred=_deferred_header_evidence(request.get("headers")),
+                    public_bundle_pin_drift=initiator.bundle_pin_drift,
                     evidence_complete=self._diagnostic_evidence_complete
                     and params.get("redirectResponse") is None,
                 )
@@ -955,7 +1203,9 @@ class PydollLoginSubmission:
         response = params.get("response")
         if isinstance(response, Mapping):
             self._diagnostics[index] = replace(
-                self._diagnostics[index], response_media=_response_media(response.get("mimeType"))
+                self._diagnostics[index],
+                response_media=_response_media(response.get("mimeType")),
+                response_dynapath_deferred=_deferred_header_evidence(response.get("headers")),
             )
         if (
             not isinstance(response, Mapping)

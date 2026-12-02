@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 import time
@@ -169,6 +170,10 @@ def build_browser_client(
         session_reuse_max_searches=integer_setting(
             "KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES", 100, minimum=2, maximum=100
         ),
+        # Rebuilds login credential typing and the login click as human-paced raw
+        # CDP Input events (per-character jitter, key hold, curved cursor path).
+        # Only the exact value false restores the vendor humanize paths.
+        humanized_login_input=boolean_setting("KORAIL_BROWSER_INPUT_HUMANIZED", True),
         manual_session_only=(
             dedicated_profile is not None
             and profile_mode is PydollBrowserProfileMode.DEDICATED_MANUAL
@@ -220,9 +225,14 @@ def build_automation(
         allow_fullstack_fixture=allow_fullstack_fixture,
         provider_cooldown=provider_cooldown,
     )
+    # Only the Pydoll client records unresolved popups; a later completed query retires them.
+    notice_observations = (
+        build_notice_observation_writer() if selected_engine is KorailBrowserEngine.PYDOLL else None
+    )
     return KorailBrowserAutomation(
         client,
         provider_cooldown=provider_cooldown,
+        on_query_succeeded=None if notice_observations is None else notice_observations.resolve,
         search_timeout_seconds=float_setting(
             "KORAIL_BROWSER_SEARCH_TIMEOUT_SECONDS", 590, minimum=30, maximum=590
         ),
@@ -245,11 +255,20 @@ def build_automation(
 
 
 def build_notice_observation_writer() -> RedisNoticeObservationWriter | None:
-    """Optional Redis sink for unresolved dialog shapes; unset env keeps diagnostics off."""
+    """Optional Redis sink for unresolved dialog shapes; unset env keeps diagnostics off.
+
+    The browser client records failures and the search coordinator clears them after a
+    completed query, so both must share one writer and its in-process record state.
+    """
 
     url = os.getenv("KORAIL_NOTICE_OBSERVATION_REDIS_URL")
     if not url:
         return None
+    return _notice_observation_writer_for_url(url)
+
+
+@functools.cache
+def _notice_observation_writer_for_url(url: str) -> RedisNoticeObservationWriter:
     from redis import Redis as SyncRedis
 
     try:

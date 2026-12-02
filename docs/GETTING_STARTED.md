@@ -2,6 +2,8 @@
 
 레일웨잇을 처음 실행하는 방법을 안내합니다. 화면만 둘러보려면 데모를, 실제로 운영하려면 Docker Compose 설치를 따라가세요.
 
+이 문서는 저장소를 Git으로 받아 Docker Compose로 운영하는 설치를 다룹니다. GitHub Release의 서명된 설치 CLI(`railwait`)로 관리형 설치를 하려면 [README의 공식 릴리스 설치](../README.md#공식-릴리스로-설치하기)를 보세요. 설치 방법별 업데이트 방법은 [README의 업데이트](../README.md#업데이트)에 정리했습니다.
+
 ## 데모 실행
 
 데모는 저장소에 포함된 예시 데이터만 사용합니다. 철도사 계정이나 외부 API가 필요하지 않습니다.
@@ -155,7 +157,7 @@ docker compose -f compose.yml config --quiet
 docker compose -f compose.yml up -d --force-recreate api notification-worker
 ```
 
-실제 KTX·SRT 시간표를 검색하려면 공공데이터포털에서 발급받은 일반 인증키를 `TAGO_SERVICE_KEY`에 설정해야 합니다. 키가 없어도 데모는 실행할 수 있지만 실제 시간표 검색은 사용할 수 없습니다.
+`TAGO_SERVICE_KEY`는 선택입니다. 키가 없으면 새 대기 등록의 역 목록은 릴리스에 포함된 공개 역 목록을 쓰고, 화면에 "기본 제공 역 목록"과 기준 날짜를 표시합니다. 기본 설정(`experimental-rail` 프로필)에서는 열차 시간표를 코레일·SRT 공식 조회로 먼저 가져옵니다. 공공데이터포털에서 발급받은 일반 인증키를 넣으면 최신 역 목록을 받아 쓰고, 공식 조회가 안 될 때 TAGO 시간표로 대신합니다.
 
 ## 3. 구성 확인하기
 
@@ -194,6 +196,7 @@ docker compose -f compose.yml up -d --force-recreate api
 
 ## 6. 다음 단계
 
+- 새 버전으로 업데이트하기: [설치·운영 가이드](OPERATIONS.md#git으로-새-버전-받아-재가동하기)
 - 화면 사용법: [사용 안내](USAGE.md)
 - 다른 기기에서 접속하기: [설치·운영 가이드](OPERATIONS.md#다른-기기에서-접속하기)
 - 알림 설정: [설치·운영 가이드](OPERATIONS.md#알림-채널)

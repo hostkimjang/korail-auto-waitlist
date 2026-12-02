@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, time, timedelta, timezone
+from importlib.metadata import version
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -169,6 +170,12 @@ async def test_verified_auto_reservation_start_enqueues_one_immediate_watch_task
     assert first.json()["status"] == "scheduled"
     assert second.status_code == 200
     assert enqueued == [watch_id]
+
+
+async def test_openapi_reports_installed_api_release(client):
+    response = await client.get("/openapi.json")
+    assert response.status_code == 200
+    assert response.json()["info"]["version"] == version("rail-waitlist-api")
 
 
 async def test_health_and_safe_provider_contract(client):
@@ -1418,7 +1425,7 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
     first = await client.get("/api/v1/seat-status/status")
     now += 30
     second = await client.get("/api/v1/seat-status/status")
-    now += 30
+    now += 21_600 - 30
     expired = await client.get("/api/v1/seat-status/status")
 
     assert first.json()[0] == {
@@ -1426,9 +1433,9 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
         "source": "korail_browser",
         "state": "cooldown",
         "cause": "provider_access_restricted",
-        "retry_after_seconds": 60,
+        "retry_after_seconds": 21_600,
     }
-    assert second.json()[0]["retry_after_seconds"] == 30
+    assert second.json()[0]["retry_after_seconds"] == 21_570
     assert expired.json()[0]["state"] == "ready"
     assert expired.json()[0]["retry_after_seconds"] is None
     assert first.json()[1]["state"] == "ready"
@@ -1437,9 +1444,9 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
 @pytest.mark.parametrize(
     ("legacy_seconds", "expected_cause", "expected_seconds"),
     [
-        (30, "provider_access_restricted", 60),
-        (60, "provider_access_restricted", 60),
-        (1200, "source_unavailable", 1200),
+        (30, "provider_access_restricted", 21_600),
+        (21_600, "provider_access_restricted", 21_600),
+        (90_000, "source_unavailable", 90_000),
     ],
 )
 async def test_seat_status_uses_longest_hold_and_prefers_protection_on_tie(
@@ -1933,6 +1940,7 @@ async def test_watch_reads_include_latest_reservation_attempt_policy_per_candida
         "manual_check_required": False,
         "manual_rearm_available": False,
         "manual_rearm_reason": None,
+        "manual_rearm_revision": None,
         "retry_condition": "new_availability_episode",
     }
     assert attempts[1]["outcome"] == "failed"
@@ -2062,18 +2070,19 @@ async def test_watch_read_projects_ended_srt_374_hold_as_new_episode_retry(app, 
         "post_deadline_reconciled_at": reconciled_at.isoformat().replace("+00:00", "Z"),
         "payment_hold_end_reason": "confirmed_payment_hold_no_longer_present",
         "automatic_reservation_retry_fence_reason": None,
-        "retryable": True,
+        "retryable": False,
         "manual_check_required": False,
         "manual_rearm_available": False,
         "manual_rearm_reason": None,
-        "retry_condition": "new_availability_episode",
+        "manual_rearm_revision": None,
+        "retry_condition": None,
     }
 
 
 @pytest.mark.parametrize(
     ("reservation_policy", "expected_retryable", "expected_retry_condition"),
     [
-        ("reserve_once_before_payment", True, "new_availability_episode"),
+        ("reserve_once_before_payment", False, None),
         ("notify_only", False, None),
     ],
 )

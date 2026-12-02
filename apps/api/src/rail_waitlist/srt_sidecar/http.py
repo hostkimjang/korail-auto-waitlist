@@ -5,6 +5,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from importlib.metadata import version
 from typing import cast
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -13,6 +14,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.middleware.base import RequestResponseEndpoint
 
+from ..maintenance.middleware import MaintenanceMiddleware
 from ..provider_call_context import (
     REQUEST_ID_HEADER,
     bind_request_id,
@@ -101,7 +103,13 @@ def create_srt_provider_adapter_app(
             if redis is not None:
                 await redis.aclose()
 
-    app = FastAPI(title="SRT Provider Adapter", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(
+        title="SRT Provider Adapter", version=version("rail-waitlist-api"), lifespan=lifespan
+    )
+    app.add_middleware(
+        MaintenanceMiddleware,
+        exempt_paths=frozenset({"/readyz", "/v1/read-only-call-status"}),
+    )
     app.state.ready = False
     app.state.token = None
 

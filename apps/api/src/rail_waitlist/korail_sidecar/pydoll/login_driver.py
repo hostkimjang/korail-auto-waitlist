@@ -6,6 +6,8 @@ import asyncio
 import contextlib as _contextlib
 import json
 import logging
+import random
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
@@ -17,9 +19,18 @@ from ..browser_contracts import (
 )
 from ..browser_service_availability import BrowserProviderUnavailable as _BrowserProviderUnavailable
 from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from . import login_page_forensics as _page_forensics
 from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
 from .auth_contracts import KorailCredentialInput, KorailLoginMethod
+from .cdp_stealth import capture_stack_stealth_evidence
+from .dynpath_install_forensics import (
+    DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
+    DynpathAssetJournal,
+    capture_dynpath_install_forensics,
+)
+from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
+from .login_protection_capture import capture_login_protection_screenshot
 from .page_contracts import PydollPageSnapshot
 
 __all__ = [
@@ -31,6 +42,7 @@ __all__ = [
     "Callable",
     "ExactTextWaiter",
     "ExactVisibleReader",
+    "HumanizedLoginInputPort",
     "KorailCredentialInput",
     "KorailLoginMethod",
     "LoginAttemptState",
@@ -50,10 +62,43 @@ __all__ = [
     "login_step",
 ]
 
+# Humanized login pacing (t_1b26de04 audit). KORAIL kept rejecting automated logins with
+# ``macro_err1``; two submission-time tells survived the earlier review: a direct login-URL
+# goto with zero page presence, and a fixed few-seconds-ready-to-submit pattern. A human
+# visitor arrives at the site root, reads the page, and pauses after filling the form
+# before committing the credential. These module constants are the closed uniform-draw
+# bounds for the two real sleeps; operators read the added login latency here. Tests shrink
+# or inject these through the driver's ``sleep``/random seams instead of hardcoding a
+# constant dwell, and the login-driver contract tests pin the production bounds.
+LOGIN_ENTRY_MAIN_URL = "https://www.korail.com/"
+LOGIN_ENTRY_LOGIN_URL = "https://www.korail.com/ticket/login"
+MAIN_PAGE_DWELL_MIN_SECONDS = 8.0
+MAIN_PAGE_DWELL_MAX_SECONDS = 20.0
+PRE_SUBMIT_DWELL_MIN_SECONDS = 10.0
+PRE_SUBMIT_DWELL_MAX_SECONDS = 40.0
+
 
 class LoginAttemptState(Protocol):
     post_submit_check_attempted: bool
     post_submit_authenticated: bool
+
+
+class HumanizedLoginInputPort(Protocol):
+    """Raw CDP Input dispatch that rebuilds human typing/click signatures.
+
+    ``None`` keeps the vendor ``humanize`` paths; an owner replaces typing of the
+    identity and password fields and the login-button click with per-character key
+    events and a curved cursor path (``KORAIL_BROWSER_INPUT_HUMANIZED``).
+    ``clear_field`` empties one field with the same physical-event signature so
+    the single-retype recovery (card t_f7be51dd) never mixes a JS value
+    assignment into the human signature it is trying to preserve.
+    """
+
+    async def type_text(self, element: Any, text: str) -> None: ...
+
+    async def clear_field(self, element: Any) -> None: ...
+
+    async def move_and_click(self, element: Any) -> None: ...
 
 
 @dataclass
@@ -110,6 +155,25 @@ class _LoginExecuteCommand(Protocol):
     def __call__(self, command: dict[str, object]) -> Awaitable[object]: ...
 
 
+class LoginTabActivation(Protocol):
+    """Pydoll's public ``Tab.bring_to_front`` seam (card t_f1dcf1fe).
+
+    The composition root must bind this to pydoll's own method, never re-issue
+    its internal raw CDP: a backgrounded login tab reports
+    ``document.visibilityState=hidden`` and the SPA re-renders the credential
+    form out from under the driver (deployed evidence 2026-12-01, card
+    t_fe9a7c4b), so the adapter raises the tab to the foreground before it
+    scans or attests the form.
+
+    pydoll resolves every command future with the raw CDP response mapping
+    (``commands_manager.resolve_command`` never raises on an ``error`` field),
+    so the driver classifies the returned response itself: a CDP error is a
+    failed activation, not an exception-only event (card t_c49fbbe9).
+    """
+
+    def __call__(self) -> Awaitable[object]: ...
+
+
 class VisibleElements(Protocol):
     async def __call__(self, selector: str, *, scope: object = None) -> list[Any]: ...
 
@@ -118,6 +182,7 @@ type SnapshotReader = Callable[[], Awaitable[PydollPageSnapshot]]
 type ExactVisibleReader = Callable[[str, str], Awaitable[bool]]
 type ExactTextWaiter = Callable[[str, str], Awaitable[Any]]
 type ResponseSafetyGuard = Callable[[PydollPageSnapshot, str], None]
+type RandomUniform = Callable[[float, float], float]
 
 
 async def login_step(stage: str, awaitable: Awaitable[Any]) -> Any:
@@ -133,6 +198,24 @@ async def login_step(stage: str, awaitable: Awaitable[Any]) -> Any:
         raise
     except Exception as error:
         raise BrowserSourceUnavailable(stage) from error
+
+
+def _activation_response_outcome(response: object) -> str:
+    """Map one ``Tab.bring_to_front`` return to the closed activation outcome.
+
+    pydoll's ``ConnectionHandler.execute_command`` resolves the command future
+    with the parsed CDP message — an ``error`` response arrives WITHOUT an
+    exception (card t_c49fbbe9, review of t_f1dcf1fe), so the driver reads the
+    response itself. A mapping without an ``error`` key is the CDP success
+    shape; ``None`` stays accepted for injected seams; any other type is drift
+    and fails closed.
+    """
+
+    if response is None:
+        return "activated"
+    if isinstance(response, Mapping):
+        return "failed" if "error" in response else "activated"
+    return "failed"
 
 
 class PydollLoginDomDriver:
@@ -159,12 +242,19 @@ class PydollLoginDomDriver:
         response_safety_guard: ResponseSafetyGuard,
         monotonic: Callable[[], float],
         sleep: Callable[[float], Awaitable[None]],
+        random_uniform: RandomUniform | None = None,
         event_logger: logging.Logger,
         observe_submission: Callable[
             [], _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission]
         ],
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
+        capture_protection_screenshot: Callable[[], Awaitable[str | None]] | None = None,
+        credential_input: HumanizedLoginInputPort | None = None,
+        bring_tab_to_front: LoginTabActivation | None = None,
+        observe_dynpath_assets: (
+            Callable[[], _contextlib.AbstractAsyncContextManager[DynpathAssetJournal]] | None
+        ) = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -181,56 +271,285 @@ class PydollLoginDomDriver:
         self._response_safety_guard = response_safety_guard
         self._monotonic = monotonic
         self._sleep = sleep
+        self._random_uniform: RandomUniform = random_uniform or random.uniform
         self._event_logger = event_logger
         self._observe_submission = observe_submission
         self._manual_session_only = manual_session_only
         self._probe_restored_session = probe_restored_session
+        self._credential_input = credential_input
+        self._bring_tab_to_front = bring_tab_to_front
+        # Evidence-only dyna asset window (card t_b439f1cc): opened around the login
+        # navigations so the log can prove whether the DynaPath loader/41P.js was
+        # ever fetched. None keeps the login path byte-for-byte identical.
+        self._observe_dynpath_assets = observe_dynpath_assets
+        # Activation observations for the current submission attempt (card
+        # t_f1dcf1fe): evidence merged into the page-layer forensics payload.
+        self._tab_activation_observations: list[dict[str, object]] = []
         self._submission_context: (
             _contextlib.AbstractAsyncContextManager[_submission_owner.PydollLoginSubmission] | None
         ) = None
         self._submission: _submission_owner.PydollLoginSubmission | None = None
+        # Last failed input attestation (card t_fe9a7c4b): consumed and logged by the
+        # page-layer failure observation. Evidence only; never gates the login verdict.
+        self._pending_input_forensics: dict[str, object] | None = None
+        # Evidence-only journal (lead steering t_fe9a7c4b): every navigation this driver
+        # itself issues, so page forensics can tell "our sidecar moved the frame" apart
+        # from "the page moved itself". Pure bookkeeping; nothing reads it for a verdict.
+        self._issued_navigations: list[tuple[str, str, float]] = []
+        # A separate clock domain for that journal: the injected monotonic is a test
+        # seam whose call sequence existing fixtures calibrate with tick iterators, so
+        # evidence bookkeeping must never consume those ticks. The composition root
+        # injects time.monotonic, which makes the two domains identical in production.
+        self._evidence_monotonic: Callable[[], float] = time.monotonic
+        self._capture_protection_screenshot = (
+            capture_protection_screenshot or self._capture_current_login_page
+        )
 
     async def ensure_authenticated(self, credential: KorailCredentialInput) -> bool:
+        # One login attempt = one activation-evidence context (card t_c49fbbe9):
+        # a fresh attempt never inherits the previous attempt's observations, and
+        # an attempt never leaks its own evidence into the next one — including
+        # failure paths that never reached submit_login_form.
+        self._tab_activation_observations = []
         try:
             authenticated = await self._ensure_authenticated(credential)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
             await self.close_submission_observer()
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
-        except _submission_owner.PydollLoginResponseUnavailable:
-            await self._observe_submission_failure()
-            raise
-        except (BrowserProtectionDetected, BrowserRateLimited) as error:
-            await self._observe_submission_failure(error)
+        except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
+            if (
+                not isinstance(error, BrowserSourceUnavailable)
+                or error.stage != "manual_login_required"
+            ):
+                await self._observe_submission_failure(error)
             raise
         finally:
             await self.close_submission_observer()
+            self._tab_activation_observations = []
+
+    async def _diag_stack_stealth(self, stage: str) -> None:
+        """One KORAIL_BROWSER_LOGIN_DIAG capture point; a silent no-op when off."""
+
+        await capture_stack_stealth_evidence(
+            self._execute_command,
+            stage=stage,
+            event_logger=self._event_logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+        )
+
+    async def _activate_login_tab(self, observation_stage: str) -> dict[str, object]:
+        """Raise the login tab to the foreground and prove the effect (card t_f1dcf1fe).
+
+        The deployed t_fe9a7c4b forensics caught a value attestation failing while
+        ``document.visibilityState`` was ``hidden``: a backgrounded tab lets the
+        login SPA re-render the credential form, so the typed value is gone before
+        the value gate can observe it. This activates the tab through pydoll's
+        public ``Tab.bring_to_front`` seam and re-measures visibility immediately
+        before and after, so every attempt is self-evidencing (hidden→visible or
+        not).
+
+        The behavior addition is bounded on purpose: exactly one activation per
+        call site, no input is re-typed, and no new failure stage is introduced.
+        Contract change (card t_c49fbbe9, review of t_f1dcf1fe): the caller uses
+        :meth:`_activation_unconfirmed` on the returned observation and SKIPS the
+        credential POST when activation is unconfirmed — an exception, a timeout,
+        a CDP ``error`` response (pydoll returns those without raising, so the
+        return value is classified here), or a re-read that still proves
+        ``hidden``. A skipped POST reduces provider traffic in the safe direction;
+        there is never a new retry, re-type, or stage code.
+        """
+
+        observation: dict[str, object] = {"stage": observation_stage}
+        seam = self._bring_tab_to_front
+        timeout_seconds = min(2.0, self._timeout_seconds)
+        if seam is None:
+            observation["outcome"] = "no_seam"
+        else:
+            before = await _page_forensics.measure_page_visibility(
+                self._execute_command,
+                timeout_seconds=timeout_seconds,
+            )
+            if before is not None:
+                observation["visibility_before"] = before
+            outcome = "activated"
+            try:
+                async with asyncio.timeout(max(0.1, timeout_seconds)):
+                    activation_response = await seam()
+            except TimeoutError:
+                outcome = "timed_out"
+            except Exception:  # noqa: BLE001 -- activation must never change the verdict.
+                outcome = "failed"
+            else:
+                outcome = _activation_response_outcome(activation_response)
+            observation["outcome"] = outcome
+            after = await _page_forensics.measure_page_visibility(
+                self._execute_command,
+                timeout_seconds=timeout_seconds,
+            )
+            if after is not None:
+                observation["visibility_after"] = after
+            if before is not None and after is not None:
+                observation["hidden_to_visible"] = before == "hidden" and after == "visible"
+        self._tab_activation_observations.append(observation)
+        self._event_logger.info(
+            "KORAIL login tab activation observation stage=%s payload=%s",
+            observation_stage,
+            json.dumps(observation, sort_keys=True),
+        )
+        return observation
+
+    @staticmethod
+    def _activation_unconfirmed(observation: Mapping[str, object]) -> bool:
+        """True when an activation attempt cannot prove the tab is foreground.
+
+        Card t_c49fbbe9 (contract change): the credential POST requires a
+        trusted activation — the seam succeeded (``activated``/``no_seam``) AND
+        the immediate re-read never proves the tab stayed back. ``failed`` and
+        ``timed_out`` are unconfirmed by definition; ``before=hidden`` with a
+        readable ``after`` that is not ``visible`` is unconfirmed even when the
+        seam itself succeeded, because the form may already be re-rendering.
+        Deliberately NOT failure evidence: an unmeasurable re-read (``None``)
+        keeps flowing exactly as before — the value attestation remains
+        fail-closed there — and ``visible -> visible`` means the tab was already
+        foreground, never an activation failure.
+        """
+
+        if observation.get("outcome") in {"failed", "timed_out"}:
+            return True
+        before = observation.get("visibility_before")
+        after = observation.get("visibility_after")
+        return before == "hidden" and after is not None and after != "visible"
 
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
-        if owner is None:
-            return
         if isinstance(error, BrowserProtectionDetected):
             await self._observe_protection_response(owner, error)
+        # Rejection-time count snapshot (KORAIL_BROWSER_LOGIN_DIAG): how often the
+        # vendor trap fired and what its stack looked like at the rejected moment.
+        await self._diag_stack_stealth("submission_failure")
+        # Owner-dependent forensic evidence is optional; the provider verdict is not.
+        # Official-probe-only paths fail with no submission owner, and any raise from this
+        # observer would replace BrowserProtectionDetected/BrowserRateLimited mid-flight.
+        if (
+            owner is not None
+            and isinstance(error, (BrowserProtectionDetected, BrowserRateLimited))
+            and any(
+                row.request_role == "login_submission" or row.payload_role == "login_submission"
+                for row in owner.diagnostics()
+            )
+        ):
+            _pacing.note_observed_submission()
         header = "unavailable"
-        try:
-            # The actor closes this tab on failure. Read its existing DOM before
-            # disposal; this never probes, retries, or turns a failure into success.
-            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
-                authenticated = await self._port._has_authenticated_header()
-            if type(authenticated) is bool:
-                header = "present" if authenticated else "absent"
-        except Exception:  # noqa: BLE001 -- diagnostic reads preserve the original failure.
-            header = "unavailable"
+        backend_layer = pydoll_login_error_layer(error)
+        if owner is not None:
+            try:
+                # Read only the existing DOM before tab disposal; never probe or retry.
+                async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                    authenticated = await self._port._has_authenticated_header()
+                if type(authenticated) is bool:
+                    header = "present" if authenticated else "absent"
+            except Exception as read_error:
+                if pydoll_login_error_layer(read_error) == "browser_failed":
+                    backend_layer = "browser_failed"
+        snapshot = owner.snapshot() if owner is not None else None
+        layer = classify_login_failure_layer(
+            browser_ready=backend_layer != "browser_failed",
+            submission_state=snapshot.state if snapshot else None,
+            submission_status=429
+            if isinstance(error, BrowserRateLimited)
+            else (snapshot.status if snapshot else None),
+            submission_failure=snapshot.failure if snapshot else None,
+            observed_err_codes=owner.observed_err_codes() if owner is not None else (),
+            protection_trigger=(
+                error.trigger if isinstance(error, BrowserProtectionDetected) else None
+            ),
+            navigation_transport_failed=backend_layer == "network_failed",
+        )
         self._event_logger.info(
-            "KORAIL login submission failure observation header=%s requests=%s",
+            "KORAIL login submission failure observation flow=%s header=%s "
+            "failure_layer=%s requests=%s",
+            _pacing.current_submission_purpose(),
             header,
-            json.dumps([asdict(row) for row in owner.diagnostics()], sort_keys=True),
+            layer,
+            json.dumps(
+                [asdict(row) for row in owner.diagnostics()] if owner else [], sort_keys=True
+            ),
+        )
+        if layer == "page_load_failed":
+            # The page layer is where the deployed ~29s self-reload hypotheses live;
+            # only this layer gets the extra passive page-state capture (card t_fe9a7c4b).
+            await self._log_page_load_forensics(error)
+
+    def _journal_navigation(self, label: str, url: str) -> None:
+        """Record that this driver itself issued a navigation (evidence only, no verdict)."""
+
+        self._issued_navigations.append((label, url, self._evidence_monotonic()))
+
+    def _dynpath_asset_window(self) -> _contextlib.AbstractAsyncContextManager[object]:
+        """The dyna asset journal around the login navigations; inert without a seam."""
+
+        seam = self._observe_dynpath_assets
+        if seam is None:
+            return _contextlib.nullcontext(None)
+        return seam()
+
+    async def _log_page_load_forensics(self, error: Exception | None) -> None:
+        """Log the page state at a page-layer login failure; evidence, never a verdict.
+
+        Distinguishes the card t_fe9a7c4b hypotheses from one log line: a historical
+        reload entry or a current document whose own navigation type is ``reload``
+        proves a frame move, a fresh-but-empty input behind a detached handle proves
+        an in-place re-render, and a URL off ``/ticket/login`` proves a redirect. The
+        capture sends only the passive reads documented in ``login_page_forensics``;
+        any failure there degrades to fixed tokens inside the payload.
+        """
+
+        stage = error.stage if isinstance(error, BrowserSourceUnavailable) else "unavailable"
+        pending = self._pending_input_forensics
+        self._pending_input_forensics = None
+        try:
+            async with asyncio.timeout(min(5.0, self._timeout_seconds)):
+                payload = await _page_forensics.capture_login_page_forensics(
+                    self._execute_command,
+                    timeout_seconds=min(2.0, self._timeout_seconds),
+                )
+        except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
+            payload = {"capture_errors": ["capture_aborted"]}
+        if pending is not None:
+            payload = {**payload, "input": pending}
+        # Lead steering t_fe9a7c4b (t_81565dc5 RE): the ~29s re-observation is not a
+        # DynaPath-caused reload, so the log must answer "did we move the frame or did
+        # the page?". This journal lists exactly the navigations this driver issued, and
+        # the reader compares their ages against the navigation history in the payload.
+        now = self._evidence_monotonic()
+        payload = {
+            **payload,
+            "issued_by_us": [
+                {
+                    "label": label,
+                    "url": _page_forensics.sanitize_page_url(url),
+                    "age_ms": max(0, round((now - issued_at) * 1000)),
+                }
+                for label, url, issued_at in self._issued_navigations[-10:]
+            ],
+        }
+        # Card t_f1dcf1fe: carry the activation attempts of THIS submission so the
+        # same line proves whether activation ran, whether it flipped hidden→visible,
+        # and whether the failure still happened with the tab in the foreground.
+        activations = self._tab_activation_observations
+        self._tab_activation_observations = []
+        if activations:
+            payload = {**payload, "tab_activation": activations}
+        self._event_logger.info(
+            "KORAIL login page load forensics stage=%s payload=%s",
+            stage,
+            json.dumps(payload, sort_keys=True),
         )
 
     async def _observe_protection_response(
         self,
-        owner: _submission_owner.PydollLoginSubmission,
+        owner: _submission_owner.PydollLoginSubmission | None,
         error: BrowserProtectionDetected,
     ) -> None:
         """Record the login response's own error code after a protection verdict.
@@ -238,26 +557,81 @@ class PydollLoginDomDriver:
         A page marker can raise before the completed login body is ever read, which left
         KORAIL's exact ``errCode`` unrecorded. This reads only the already received body
         through CDP, sends no provider request, and never changes the protection verdict.
+
+        A separate evidence line records whether this response carried the popup code;
+        collection or logging failures must not replace the protection verdict.
         """
 
         outcome: str = "unavailable"
+        if owner is not None:
+            try:
+                # The marker can render before this observer handles loadingFinished.
+                for _ in range(self.PROTECTION_RESPONSE_SETTLE_POLLS):
+                    if owner.snapshot().state not in {"posted", "in_flight"}:
+                        break
+                    await self._sleep(0.1)
+                async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                    outcome = await owner.classify_completed_response(self._execute_command)
+            except Exception:  # noqa: BLE001 -- diagnostics preserve the original verdict.
+                outcome = "unavailable"
+        # Capture the same rejected surface before the owner releases the tab.
         try:
-            # The marker can render before this observer handles loadingFinished.
-            for _ in range(self.PROTECTION_RESPONSE_SETTLE_POLLS):
-                if owner.snapshot().state not in {"posted", "in_flight"}:
-                    break
-                await self._sleep(0.1)
-            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
-                outcome = await owner.classify_completed_response(self._execute_command)
+            async with asyncio.timeout(min(5.0, self._timeout_seconds)):
+                screenshot = await self._capture_protection_screenshot()
         except Exception:  # noqa: BLE001 -- diagnostics preserve the original verdict.
-            outcome = "unavailable"
+            screenshot = None
         self._event_logger.warning(
             "KORAIL login protection response stage=%s trigger=%s "
-            "response_auth_outcome=%s login_err_codes=%s",
+            "response_auth_outcome=%s login_err_codes=%s screenshot=%s",
             error.stage,
             error.trigger,
             outcome,
-            owner.observed_err_codes(),
+            owner.observed_err_codes() if owner is not None else (),
+            screenshot if screenshot is not None else "unavailable",
+        )
+        status_text = length_text = code_text = "unavailable"
+        try:
+            body_read = tuple(
+                row
+                for row in (owner.diagnostics() if owner is not None else [])
+                if row.response_auth_outcome != "not_observed"
+            )
+            row = next(
+                (
+                    candidate
+                    for candidate in body_read
+                    if candidate.response_dyna_path_result_code is not None
+                ),
+                body_read[0] if body_read else None,
+            )
+            if row is not None:
+                if type(row.status) is int:
+                    status_text = str(row.status)
+                if type(row.response_body_length) is int:
+                    length_text = str(row.response_body_length)
+                    # Only a parsed body can establish that the field is absent.
+                    code_text = "absent"
+                if row.response_dyna_path_result_code is not None:
+                    code_text = row.response_dyna_path_result_code
+        except Exception:  # noqa: BLE001 -- evidence logging never changes the verdict.
+            status_text = length_text = code_text = "unavailable"
+        with _contextlib.suppress(Exception):  # The diagnostic sink cannot mask protection.
+            self._event_logger.warning(
+                "KORAIL login dynapath response evidence stage=%s http_status=%s "
+                "response_body_length=%s dyna_path_result_code=%s",
+                error.stage,
+                status_text,
+                length_text,
+                code_text if code_text != "<unavailable>" else "unavailable",
+            )
+
+    async def _capture_current_login_page(self) -> str | None:
+        return await capture_login_protection_screenshot(
+            evaluate=lambda script: self._execute_script(
+                script, return_by_value=True, await_promise=True, timeout=2000
+            ),
+            execute_command=self._execute_command,
+            event_logger=self._event_logger,
         )
 
     def _log_submission_terminal(
@@ -268,7 +642,8 @@ class PydollLoginDomDriver:
         if diagnostics is None:
             return
         self._event_logger.info(
-            "KORAIL login submission terminal observation outcome=%s requests=%s",
+            "KORAIL login submission terminal observation flow=%s outcome=%s requests=%s",
+            _pacing.current_submission_purpose(),
             "authenticated" if authenticated else "auth_required",
             json.dumps(diagnostics, sort_keys=True),
         )
@@ -308,14 +683,57 @@ class PydollLoginDomDriver:
                 deferred.retry_after_seconds,
             )
             raise
-        await self._port._login_step(
-            "login_page_navigate",
-            self._go_to(
-                "https://www.korail.com/ticket/login",
-                max(1, self._timeout_ms // 1000),
-            ),
+        # A human arrives through the site root and stays there before opening the login
+        # layer; the direct login-URL goto was itself one of the audited macro tells. A
+        # failed main load is fail-closed (no login goto, no submission): the warm-up must
+        # never grow into an extra login attempt.
+        # Card t_b439f1cc: the dyna asset journal wraps exactly the two login
+        # navigations — the DynaPath loader/41P.js is fetched during these loads, and
+        # its absence in the flushed journal line is the ① branch of the fork.
+        async with self._dynpath_asset_window():
+            self._journal_navigation("login_main_navigate", LOGIN_ENTRY_MAIN_URL)
+            await self._port._login_step(
+                "login_main_navigate",
+                self._go_to(
+                    LOGIN_ENTRY_MAIN_URL,
+                    max(1, self._timeout_ms // 1000),
+                ),
+            )
+            await self._diag_stack_stealth("after_main_navigate")
+            main_dwell = self._random_uniform(
+                MAIN_PAGE_DWELL_MIN_SECONDS, MAIN_PAGE_DWELL_MAX_SECONDS
+            )
+            if main_dwell > 0:
+                await self._sleep(main_dwell)
+            self._journal_navigation("login_page_navigate", LOGIN_ENTRY_LOGIN_URL)
+            await self._port._login_step(
+                "login_page_navigate",
+                self._go_to(
+                    LOGIN_ENTRY_LOGIN_URL,
+                    max(1, self._timeout_ms // 1000),
+                ),
+            )
+        # Current-document diagnostics remain opt-in across navigation.
+        await self._diag_stack_stealth("after_login_navigate")
+        # Card t_b439f1cc ①: was the dp.helper wrapper installed at all on this
+        # login page (window.dp + native-or-wrapped open/send/fetch)? One line,
+        # booleans and lengths only; the verdict below cannot read it. Since
+        # t_d4c8a242 the same line also carries the page-environment numbers
+        # (focus/visibility, rAF drain, 513ms timer clamping): capture-only,
+        # null-safe, and it adds roughly 2.1s here, never gate-relevant. The
+        # two budgets are separate arguments on purpose: the min(2.0, ...) cap
+        # is the old synchronous install probe only -- the environment probe's
+        # promise cannot resolve before its 4x513ms chain completes (~2.052s),
+        # so clamping it to the install budget would null out ``env`` on every
+        # login (t_d4c8a242 review). It keeps its own explicit 8s budget.
+        await capture_dynpath_install_forensics(
+            self._execute_command,
+            event_logger=self._event_logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+            env_timeout_seconds=DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
         )
         if not await self._port._submit_login_form(credential):
+            await self._observe_submission_failure()
             return False
         if not await self._port._wait_for_login_authentication(attempt):
             return False
@@ -330,20 +748,24 @@ class PydollLoginDomDriver:
         credential: KorailCredentialInput,
         attempt: LoginAttemptState | None = None,
     ) -> bool:
+        # Same attempt-evidence context as ensure_authenticated (card t_c49fbbe9).
+        self._tab_activation_observations = []
         try:
             authenticated = await self._authenticate_in_place(credential, attempt)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
             await self.close_submission_observer()
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
-        except _submission_owner.PydollLoginResponseUnavailable:
-            await self._observe_submission_failure()
-            raise
-        except (BrowserProtectionDetected, BrowserRateLimited) as error:
-            await self._observe_submission_failure(error)
+        except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
+            if (
+                not isinstance(error, BrowserSourceUnavailable)
+                or error.stage != "manual_login_required"
+            ):
+                await self._observe_submission_failure(error)
             raise
         finally:
             await self.close_submission_observer()
+            self._tab_activation_observations = []
 
     async def _authenticate_in_place(
         self,
@@ -359,7 +781,9 @@ class PydollLoginDomDriver:
             if await self._manual_session_is_authenticated():
                 return True
             raise BrowserSourceUnavailable("manual_login_required")
+        await self._diag_stack_stealth("in_place_pre_submit")
         if not await self._port._submit_login_form(credential):
+            await self._observe_submission_failure()
             return False
         return await self._port._wait_for_login_authentication(attempt)
 
@@ -414,6 +838,21 @@ class PydollLoginDomDriver:
             return False
 
     async def submit_login_form(self, credential: KorailCredentialInput) -> bool:
+        # One activation record set per submission attempt; the page-layer
+        # forensics payload merges whatever this attempt accumulated (card
+        # t_f1dcf1fe). Activating before the control scan keeps the SPA from
+        # re-rendering the tabpanel mid-scan, mirroring a human who actually
+        # looks at the tab they are typing into.
+        self._tab_activation_observations = []
+        activation = await self._activate_login_tab("pre_control_scan")
+        if self._activation_unconfirmed(activation):
+            # The tab is not confirmed foreground: scanning or typing into a
+            # form the SPA may already be re-rendering is the deployed failure
+            # shape (card t_fe9a7c4b), so the submission is refused before any
+            # control traffic. Card t_c49fbbe9: no POST is dispatched and no new
+            # stage code exists — the refused scan's existing stage labels this
+            # skip (docs/OPERATIONS.md documents how to read it).
+            raise BrowserSourceUnavailable("login_method_tab")
         tab = await self._port._login_step(
             "login_method_tab",
             self._port._wait_for_unique_login_method_tab(credential.login_method),
@@ -435,25 +874,56 @@ class PydollLoginDomDriver:
         if controls is None:
             return False
         login_id, password, submit = controls
+        credential_input = self._credential_input
 
         identity_selector = credential.login_method.identity_selector
         password_selector = "input#password[name='password'][type='password']"
         await self._require_input_value(login_id, identity_selector, "", "login_identity_clear")
-        await self._port._login_step(
-            "login_identity_input",
-            login_id.type_text(credential.login_id, humanize=True),
+        await self._type_credential_field(
+            field="identity", control=login_id, text=credential.login_id
         )
         await self._require_input_value(password, password_selector, "", "login_password_clear")
-        await self._port._login_step(
-            "login_password_input",
-            password.type_text(credential.password, humanize=True),
+        await self._type_credential_field(
+            field="password", control=password, text=credential.password
         )
-        await self._require_input_value(
-            login_id, identity_selector, credential.login_id, "login_input_mismatch"
+        # The deployed failure shape (card t_fe9a7c4b): inputs typed while the tab
+        # was hidden, re-rendered empty, rejected at exactly this value gate. One
+        # more activation immediately before attestation gives the foreground state
+        # a last chance to hold; card t_c49fbbe9 turns "still not confirmed" here
+        # into a skipped submission — even values that would have matched do not
+        # authorize a POST into a form the SPA may still re-render — and the
+        # refusal reuses this point's existing stage code (no new vocabulary, no
+        # retry). Card t_f7be51dd keeps the one retype behind that gate: a wrong
+        # field value (the 9-of-10-char vendor-typo shape) clears and re-types
+        # THAT field once before the same fail-closed rejection.
+        activation = await self._activate_login_tab("pre_value_attestation")
+        if self._activation_unconfirmed(activation):
+            raise BrowserSourceUnavailable("login_input_mismatch")
+        await self._attest_input_value_with_single_retype(
+            login_id,
+            identity_selector,
+            credential.login_id,
+            field="identity",
+            report_positions=True,
         )
-        await self._require_input_value(
-            password, password_selector, credential.password, "login_input_mismatch"
+        await self._attest_input_value_with_single_retype(
+            password,
+            password_selector,
+            credential.password,
+            field="password",
+            report_positions=False,
         )
+        # Verified inputs to the click is the second audited tell: the old flow clicked
+        # within a fixed few seconds of the form becoming ready. This real dwell draws
+        # from the module range before the response observer opens, so the armed group,
+        # the pacing record, and the captured submission all stay adjacent to the click.
+        # A zero draw is the injected fast path (test seam), never a production bound.
+        pre_submit_dwell = self._random_uniform(
+            PRE_SUBMIT_DWELL_MIN_SECONDS, PRE_SUBMIT_DWELL_MAX_SECONDS
+        )
+        if pre_submit_dwell > 0:
+            await self._sleep(pre_submit_dwell)
+        await self._diag_stack_stealth("pre_submit")
         await self.close_submission_observer()
         context = self._observe_submission()
         submission = await self._port._login_step("login_response", context.__aenter__())
@@ -462,42 +932,245 @@ class PydollLoginDomDriver:
         try:
             submission.arm()
             await _pacing.record_login_submission()
-            await self._port._login_step("login_submit", submit.click(humanize=True))
+            if credential_input is None:
+                await self._port._login_step("login_submit", submit.click(humanize=True))
+            else:
+                await self._port._login_step(
+                    "login_submit", credential_input.move_and_click(submit)
+                )
         except BaseException:
             await self.close_submission_observer()
             raise
         return True
 
     async def _require_input_value(
-        self, control: Any, selector: str, expected: str, stage: str
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        stage: str,
+        *,
+        report_positions: bool = False,
     ) -> None:
         """Attest the live input without returning its value or resetting its state."""
 
-        result = await self._port._login_step(
-            stage,
-            control.execute_script(
-                """function(selector, expected) {
-                  const visible = e => {
-                    const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-                    return r.width > 0 && r.height > 0 && s.display !== 'none'
-                      && s.visibility !== 'hidden';
-                  };
-                  const panels = [...document.querySelectorAll(
-                    '.tabPage.active[role=tabpanel]')].filter(visible);
-                  const inputs = panels.length === 1
-                    ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
-                  return inputs.length === 1 && inputs[0] === this && this.isConnected
-                    && !this.disabled && !this.readOnly && this.value === expected;
-                }""",
-                arguments=[{"value": selector}, {"value": expected}],
-                return_by_value=True,
-            ),
-        )
+        if not await self._attest_input_value(
+            control, selector, expected, stage, report_positions=report_positions
+        ):
+            raise BrowserSourceUnavailable(stage)
+
+    async def _attest_input_value(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        stage: str,
+        *,
+        report_positions: bool = False,
+        capture: bool = True,
+    ) -> bool:
+        """Run one value attestation; the verdict is the bool, never the value.
+
+        Behavior preserved byte-for-byte from the original ``_require_input_value``
+        (cards t_fe9a7c4b/t_f1dcf1fe): an evaluation error is itself reload
+        evidence and always self-evidences before re-raising through the
+        ``login_step`` stage mapping. ``capture=False`` lets the recovery below
+        re-attest intermediate states without overwriting the failure evidence
+        captured for the rejecting gate.
+        """
+
+        try:
+            result = await self._port._login_step(
+                stage,
+                control.execute_script(
+                    """function(selector, expected) {
+                      const visible = e => {
+                        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+                        return r.width > 0 && r.height > 0 && s.display !== 'none'
+                          && s.visibility !== 'hidden';
+                      };
+                      const panels = [...document.querySelectorAll(
+                        '.tabPage.active[role=tabpanel]')].filter(visible);
+                      const inputs = panels.length === 1
+                        ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
+                      return inputs.length === 1 && inputs[0] === this && this.isConnected
+                        && !this.disabled && !this.readOnly && this.value === expected;
+                    }""",
+                    arguments=[{"value": selector}, {"value": expected}],
+                    return_by_value=True,
+                ),
+            )
+        except Exception:
+            # Evidence for card t_fe9a7c4b: an unreadable handle is itself reload
+            # evidence — a full reload destroys the execution context, an in-place
+            # SPA reset does not. The raise path and stage stay byte-for-byte the
+            # login_step mapping (BrowserSourceUnavailable(stage) from the cause).
+            self._pending_input_forensics = {
+                "failure_mode": "evaluation_error",
+                "stage": stage,
+            }
+            raise
         outer = result.get("result") if isinstance(result, Mapping) else None
         inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
         if not isinstance(inner, Mapping) or inner.get("value") is not True:
             # A stale or unexpectedly populated form cannot authorize a credential POST.
+            if capture:
+                await self._capture_input_forensics(
+                    control, selector, stage, expected=expected, report_positions=report_positions
+                )
+            return False
+        return True
+
+    async def _capture_input_forensics(
+        self,
+        control: Any,
+        selector: str,
+        stage: str,
+        *,
+        expected: str = "",
+        report_positions: bool = False,
+    ) -> None:
+        """Best-effort re-read of the failed input; never changes the login verdict.
+
+        The probe re-queries the selector from the *current* document and reports
+        only booleans and lengths (card t_fe9a7c4b): whether the attested handle is
+        still connected, how many live inputs a fresh query finds, and the length
+        of the fresh value. A cleared field after a re-render and a populated-but-
+        different field are told apart without the password ever crossing CDP.
+        Card t_f7be51dd adds the expected-vs-actual lengths and — identity field
+        only (``report_positions``) — a positional mismatch count, so the deployed
+        "10 digits, 9 arrived" shape reads off one log line without any raw text.
+        The expected value rides the same argument channel the value attestation
+        already sends for this field; the payload keeps numbers only.
+        """
+
+        payload: dict[str, object] = {
+            "failure_mode": "attestation_false",
+            "stage": stage,
+            "selector": selector,
+        }
+        probe: object = None
+        try:
+            async with asyncio.timeout(min(2.0, self._timeout_seconds)):
+                probe = await control.execute_script(
+                    _page_forensics.INPUT_STATE_PROBE_SOURCE,
+                    arguments=[{"value": selector}, {"value": expected}],
+                    return_by_value=True,
+                )
+        except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
+            payload["probe_error"] = True
+        parsed = _page_forensics.parse_input_probe(probe)
+        if parsed is not None:
+            if not report_positions:
+                # The password field proves lengths, never positions: a count of
+                # wrong characters is only safe to publish for the identity field.
+                parsed.pop("mismatch_position_count", None)
+            payload["probe"] = parsed
+        elif "probe_error" not in payload:
+            payload["probe_unavailable"] = True
+        self._pending_input_forensics = payload
+
+    async def _type_credential_field(self, *, field: str, control: Any, text: str) -> None:
+        """Type one credential field once through whichever input layer is installed."""
+
+        credential_input = self._credential_input
+        if credential_input is None:
+            await self._port._login_step(
+                f"login_{field}_input", control.type_text(text, humanize=True)
+            )
+        else:
+            await self._port._login_step(
+                f"login_{field}_input", credential_input.type_text(control, text)
+            )
+
+    async def _clear_credential_field(self, *, field: str, control: Any) -> None:
+        """Empty one credential field through whichever input layer is installed."""
+
+        credential_input = self._credential_input
+        if credential_input is None:
+            # Vendor mode restores vendor behavior wholesale: pydoll's own clear.
+            await self._port._login_step(f"login_{field}_clear", control.clear())
+        else:
+            await self._port._login_step(
+                f"login_{field}_clear", credential_input.clear_field(control)
+            )
+
+    async def _attest_input_value_with_single_retype(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        *,
+        field: str,
+        report_positions: bool,
+    ) -> None:
+        """Gate one typed credential field, recovering a mismatch exactly once.
+
+        Card t_f7be51dd (deployed 4a2f5b3 evidence): with the tab verifiably
+        visible, the membership number still attested ``fresh_value_length=9``
+        of 10 — a keystroke lost inside the vendor humanize path's own
+        typo-repair sequence, not a re-render. The recovery deliberately stays
+        narrow:
+
+        * it clears and re-types THIS field once, never resubmitting; the
+          credential POST gate, every existing stage code, the pre-submit dwell
+          and the observer ordering are untouched;
+        * failure evidence is captured BEFORE the field is destroyed, and the
+          retype outcome rides in that same payload;
+        * a mismatch after the retype keeps the pre-existing fail-closed
+          ``login_input_mismatch`` rejection — recovery cannot authorize a
+          credential POST the old gate would have refused twice.
+        """
+
+        stage = "login_input_mismatch"
+        if await self._attest_input_value(
+            control, selector, expected, stage, report_positions=report_positions
+        ):
+            return
+        outcome = await self._retype_credential_field(
+            control, selector, expected, field=field, report_positions=report_positions
+        )
+        if outcome == "recovered":
+            # A recovered field must not leak stale evidence into a later line.
+            self._pending_input_forensics = None
+        else:
+            pending = self._pending_input_forensics
+            if isinstance(pending, dict):
+                pending["retype"] = {"attempted": True, "outcome": outcome}
+        self._event_logger.info("KORAIL login input retype field=%s outcome=%s", field, outcome)
+        if outcome != "recovered":
             raise BrowserSourceUnavailable(stage)
+
+    async def _retype_credential_field(
+        self,
+        control: Any,
+        selector: str,
+        expected: str,
+        *,
+        field: str,
+        report_positions: bool,
+    ) -> str:
+        """Clear one field and type it again; closed outcome token, never a value."""
+
+        await self._clear_credential_field(field=field, control=control)
+        if not await self._attest_input_value(
+            control, selector, "", f"login_{field}_clear", capture=False
+        ):
+            return "clear_failed"
+        await self._type_credential_field(field=field, control=control, text=expected)
+        # The re-typed value deserves the same foreground guarantee the original
+        # gate got: a hidden tab can lose this attempt the same way it lost the
+        # first one, and the activation observation proves which case happened.
+        await self._activate_login_tab("pre_retype_attestation")
+        reverified = await self._attest_input_value(
+            control,
+            selector,
+            expected,
+            "login_input_mismatch",
+            report_positions=report_positions,
+            capture=False,
+        )
+        return "recovered" if reverified else "still_mismatch"
 
     async def close_submission_observer(self) -> None:
         context = self._submission_context
@@ -724,6 +1397,7 @@ class PydollLoginDomDriver:
             raise self._login_response_failure(submission) from None
 
     async def confirm_authenticated_search(self, attempt: LoginAttemptState) -> bool:
+        self._journal_navigation("login_return_search", self._page_url)
         await self._port._login_step(
             "login_return_search",
             self._go_to(

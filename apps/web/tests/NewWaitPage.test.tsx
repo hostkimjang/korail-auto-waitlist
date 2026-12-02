@@ -750,6 +750,28 @@ describe("NewWaitPage behavior", () => {
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
   });
 
+  it("labels the server's bundled station snapshot with its collection date", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      const parsed = requestUrl(url);
+      if (parsed.pathname.endsWith("/stations")) {
+        return response({
+          ...stationCatalog(parsed.searchParams.get("provider")),
+          retrieved_at: "2026-11-18T12:35:53.649310+00:00",
+          catalog_origin: "bundled_snapshot",
+        });
+      }
+      return response([]);
+    }));
+
+    render(<OwnedNewWait demo={false} onComplete={vi.fn()} onCancel={vi.fn()} />);
+
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toMatch(/^기본 제공 역 목록 \d+개를 불러왔습니다\./);
+    expect(note.textContent).toContain("2026년 11월 18일 기준 목록");
+    expect(note.textContent).not.toContain("TAGO");
+    expect(inputElement(screen.getByRole("combobox", { name: "출발역" })).disabled).toBe(false);
+  });
+
   it("searches supplied stations with the combobox keyboard and swaps the route", async () => {
     const user = userEvent.setup();
     render(<OwnedNewWait demo onComplete={vi.fn()} onCancel={vi.fn()} />);
@@ -1041,6 +1063,7 @@ describe("NewWaitPage behavior", () => {
       <OwnedNewWait
         demo={false}
         providerAccounts={[account]}
+        automaticReservation={{ KORAIL: true, SRT: true }}
         onComplete={vi.fn()}
         onCancel={vi.fn()}
       />,
@@ -1057,11 +1080,62 @@ describe("NewWaitPage behavior", () => {
       <OwnedNewWait
         demo={false}
         providerAccounts={[{ ...account }]}
+        automaticReservation={{ KORAIL: true, SRT: true }}
         onComplete={vi.fn()}
         onCancel={vi.fn()}
       />,
     );
     expect(screen.getByRole("button", { name: /알림만 받기/ }).getAttribute("aria-pressed"))
+      .toBe("true");
+  });
+  it("keeps a verified account on notifications while the installation switch is off", async () => {
+    const user = userEvent.setup();
+    const account: ProviderAccount = {
+      provider: "KORAIL",
+      configured: true,
+      enabled: true,
+      loginMethod: "phone",
+      maskedLoginId: "0*********6",
+      credentialVersion: 1,
+      lastAuthStatus: "authenticated",
+      lastAuthenticatedAt: "2026-08-01T12:00:00Z",
+      updatedAt: "2026-08-01T12:00:00Z",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
+      const parsed = requestUrl(url);
+      if (parsed.pathname.endsWith("/stations")) {
+        return response(stationCatalog(parsed.searchParams.get("provider")));
+      }
+      return response([]);
+    }));
+    const { rerender } = render(
+      <OwnedNewWait
+        demo={false}
+        providerAccounts={[account]}
+        automaticReservation={{ KORAIL: false, SRT: false }}
+        onComplete={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    await selectStation(user, "출발역", "서울");
+    await selectStation(user, "도착역", "부산");
+    await user.click(screen.getByRole("button", { name: /다음/ }));
+
+    const automatic = screen.getByRole("button", { name: /자동 예매/ });
+    expect(automatic.getAttribute("aria-pressed")).toBe("false");
+    expect(automatic.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/KORAIL 자동 예매가 꺼져 있어/)).toBeTruthy();
+    rerender(
+      <OwnedNewWait
+        demo={false}
+        providerAccounts={[account]}
+        automaticReservation={{ KORAIL: true, SRT: false }}
+        onComplete={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /자동 예매/ }).getAttribute("aria-pressed"))
       .toBe("true");
   });
   it("shows every provider result in time order and preserves already registered waits after a range change", async () => {

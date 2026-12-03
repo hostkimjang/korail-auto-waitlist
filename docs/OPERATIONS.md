@@ -884,6 +884,82 @@ Linux의 `experimental` 명령은 `docker compose up --wait --wait-timeout 180`�
 새 버전에 migration이 있었다면 코드만 되돌릴 때 DB 스키마와 맞지 않을 수 있으므로
 [백업과 복원](#백업과-복원)을 함께 검토합니다.
 
+### 설치 등록 재등록(수동)
+
+CLI 관리형 설치는 설치 폴더의 `.railwait/install.json`에 릴리스와 Compose 파일 경로와 서비스별
+기대 이미지를 기록합니다. CLI 업데이트 작업이나 관리 서비스를 거치지 않는 수동 방식, 예를 들어
+Compose overlay 추가로 새 이미지를 배포하면 실행 중인 컨테이너만 새로워지고 설치 기록은 이전
+버전에 남아, `railwait status`와 관리 화면이 계속 이전 릴리스를 표시하고 `healthy`가 `false`로
+나옵니다. 설치 등록 재등록은 컨테이너를 재시작·재재생성하지 않고 설치 기록만 실행 중인
+컨테이너에 맞게 다시 쓰는 절차입니다. 먼저 정식 경로(웹 앱 업데이트, `railwait update`,
+로컬 패키지 업데이트)를 시도하고 모두 막힌 것을 확인한 뒤에 이 절차를 씁니다.
+
+이 절차를 만든 경위(2026-12-04 새벽, mac 운영 설치): 공식 1.5.3 설치 위에 overlay
+(`releases/overlay/compose.local-v1.5.8.yml`) 수동 배포로 v1.5.8이 돌고 있었지만 세 정식 경로가
+모두 막혀 있었습니다. 각 사유는 CLI 소스(`apps/cli/internal/install/update.go`의 `makePlanMode`와
+계획 게이트)로 확인한 사실입니다.
+
+1. 공식 앱 업데이트: 서명된 1.5.8 릴리스 번들에 1.5.3에서의 `compatible_from`이 없어
+   `대상 릴리스가 현재 버전에서의 업데이트를 허용하지 않습니다`로 막힙니다. DB revision도
+   다릅니다(서명 번들 0042 vs 실행 DB 0043 — 같아야 통과).
+2. 로컬 패키지 업데이트: `release_source`가 `local_package`가 아닌 설치는 로컬 패키지를
+   적용할 수 없습니다. 공식 설치는 `release_source`가 비어 있어 거부됩니다. 이를 우회해도
+   postgres·redis 이미지 문자열과 DB revision 동일성을 요구합니다.
+3. 서비스 구성 비교: `expected_images`가 공식 설치 때 기록된 ghcr 1.5.3 이미지 문자열
+   기준이라 overlay로 실행 중인 로컬 빌드 이미지와 비교하면 항상 불일치합니다.
+
+#### 사전 조건
+
+- `railwait status --path <설치 폴더>`로 서비스가 모두 정상인 것을 먼저 확인합니다. 이 절차는
+  기록 파일만 바꾸고 컨테이너를 재시작하지 않습니다.
+- `.railwait/install.json`을 같은 폴더에 백업 접미사를 붙여 복사합니다. 예:
+  `cp .railwait/install.json .railwait/install.json.bak-pre<새 버전>-<YYYYMMDD-HHMM>`.
+- DB revision은 서명 릴리스 번들의 기록이 아니라 실행 중인 값으로 씁니다. 실행 값은 CLI가
+  계획 검증 때 쓰는 것과 같은 형태로 API 컨테이너에서 읽기 전용 조회합니다:
+  `docker compose … run --rm --no-deps -T api python -m rail_waitlist.maintenance --database-revision`
+
+#### 반드시 지킬 불변식
+
+| 항목 | 규칙 | 근거 |
+| --- | --- | --- |
+| `expected_images` | 실행 중 컨테이너의 `docker inspect` `.Config.Image` 문자열과 서비스별 정확히 일치 | `apps/cli/internal/install/status.go`의 `statusState`: 문자열 일치와 project label 일치일 때만 healthy |
+| `compose_file` | `<설치 폴더>/releases/<기록된 릴리스>/compose.release.yml` 형태의 절대경로 | 설치 기록 계약 검증이 다른 경로를 거부(`state.go`의 `ReadState`) |
+| `bundle_hashes` | `releases/<릴리스>/` 디렉터리 파일의 실제 sha256으로 전부 갱신 | 불일치하면 업데이트 계획이 `현재 릴리스 파일의 검증 지문이 일치하지 않습니다`로 정지(`update.go`의 `makePlanMode`) |
+| Compose 렌더 파일 | secret(시크릿 파일 절대경로·`.env` 값)을 베이크하면 파일 권한 `600`, 값은 로그·커밋에 남기지 않음 | 비밀값 경계(AGENTS.md) |
+
+#### 절차
+
+1. `releases/<새 버전>/` 디렉터리를 만듭니다. 직전 릴리스 디렉터리에서 `infra/`와
+   `.env.example`을 복사하고, 실행 중 스택의 Compose 파일 조합(릴리스 파일 + overlay)을
+   `docker compose config`로 렌더한 결과를 `compose.release.yml`로 씁니다. 렌더는 `.env`와
+   시크릿 경로를 풀어서 베이크하므로 값이 들어 있으면 `chmod 600` 합니다.
+2. `.railwait/install.json`을 갱신합니다. `release`를 새 버전으로, `compose_file`을 위 형식,
+   `expected_images`를 실행 중 컨테이너의 `Config.Image` 문자열로, `database_revision`을 사전
+   조건에서 실측한 실행 값으로 바꿉니다. id·project·port·profiles 등 나머지 필드는 바꾸지 않습니다.
+3. `bundle_hashes`를 새 `releases/<새 버전>/` 파일들의 실제 sha256로 다시 씁니다.
+4. `railwait status --path <설치 폴더>`가 새 릴리스와 `healthy: true`를 출력하는지 확인합니다.
+   `install.json` 계약 검증이 실패하면 사전 조건의 백업으로 되돌리고 다시 시작합니다.
+5. 되돌리기는 백업한 `install.json`을 복구하면 끝입니다. 컨테이너 변경이 없어 앱에는 영향이
+   없습니다.
+
+집행 실측(mac, 2026-12-04 01:13 KST): 재등록 뒤 `railwait status`가 `릴리스: 1.5.8 · 설치 단계:
+complete · healthy: true`를 14개 서비스 전체에서 출력했고(이 문서를 쓸 때 재확인), 백업은
+`.railwait/install.json.bak-pre158-20261204-0102`로 보존했습니다.
+
+#### 재등록 뒤에 남는 드리프트
+
+- 호스트 관리 CLI 바이너리(`.railwait/bin/railwait`)는 설치 때 버전(이 설치는 1.5.3)으로
+  남습니다. `railwait manager upgrade --path <설치 폴더>`로 새 버전 CLI를 교체하기 전까지는
+  `railwait --version` 출력만 이전 버전입니다. 교체는 관리 서비스 배포 변경이므로 사용자
+  승인 뒤에 별도로 실행합니다.
+- 재등록한 `compose.release.yml`에는 `.env`와 시크릿 값이 베이크돼 있습니다. `.env` 값을
+  바꾸면 그 파일과 `bundle_hashes` 해시를 `docker compose config` 렌더로 다시 갱신해야
+  합니다.
+- 실행 중인 컨테이너는 기동 때의 compose 파일 조합(이전 릴리스 파일 + overlay)을 그대로
+  쓰고 있습니다. `compose.release.yml`을 같은 결과로 렌더해 등록했으므로 이후 CLI·관리
+  서비스가 컨테이너를 재생성하면 재등록 파일로 같은 구성이 유지됩니다. 수동 기동을 다시
+  해야 한다면 이전 overlay 조합이 아니라 재등록된 파일로 시작합니다.
+
 ## 선택 프로필
 
 ### 철도사 실험 기능

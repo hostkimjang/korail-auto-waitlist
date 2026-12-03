@@ -1850,3 +1850,29 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   절차·생성 쿼리 무잠금 경계) 갱신
 - [ ] 배포 후 실 운영 확인: 실제 보호 판정에서 울음표→쌍 수렴 로그(정지 커밋 실패 시 재Persist가
   울음표로 다른 프로세스를 닫는 창)가 운영 로그에서 관측되는지 확인(t_0146bef8 시점 미관측 — 운영 확인 항목으로 유지)
+
+## 설치 등록 수동 재등록 (v1.5.3→v1.5.8, 2026-12-04)
+
+- [x] 재등록 필요 확인: mac 운영 설치(공식 1.5.3 계보)에 overlay 수동 배포로 v1.5.8이 돌지만
+  설치 기록과 `railwait status`·관리 화면은 1.5.3을 표시했다. 정식 경로 3종이 모두 막힌 것을
+  CLI 소스로 확인했다 — 공식 앱 업데이트(1.5.8 서명 번들에 1.5.3 `compatible_from` 없음, 서명
+  번들 DB revision 0042 vs 실행 DB 0043), 로컬 패키지 업데이트(`release_source`가
+  `local_package` 아님 + postgres·redis 이미지 문자열·DB revision 동일성 요구), 서비스 구성
+  비교(`expected_images`가 ghcr 1.5.3 기준으로 실행 중인 로컬 빌드 이미지와 불일치)
+- [x] 재등록 실행(컨테이너 재시작 없음·데이터 무변경): `install.json`의 `release`를 1.5.8로,
+  `expected_images`를 실행 컨테이너의 `Config.Image` 문자열 exact로, `database_revision`을
+  실행 값 `0043_protection_halt_fence`으로, `compose_file`을
+  `releases/1.5.8/compose.release.yml`(실행 스택 렌더 결과, 권한 600, infra·`.env.example`는
+  1.5.3에서 복사)로 맞추고 `bundle_hashes`를 실제 해시로 갱신했다. 백업:
+  `.railwait/install.json.bak-pre158-20261204-0102`
+- [x] 재등록 후 확인: `railwait status --path <설치 폴더>`가 `릴리스: 1.5.8 · 설치 단계: complete ·
+  healthy: true`를 14개 서비스 전체에서 출력(exit 0. 2026-12-04 문서 개정 때 재확인 — 실행 중
+  컨테이너 14/14의 `Config.Image`가 `expected_images`와 exact 일치, `compose.release.yml`의
+  sha256이 `bundle_hashes`와 일치)
+- [ ] 사용자 승인 대기: 호스트 관리 CLI 바이너리 교체. `.railwait/bin/railwait`는 여전히
+  1.5.3이다(실측: `railwait --version` → `railwait 1.5.3 darwin/arm64`).
+  `railwait manager upgrade --path <설치 폴더>`로 1.5.8 CLI를 교체하기 전까지는 CLI 버전 출력만
+  1.5.3으로 보인다(교체는 배포 변경이라 승인 후 별도 실행)
+- [ ] 운영 확인: 재등록된 `compose.release.yml`에 `.env`·시크릿 값이 베이크돼 있으므로 `.env`
+  값을 바꾸면 그 파일을 `docker compose config`로 재렌더하고 `bundle_hashes` 해시를 함께
+  갱신한다

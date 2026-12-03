@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rail-waitlist-api"
-version = "1.5.6"
+version = "1.5.7"
 description = "KORAIL/SRT personal waitlist assistant API"
 license = "MIT"
 requires-python = ">=3.12"

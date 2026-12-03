@@ -11,8 +11,8 @@ export interface AppRelease {
 }
 
 export const APP_RELEASE: AppRelease = {
-  version: "1.5.6",
-  releasedOn: "2026-12-02",
+  version: "1.5.7",
+  releasedOn: "2026-12-03",
 };
 
 export const CHANGELOG_URL =

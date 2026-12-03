@@ -210,8 +210,8 @@ def test_unknown_reconciliation_retry_policy_matrix(
         (1, timedelta(seconds=30)),
         (2, timedelta(seconds=30)),
         (3, timedelta(minutes=2)),
-        (4, timedelta(minutes=5)),
-        (5, timedelta(minutes=10)),
+        (4, timedelta(minutes=3)),
+        (5, timedelta(minutes=5)),
         (6, None),
     ],
 )
@@ -685,8 +685,8 @@ async def test_unknown_final_single_absence_is_exhausted_not_confirmed_absent() 
         (0, timedelta(seconds=30)),
         (1, timedelta(seconds=30)),
         (2, timedelta(minutes=2)),
-        (3, timedelta(minutes=5)),
-        (4, timedelta(minutes=10)),
+        (3, timedelta(minutes=3)),
+        (4, timedelta(minutes=5)),
         (5, None),
     ],
 )

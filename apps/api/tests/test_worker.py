@@ -1469,9 +1469,10 @@ def test_known_payment_hold_is_rechecked_before_deadline_on_bounded_schedule(
         (2, timedelta(seconds=31), True),
         (3, timedelta(minutes=1, seconds=59), False),
         (3, timedelta(minutes=2, seconds=1), True),
-        (4, timedelta(minutes=5, seconds=1), True),
-        (5, timedelta(minutes=9, seconds=59), False),
-        (5, timedelta(minutes=10, seconds=1), True),
+        (4, timedelta(minutes=2, seconds=59), False),
+        (4, timedelta(minutes=3, seconds=1), True),
+        (5, timedelta(minutes=4, seconds=59), False),
+        (5, timedelta(minutes=5, seconds=1), True),
         (6, timedelta(hours=1), False),
     ],
 )

@@ -32,11 +32,17 @@ _UNKNOWN_INCONCLUSIVE_RECONCILIATION_INTERVALS = {
 }
 
 _PAYMENT_HOLD_RECONCILIATION_INTERVALS = {
+    # Retuned on 2026-12-03 (t_e6543806): observed KORAIL payment holds expire about ten
+    # minutes after the attempt finishes, and users finish paying after the three early
+    # reads are already spent. The old 5m/10m tail detected CONFIRMED_PAID only minutes
+    # later or at the deadline itself (measured: paid confirmation observed 9m38s after
+    # completion). 3m/5m keeps the same six-read budget and caps detection latency at
+    # roughly three minutes inside a ten-minute hold window.
     1: RESERVATION_RECONCILIATION_INTERVAL,
     2: RESERVATION_RECONCILIATION_INTERVAL,
     3: timedelta(minutes=2),
-    4: timedelta(minutes=5),
-    5: timedelta(minutes=10),
+    4: timedelta(minutes=3),
+    5: timedelta(minutes=5),
 }
 
 

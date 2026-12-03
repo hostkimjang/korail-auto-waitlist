@@ -274,6 +274,9 @@ def _reservation_reconciliation_due_clause(now: datetime) -> ColumnElement[bool]
                 and_(
                     ReservationAttempt.next_reconcile_at.is_(None),
                     ReservationAttempt.last_reconciled_at.is_not(None),
+                    # Fallback pacing for rows that were never given a next read: this
+                    # ladder mirrors _PAYMENT_HOLD_RECONCILIATION_INTERVALS and is kept in
+                    # sync by test_payment_hold_unscheduled_fallback_follows_the_payment_hold_table.
                     or_(
                         and_(
                             ReservationAttempt.reconciliation_attempt_count.in_([1, 2]),
@@ -286,11 +289,11 @@ def _reservation_reconciliation_due_clause(now: datetime) -> ColumnElement[bool]
                         ),
                         and_(
                             ReservationAttempt.reconciliation_attempt_count == 4,
-                            ReservationAttempt.last_reconciled_at <= now - timedelta(minutes=5),
+                            ReservationAttempt.last_reconciled_at <= now - timedelta(minutes=3),
                         ),
                         and_(
                             ReservationAttempt.reconciliation_attempt_count == 5,
-                            ReservationAttempt.last_reconciled_at <= now - timedelta(minutes=10),
+                            ReservationAttempt.last_reconciled_at <= now - timedelta(minutes=5),
                         ),
                     ),
                 ),

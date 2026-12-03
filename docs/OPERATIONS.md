@@ -1860,7 +1860,7 @@ reason·예외 문자열은 API, SSE, 알림과 DB attempt에 복사하지 않�
 `confirmation_diagnostic_code`를 다음처럼 안내합니다.
 
 미래 결제기한이 있는 `PAYMENT_REQUIRED`도 최초 공식 확인과 별도로 기한 전 후속 읽기를 최대 6회 수행합니다.
-첫 후속 읽기는 즉시 실행하고, 그 뒤에는 완료 횟수에 따라 30초, 30초, 2분, 5분, 10분 뒤에 실행합니다.
+첫 후속 읽기는 즉시 실행하고, 그 뒤에는 완료 횟수에 따라 30초, 30초, 2분, 3분, 5분 뒤에 실행합니다.
 여섯 번째 뒤에는 기한 전 확인을 더 예약하지 않으며 기한 경계의 final read는 별도입니다.
 기한 전 읽기는 attempt 자신의 보류가 끝나지 않았고(`post_deadline_reconciled_at` 없음) 자신의 결제기한이
 지나지 않은 경우에만 실행합니다. 재시작 뒤 새 attempt의 보류로 watch가 다시 `PAYMENT_REQUIRED`가 되어도

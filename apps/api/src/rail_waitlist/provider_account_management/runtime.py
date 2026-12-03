@@ -727,6 +727,18 @@ async def recover_provider_sessions_once(
             if registry.outcome_for(provider) in {None, "authenticated"}:
                 registry.outcomes[provider] = "not_checked"
             if account_runtime.auth_status == "authenticated":
+                # Log guard 1 (t_47c29c90): this transition was silent during the
+                # 2026-12-03 incident, so the demotion moment could not be pinned from
+                # the logs. Only provider values and integer ages cross this line.
+                LOGGER.info(
+                    "Provider runtime session evidence expired provider=%s "
+                    "last_verified_age_seconds=%s; demoting the stored authenticated "
+                    "row to not_checked",
+                    provider.value,
+                    "unknown"
+                    if snapshot is None or snapshot.last_verified_age_seconds is None
+                    else int(snapshot.last_verified_age_seconds),
+                )
                 async with session_factory() as session:
                     await _mark_provider_session_not_checked(
                         session,
@@ -750,18 +762,50 @@ async def recover_provider_sessions_once(
                 keepalive_demand = True
             else:
                 keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
-            if keepalive_demand is not True:
-                continue
-            restored = await _restore_locally_reusable_session(
-                session_factory, registry, account_runtime, snapshot
+            # (B, t_47c29c90) Cut the chicken-and-egg: the evidence-loss demotion above
+            # consumes the exact evidence the t_31836f42 exception needs, so a demoted
+            # account with a live adapter session could never re-promote without new
+            # demand. When the keepalive probe is due, the pending probe itself is the
+            # admission to enter the promotion path without demand or current evidence:
+            # a due probe means the evidence is past the boundary, the restore below is
+            # a no-op for it either way, and the tick continues into the demand-less
+            # probe under the same failure backoff. Halted accounts keep the demand
+            # rule (REPORT #270 item 2 park), recoverable statuses keep the full demand
+            # gate (t_7f4dcb8d budget contract).
+            demandless_probe_reaches_recovery = (
+                provider is Provider.KORAIL
+                and not halted
+                and account_runtime.auth_status == "not_checked"
+                and matching_ready
+                and snapshot is not None
+                and snapshot.local_reuse_remaining_seconds is not None
+                and snapshot.local_reuse_remaining_seconds
+                > registry.session_refresh_threshold_seconds(
+                    provider,
+                    snapshot.last_verified_age_seconds,
+                    snapshot.local_reuse_remaining_seconds,
+                )
+                and (
+                    registry.session_keepalive_due(provider, snapshot.last_verified_age_seconds)
+                    or (
+                        registry.korail_session_keepalive_seconds > 0
+                        and snapshot.last_verified_age_seconds is None
+                    )
+                )
             )
-            if restored is not None:
-                if recovery_attempt:
-                    registry.mark_auth_revision_started(revision)
-                    registry.mark_auth_revision_attempted(revision)
-                registry.finish_prewarm(provider, credential_version, outcome=restored, now=now)
-                attempted += 1
+            if keepalive_demand is not True and not demandless_probe_reaches_recovery:
                 continue
+            if keepalive_demand is True:
+                restored = await _restore_locally_reusable_session(
+                    session_factory, registry, account_runtime, snapshot
+                )
+                if restored is not None:
+                    if recovery_attempt:
+                        registry.mark_auth_revision_started(revision)
+                        registry.mark_auth_revision_attempted(revision)
+                    registry.finish_prewarm(provider, credential_version, outcome=restored, now=now)
+                    attempted += 1
+                    continue
         elif current_evidence and (
             halted or registry.outcome_for(provider) in {None, "authenticated", "not_checked"}
         ):
@@ -817,7 +861,18 @@ async def recover_provider_sessions_once(
         if keepalive_demand is None:
             keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
         if keepalive_demand is not True:
-            continue
+            # (A, t_47c29c90) Separate the KORAIL keepalive probe from live demand: a
+            # stored credential with no protection halt re-probes its live adapter
+            # session every korail_session_keepalive_seconds even while idle. Otherwise
+            # the official evidence ages past the keepalive-bounded limit as soon as
+            # the last automatic-booking watch disappears, the account self-demotes to
+            # "not_checked", and nothing re-verifies it (incident 2026-12-03). Only a
+            # READY, generation-current, locally reusable snapshot can set
+            # keepalive_probe_age, so this bypass adds probe admission, not a
+            # credential-submission login for cold sessions, and SRT never sets it.
+            # begin_prewarm below still enforces the existing failure backoff.
+            if keepalive_probe_age is None or provider is not Provider.KORAIL or halted:
+                continue
         if not registry.begin_prewarm(
             provider,
             credential_version,
@@ -831,12 +886,16 @@ async def recover_provider_sessions_once(
         ):
             continue
         if keepalive_probe_age is not None:
-            # Logged only once admitted, so a backoff or an in-flight attempt does not repeat
-            # this line on every tick.
+            # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
+            # in-flight attempt does not repeat this line on every tick. The demand
+            # field distinguishes an idle demand-less retry (the demotion recovery
+            # path) from a watch-driven probe.
             LOGGER.info(
-                "Provider runtime session keepalive due provider=%s last_verified_age_seconds=%d",
+                "Provider runtime session keepalive due provider=%s "
+                "last_verified_age_seconds=%d demand=%s",
                 provider.value,
                 keepalive_probe_age,
+                keepalive_demand,
             )
         outcome: RailProviderAuthStatus | None = None
         deferred = False
@@ -849,6 +908,16 @@ async def recover_provider_sessions_once(
                 account_runtime,
             )
             attempted += 1
+            if outcome == "authenticated" and account_runtime.auth_status != "authenticated":
+                # Log guard 3 (t_47c29c90): a demotion/parked stored status was just
+                # restored. Together with the "evidence expired" and "keepalive due"
+                # lines this pins the incident window that used to be silent.
+                LOGGER.info(
+                    "Provider runtime session recovered provider=%s stored_status=%s "
+                    "outcome=authenticated",
+                    provider.value,
+                    account_runtime.auth_status,
+                )
         except _ProviderCooldownDeferred as error:
             deferred = True
             registry.defer_prewarm(

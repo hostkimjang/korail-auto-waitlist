@@ -17,7 +17,10 @@ LOGGER = logging.getLogger(__name__)
 # counts: it is parked precisely because the session needs recovery, and verification is
 # what returns it to the due selector. A notified-only watch never demands a keepalive by
 # itself while it is healthy (WATCHING/SCHEDULED), so an idle notify-only deployment still
-# reports zero demand and performs zero background logins.
+# reports zero demand and zero background credential-submission logins. Since t_47c29c90
+# the KORAIL idle keepalive probe is separated from this demand: it re-verifies an
+# already-live READY session of the current generation on its interval without submitting
+# stored credentials, which keeps the evidence fresh without reopening automatic logins.
 KEEPALIVE_DEMAND_WATCH_STATUSES: frozenset[WatchStatus] = frozenset(
     {
         WatchStatus.SCHEDULED,

@@ -4,6 +4,8 @@
 
 ## 현재 우선순위
 
+- [x] 유휴 계정 keepalive probe 수요 분리와 `not_checked` 강등 고착 회복(t_47c29c90, 2026-12-03 사고 후속): 저장 자격증명이 있고 보호 정지가 아닌 KORAIL 계정은 watch 수요 0이어도 `KORAIL_SESSION_KEEPALIVE_SECONDS` 간격으로 `loginCheck`를 재실행한다(같은 세대의 재사용 가능 `READY` 세션 한정, 새 로그인 제출 아님, SRT 불변). 근거 만료로 `not_checked`에 강등돼도 확인 간격 도래 시 수요·기존 근거 없이 재확인해 성공 시 `authenticated`로 복원하며 실패 백오프는 유지된다(무승인 즉시승격 금지와 t_31836f42 증거 예외는 그대로). 강등·재시도·복원 3종 로그(`evidence expired` / `keepalive due ... demand=...` / `session recovered`)는 운영사와 경과 시간만 싣고 비밀값을 싣지 않는다. 간격당 1회 확인은 수요 존재 시 기존 동작의 재개라 "과잉 반복" 여지를 줄이지 않는다. mock 회귀: 수정 전 RED(`5 failed, 85 passed`) → 수정 후 타깃 `90 passed`(컨테이너 exit 0), 격리 컨테이너 전체 스위트 `6319 passed`(exit 0, 직전 앵커 `6317`+신규 2)로 고정한 계약으로 승인했다.
+- [ ] 재배포 후 운영 실측: 유휴 계정(demand 0)에서 api 로그 `Provider runtime session keepalive due ... demand=False`와 adapter `loginCheck`이 설정 간격대로 도는지, 강등 시 `session recovered ... stored_status=not_checked`로 `authenticated` 복원까지 확인한다(리드 재검증 기준 ④, 비밀값 노출 없음 재확인 포함).
 - [x] DynaPath 응답 결과코드 값 보존(t_808380fb): 팝업의 `CODE : -8002`가 채증된 어댑터 로그 어디에도
   응답 필드 값으로 남아 있지 않아 서버 산출 여부를 검증할 수 없었다. 로그인 보호 판정에서 이미 받은 응답
   본문의 최상위 `dynaPathResultCode` 값을 닫힌 토큰으로 보존해 진단 필드 `response_dyna_path_result_code`와

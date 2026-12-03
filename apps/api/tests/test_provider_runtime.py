@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
@@ -2274,13 +2275,13 @@ def _idle_ready_snapshot(last_verified_age_seconds: float) -> ProviderSessionRun
         (900, 900.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.WATCHING, 1),
         (900, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.COOLDOWN, 1),
         (900, 899.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.WATCHING, 0),
-        (900, 1_200.0, ReservationPolicy.NOTIFY_ONLY, WatchStatus.WATCHING, 0),
-        (900, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.PAUSED, 0),
-        (900, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.COMPLETED, 0),
+        (900, 1_200.0, ReservationPolicy.NOTIFY_ONLY, WatchStatus.WATCHING, 1),
+        (900, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.PAUSED, 1),
+        (900, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.COMPLETED, 1),
         (0, 1_200.0, ReservationPolicy.RESERVE_ONCE_BEFORE_PAYMENT, WatchStatus.WATCHING, 0),
     ],
 )
-async def test_idle_korail_session_is_probed_only_for_auto_reservation_demand(
+async def test_idle_korail_keepalive_probe_is_independent_of_watch_demand(
     app,
     keepalive_seconds: int,
     last_verified_age_seconds: float,
@@ -2288,6 +2289,14 @@ async def test_idle_korail_session_is_probed_only_for_auto_reservation_demand(
     status: WatchStatus,
     expected_attempts: int,
 ) -> None:
+    # t_47c29c90 (A) inverts the earlier "probed only for auto-reservation demand"
+    # contract (see t_75e68136 incident 2026-12-03): the KORAIL keepalive probe is
+    # separated from demand, so a due probe on a stored, non-halted account runs even
+    # with zero eligible watches (notify-only/paused/completed rows below). Only the
+    # keepalive interval and the verification age decide the probe; the watch
+    # dimensions here prove the probe no longer reads them. Disabling the interval
+    # (keepalive_seconds=0) keeps the account untouched, so the operator kill switch
+    # and the not-yet-due case still return zero attempts.
     await _seed_account(app, auth_status="authenticated")
     await _seed_watch(app, policy=policy, status=status)
     verifier = StubRuntimeVerifier(
@@ -2527,17 +2536,20 @@ async def test_evidence_loss_after_promotion_demotes_next_tick(app, monkeypatch)
         assert account.last_auth_status == "not_checked"
 
 
-async def test_aging_evidence_demotes_idle_account_and_parks_without_login(
+async def test_aging_evidence_demotes_idle_account_and_demandless_probe_recovers(
     app, monkeypatch
 ) -> None:
-    # t_75e68136 (incident 2026-12-03 09:50~09:53 KST): a reservation success had
-    # just written "authenticated" while the adapter actor session stayed READY and
-    # reusable. Once no watch demanded a keepalive, nobody refreshed the official
-    # verification, so the evidence aged past the keepalive-bounded limit and the
-    # next tick silently demoted the row to "not_checked" (runtime.py:726-736).
-    # The account then stays parked forever: the demand-gated probe never runs and
-    # the t_31836f42 rescue needs exactly the evidence the demotion consumed, so
-    # the UI reads "재검증 예정" and reserve_once stays disabled with zero attempts.
+    # t_75e68136 (incident 2026-12-03 09:50~09:53 KST) after fix t_47c29c90 (A+B): a
+    # reservation success had just written "authenticated" while the adapter actor
+    # session stayed READY and reusable. With no watch demanding a keepalive, nobody
+    # refreshed the official verification, so the evidence aged past the
+    # keepalive-bounded limit and the next tick demoted the row to "not_checked".
+    # Before the fix the account then parked forever (the probe was demand-gated and
+    # the t_31836f42 rescue needs exactly the evidence the demotion consumed). The
+    # fix separates the KORAIL keepalive probe from demand: the tick that loses the
+    # evidence demotes the row and, the probe being due (age >= the 300s interval),
+    # immediately probes the live READY session without any watch; the probe's
+    # authenticated write restores the row, so the parking state is transient.
     await _seed_account(app, auth_status="authenticated")
     verified_at = datetime(2026, 12, 3, 0, 50, 14, 335244, tzinfo=UTC)
     async with app.state.test_session_factory() as session:
@@ -2548,8 +2560,8 @@ async def test_aging_evidence_demotes_idle_account_and_parks_without_login(
     async with app.state.test_session_factory() as session:
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None
-        # Snapshot the revision the demotion CAS must pin (the commit above
-        # rotates updated_at through the ORM onupdate hook).
+        # Snapshot the revision the demotion CAS pins (the commit above rotates
+        # updated_at through the ORM onupdate hook).
         pinned_updated_at = account.updated_at
         assert account.last_authenticated_at.replace(tzinfo=UTC) == verified_at
 
@@ -2573,26 +2585,100 @@ async def test_aging_evidence_demotes_idle_account_and_parks_without_login(
 
     with monkeypatch.context() as patch:
         patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
-        # Tick 1: evidence lost -> silent demotion; the keepalive probe is due
-        # (age >= interval) but the demand gate consumes the tick with no login.
-        assert await _tick(app, verifier, registry) == 0
-        # Tick 2: stored "not_checked" + stale evidence -> the t_31836f42 exception
-        # cannot fire; the demand gate parks the account again.
+        # Tick 1: evidence lost -> demotion, then the due keepalive probe runs
+        # without demand and its authenticated write restores the row in the tick.
+        assert await _tick(app, verifier, registry) == 1
+        # Tick 2: the probe refreshed the adapter evidence, so with demand still
+        # zero the tick reconciles the outcome without another attempt.
         assert await _tick(app, verifier, registry) == 0
 
-    assert verifier.prewarm_calls == []
-    assert demand_lookups == 2
-    assert registry.outcome_for(Provider.KORAIL) == "not_checked"
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    # The gate still evaluates the demand lookup exactly once on the probing tick —
+    # the probe ignores the result, it does not skip the query — and the reconciled
+    # second tick parks at the probe wait before paying a second single-row SELECT,
+    # preserving the "one demand query per tick" contract of t_7f4dcb8d.
+    assert demand_lookups == 1
+    assert registry.outcome_for(Provider.KORAIL) == "authenticated"
     async with app.state.test_session_factory() as session:
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None
-        assert account.last_auth_status == "not_checked"
-        # The demotion pins updated_at (revision-preserving CAS) and keeps the last
-        # successful auth timestamp, exactly the stuck row shape reported from the
-        # field: last_auth_status=not_checked with last_authenticated_at/updated_at
-        # frozen at the last authenticated write.
-        assert account.updated_at == pinned_updated_at
-        assert account.last_authenticated_at.replace(tzinfo=UTC) == verified_at
+        assert account.last_auth_status == "authenticated"
+        # The successful probe rotates the row like any authenticated write instead
+        # of leaving the pinned-while-parked shape reported from the field.
+        assert account.updated_at != pinned_updated_at
+        assert account.last_authenticated_at.replace(tzinfo=UTC) > verified_at
+
+
+async def test_demoted_account_retries_keepalive_probe_without_demand_and_logs_recovery(
+    app, monkeypatch, caplog
+) -> None:
+    # t_47c29c90 contract ②: after the evidence-loss demotion, every admitted probe
+    # retry runs without demand under the existing backoff (the backoff itself is
+    # never bypassed), and the three transitions that were silent during the 12-03
+    # incident — demotion, demand-less retry, authenticated recovery — each leave a
+    # log line. Only provider enum values, stored statuses, and integer ages cross
+    # these lines; no credential, cookie, or token material is logged.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    await _seed_account(app, auth_status="authenticated")
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = datetime.now(UTC) - timedelta(seconds=301)
+        await session.commit()
+
+    verifier = StubRuntimeVerifier(
+        snapshots={Provider.KORAIL: _idle_ready_snapshot(301.0)},
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.FAILED},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=300)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        # Tick 1: demotion, then the first demand-less probe attempt — it fails and
+        # arms the failed-probe backoff.
+        assert await _tick(app, verifier, registry) == 1
+        assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+        # Tick 2: the probe is still due but the backoff must be honoured — even with
+        # the demand gate separated, a failing probe does not retry every tick.
+        assert await _tick(app, verifier, registry) == 0
+        assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+        # Retry after the backoff clears: the probe succeeds and restores the row.
+        _clear_backoff(registry)
+        verifier.outcomes.clear()
+        assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
+
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "rail_waitlist.provider_account_management.runtime"
+    ]
+    # Guard 1 (demotion moment): exactly once, on the tick that flipped the row.
+    assert (
+        sum("evidence expired" in message and "not_checked" in message for message in messages) == 1
+    )
+    # Guard 2 (probe retry moment): once per admitted attempt only — tick 2 waited
+    # out the backoff silently, so exactly the two admitted probes logged, each
+    # marked as running without demand.
+    due_retries = [message for message in messages if "session keepalive due" in message]
+    assert len(due_retries) == 2
+    assert all("demand=False" in message for message in due_retries)
+    # Guard 3 (authenticated restoration): once, naming the recovered stored status.
+    assert (
+        sum(
+            "session recovered" in message and "stored_status=not_checked" in message
+            for message in messages
+        )
+        == 1
+    )
 
 
 @pytest.mark.parametrize("path", ["refresh", "stale"])
@@ -2672,7 +2758,12 @@ async def test_unconfirmed_session_does_not_report_authenticated(app, client, mi
         "overdue": _idle_ready_snapshot(1_200.0),
     }[missing_evidence]
     verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: snapshot})
-    registry = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=900)
+    # This test pins the read-path demotion of unconfirmed sessions; keep the probe
+    # itself disabled so the tick cannot pre-confirm the row (t_47c29c90 made a due
+    # idle probe demand-less and self-healing — pinned by the keepalive tests above
+    # and the t_47c29c90 recovery tests below). The evidence-limit reporting verdicts
+    # are unchanged by the disabled interval: every age here is also stale at 600.
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
     registry.outcomes[Provider.KORAIL] = "authenticated"
     app.state.provider_login_verifier = verifier
     app.state.provider_runtime_prewarm_registry = registry

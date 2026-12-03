@@ -2527,6 +2527,74 @@ async def test_evidence_loss_after_promotion_demotes_next_tick(app, monkeypatch)
         assert account.last_auth_status == "not_checked"
 
 
+async def test_aging_evidence_demotes_idle_account_and_parks_without_login(
+    app, monkeypatch
+) -> None:
+    # t_75e68136 (incident 2026-12-03 09:50~09:53 KST): a reservation success had
+    # just written "authenticated" while the adapter actor session stayed READY and
+    # reusable. Once no watch demanded a keepalive, nobody refreshed the official
+    # verification, so the evidence aged past the keepalive-bounded limit and the
+    # next tick silently demoted the row to "not_checked" (runtime.py:726-736).
+    # The account then stays parked forever: the demand-gated probe never runs and
+    # the t_31836f42 rescue needs exactly the evidence the demotion consumed, so
+    # the UI reads "재검증 예정" and reserve_once stays disabled with zero attempts.
+    await _seed_account(app, auth_status="authenticated")
+    verified_at = datetime(2026, 12, 3, 0, 50, 14, 335244, tzinfo=UTC)
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_authenticated_at = verified_at
+        await session.commit()
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        # Snapshot the revision the demotion CAS must pin (the commit above
+        # rotates updated_at through the ORM onupdate hook).
+        pinned_updated_at = account.updated_at
+        assert account.last_authenticated_at.replace(tzinfo=UTC) == verified_at
+
+    # Live adapter session (READY, generation-current, reusable) whose last official
+    # verification is one second past the evidence limit min(600, keepalive=300).
+    aged_snapshot = runtime_snapshot(
+        Provider.KORAIL,
+        credential_generation="9",
+        remaining_seconds=1_500.0,
+        last_verified_age_seconds=301.0,
+    )
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: aged_snapshot})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, korail_session_keepalive_seconds=300)
+
+    demand_lookups = 0
+
+    async def no_demand(_factory, _provider):
+        nonlocal demand_lookups
+        demand_lookups += 1
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        # Tick 1: evidence lost -> silent demotion; the keepalive probe is due
+        # (age >= interval) but the demand gate consumes the tick with no login.
+        assert await _tick(app, verifier, registry) == 0
+        # Tick 2: stored "not_checked" + stale evidence -> the t_31836f42 exception
+        # cannot fire; the demand gate parks the account again.
+        assert await _tick(app, verifier, registry) == 0
+
+    assert verifier.prewarm_calls == []
+    assert demand_lookups == 2
+    assert registry.outcome_for(Provider.KORAIL) == "not_checked"
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+        # The demotion pins updated_at (revision-preserving CAS) and keeps the last
+        # successful auth timestamp, exactly the stuck row shape reported from the
+        # field: last_auth_status=not_checked with last_authenticated_at/updated_at
+        # frozen at the last authenticated write.
+        assert account.updated_at == pinned_updated_at
+        assert account.last_authenticated_at.replace(tzinfo=UTC) == verified_at
+
+
 @pytest.mark.parametrize("path", ["refresh", "stale"])
 async def test_background_demand_lookup_error_skips_only_one_tick(app, monkeypatch, path: str):
     await _seed_account(app, auth_status="authenticated")

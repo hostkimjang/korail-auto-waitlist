@@ -900,6 +900,7 @@
 - [x] 모든 화면 푸터의 릴리스 버전·업데이트 날짜(요일) 표시와 저장소 `CHANGELOG.md` 맨 위 항목 일치 회귀
 - [x] 가상 키보드 가용 높이를 반영하는 모바일·터치 태블릿 전용 역 선택 화면
 - [x] 실제 modal의 중첩 안전한 문서 스크롤 잠금과 원래 위치 복원
+- [x] 새 대기의 ‘가는 날’ 달력에서 낮은 데스크톱 창으로 마지막 주까지 스크롤해 날짜 선택, 320px에서 날짜 버튼 44px 확보, 닫은 뒤 초점 복귀 확인 (#4)
 - [x] 접속 중 알림센터가 페이지 스크롤과 현재 작업을 막지 않는 비차단 동작
 - [x] 모바일 상단 종 버튼의 canonical 실시간 알림센터 열기·닫기, 건수 배지·빈 상태·접근성 상태 계약
 - [x] 단일 관리자 등록·로그인·세션 관리
@@ -1052,6 +1053,7 @@
 - [x] 내부 `seat_selected`를 물리 좌석 선택이 아닌 일반실·특실 운임 control 선택으로 유지하고 웹 진행 문구를 `객실 등급 선택`으로 정정하며 실제 호차·좌석번호는 KORAIL 자동 배정 공식 결과에서만 표시하는 계약
 - [x] KORAIL Pydoll 더보기의 누적 반복 window 중단·최신 snapshot envelope 보존·page-safety 차단 판정 단일화
 - [x] KORAIL Pydoll Chromium launch·tab/listener·cleanup lifecycle owner 분리와 optional import·취소 중 cleanup 보존
+- [x] Chrome이 먼저 종료되거나 기동이 실패할 때 해당 실행의 임시 프로필 회수, 종료 미확인 시 프로필 보존 및 재시도, 전용 영속 프로필 보존 확인 (#3)
 - [x] KORAIL Pydoll 동일 세션 예약 확인 read-only 정책 owner 분리와 기존 import·pickle 호환 facade 보존
 - [x] 현재 미결제 목록의 자연 발생 공식 GET 완료·정상 빈 배열과 안정된 DOM을 함께 검증하는 판독. 실제 오류·인증 만료·중복·미완료 응답을 빈 화면 문구로도 부재 처리하지 않는 회귀와 기존 UNKNOWN fence 보존
 - [x] KORAIL Pydoll HTTP replay route lease·TTL·횟수·LRU·cleanup manager owner 분리와 로그·pickle 호환 보존

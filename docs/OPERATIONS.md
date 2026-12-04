@@ -1804,9 +1804,10 @@ API·worker와 공유 KORAIL 브라우저는 같은 Redis key
 `rail-waitlist:korail:provider-admission:v1`를 확인합니다. 계정값·쿠키·응답 본문은 저장하지 않으며
 닫힌 이유·UTC 종료 시각·실제 로그인 실패 횟수만 보존합니다. Redis 시각과 원자 갱신으로 더 늦은
 종료 시각을 유지합니다. 실제 로그인 업무 5xx는 300→600→900초, 조회의 공식 서버 오류는 최소
-300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 연속된
-보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다(승격 단계는
-`rail-waitlist:korail:protection-escalation:v1`에 7일간 영속, 새 공식 인증 성공만 리셋). 철도 계정을
+300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 매
+보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다. 같은 운영사 호출
+이벤트는 최대 한 단계만 상승하고(이중 게시는 더 긴 대기만 병합), 승격 단계는
+`rail-waitlist:korail:protection-escalation:v1`에 7일간 영속되며 새 공식 인증 성공만 리셋합니다. 철도 계정을
 연결 해제(DELETE)하면 대기·승격 단계·제출 마커가 함께 삭제돼 새 크리덴셜 저장이 이전 백오프로
 지연되지 않습니다. 호출 제한은
 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 따르며, 1.2.15부터 예전의 900초 하한은 쓰지 않습니다.
@@ -1825,8 +1826,10 @@ cache를 반환하기 전과 잠금·browser gate를 획득한 뒤, 세션 확�
 Redis와 KORAIL adapter만 내부 `provider-state` 망으로 연결하고 브라우저를 PostgreSQL 망에 연결하지
 않습니다. API·worker는 기존 Redis 연결을 빌려 쓰며 그 연결을 공통 대기 객체가 닫지 않습니다.
 `infra/redis/provider-admission-entrypoint.sh`는 시작할 때마다 tmpfs에 비밀번호 hash로 제한 ACL을
-재생성합니다. 이 계정은 위 key와 로그인 제출 시각 key `rail-waitlist:korail:login-submission:v1`의
-`EVAL/TIME/HGETALL/HGET/HSET/PEXPIRE`와 연결 확인 명령만 사용할 수 있고 다른 key 접근은 거부합니다. Redis
+재생성합니다. 이 계정은 위 key와 로그인 제출 시각 key `rail-waitlist:korail:login-submission:v1`과 보호 승격
+단계 key `rail-waitlist:korail:protection-escalation:v1`의 `EVAL/TIME/HGETALL/HGET/HSET/PEXPIRE`와 연결 확인
+명령만 사용할 수 있고, 계정 연결 해제 때 이 세 key를 한 번에 지우는 `DEL`만 추가로 허용합니다. 다른 key
+접근이나 나머지 명령은 거부합니다. Redis
 AOF에는 확인된 대기 상태와 마지막 제출 시각을 보존합니다. ACL은 Redis 시작 때만 다시 만들어지므로 이 key가
 추가된 배포에서는 Redis 컨테이너도 재생성해야 합니다. 재생성하지 않으면 기록은 조용히 실패하고 비필수
 로그인은 `cooldown_store_unavailable`로 계속 미뤄집니다(fail-closed).

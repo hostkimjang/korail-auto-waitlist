@@ -981,7 +981,9 @@ DB 조회가 실패하면 그 주기만 건너뜁니다. 대기 중인 보호·�
 `Provider runtime session keepalive due provider=korail last_verified_age_seconds=N demand=...`(확인이 실제로
 시작될 때만 기록 — 백오프로 건너뛰는 주기는 기록하지 않으며, `demand=False`는 수요 없이 도는 유휴 확인)와 adapter
 로그의
-`KORAIL login session probe completed outcome=...`로 확인합니다. 기본값 300초는 레츠코레일 로그인 안내의
+`KORAIL login session probe completed outcome=...`로 확인합니다(여기서 api 로그의 `keepalive due`는
+`docker logs`가 아니라 파일 로그 `/logs/api/current.log*`에 기록된다 — 채증 방법은 [로그와 상태 확인](#로그와-상태-확인)).
+기본값 300초는 레츠코레일 로그인 안내의
 "10분 동안 입력이 없으면 로그아웃"보다 짧게 잡은 값입니다. 현재 예매 화면 번들에는 클라이언트 쪽 자동 로그아웃
 타이머가 없어 만료는 서버 쪽으로 봅니다. 세션 쿠키를 실은 `loginCheck`가 유휴 시간을 초기화한다는 점은 11월 2일
 1.2.19 배포 뒤 확인했습니다. 18:27:35 로그인 뒤 확인 요청만으로 18:33~19:12에 8회 연속 `authenticated`였고 로그인
@@ -1063,7 +1065,11 @@ keepalive 확인 간격이 도래하면 수요나 기존 근거 없이 재확인
 재시도·복원을 각각 `Provider runtime session evidence expired ...`(강등), `... keepalive due ... demand=...`
 (실제 시도), `Provider runtime session recovered ... stored_status=...`(복원) 세 로그로 남겨, 한동안 로그가
 없어 사고 시각을 특정할 수 없던 12-03 사례처럼 무음으로 고착되지 않는다. 세 로그는 운영사와 경과 시간만
-담고 비밀값·쿠키·토큰을 싣지 않는다.
+담고 비밀값·쿠키·토큰을 싣지 않는다. 세 로그는 api 파일 로그 `/logs/api/current.log*`에만 기록되고
+`docker logs` stdout에는 나오지 않는다(2026-12-04 실측: api 파일 로그에 `keepalive due` 1709건,
+`evidence expired` 212건, `recovered` 7건, 같은 기간 stdout grep 0건). `docker logs` grep 0건을 "갭 재발"로
+오인하지 말고 `docker exec <api 컨테이너> sh -c 'grep -h "session keepalive due" /logs/*/current.log*'`로
+채증한다(채증 방법 상세는 [로그와 상태 확인](#로그와-상태-확인)).
 
 자동 요청의 중단 기준은 [안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)을 따릅니다. 입력 설정과
 진단 여부에 관계없이 보호 응답이 오면 요청을 중단하고 정해진 대기 시간(cooldown)을 지킵니다. 다시 확인할
@@ -1165,6 +1171,26 @@ docker compose -f compose.yml logs -f --tail=200 api worker maintenance-worker n
 ```
 
 서비스별 파일 로그는 `logs/<service>/current.log`에 기록됩니다. 파일은 자동으로 회전하며 `logs/README.md`만 Git에 포함됩니다.
+
+파일 로그는 컨테이너 안 `/logs/<service>/current.log`에 쓰이고, 파일 로그를 남기는 서비스 컨테이너는 모두 같은
+호스트 `logs/`를 `/logs`로 바인딩합니다(`compose.yml`의 `./logs:/logs`). 그래서 어느 서비스 컨테이너에서든
+`/logs/*/current.log*` 한 번의 grep으로 전체 서비스 파일 로그를 채증할 수 있고, 호스트에서도 같은 내용을
+`logs/*/current.log*`로 직접 grep할 수 있습니다. `docker logs`·`docker compose logs`는 컨테이너 stdout만
+보여주며 api의 stdout에는 uvicorn 시작·접근 로그(health 체크)만 실리고 애플리케이션 이벤트 로그는 실리지
+않습니다(2026-12-04 api 실측: 24시간 stdout이 uvicorn 시작 4줄과 접근 로그뿐이며 application JSON 로그와
+세션 가드 로그는 0건). 따라서 `docker logs <컨테이너> | grep "<이벤트 메시지>"`의 0건은 이벤트 미발생의
+근거가 아니고, 이벤트 로그 채증은 파일 로그에서 회전 백업까지 포함해 합니다.
+
+```console
+docker exec <컨테이너> sh -c 'grep -h "<패턴>" /logs/*/current.log*'
+```
+
+파일 로그 회선은 파일당 5MB(`file_logging.py`의 `DEFAULT_MAX_BYTES`)이고 백업은 `.1`(최신)~`.4`(최고령)까지
+남습니다(api 실측: `/logs/api/`의 `current.log`와 `.1`~`.3` 약 14MB에 11월 18일~12월 4일이 담기고 회전
+주기가 며칠 단위라 10월 같은 과거 시각은 유실될 수 있습니다). `docker logs` stdout 자체도 json-file 회전
+(`compose.yml`의 `x-rotated-logging`, 10MB×3)로만 보존됩니다. 과거 시각을 추적할 때는 백업까지 포함한
+글로브(`current.log*`) grep이 0건일 때만 회선 유실로 판정합니다.
+
 조회 lifecycle 메시지의 검증된 `event`, `request_id`, `provider_call_id`는 JSON 최상위 필드에도 복제됩니다.
 `request_id`는 API·worker가 시작한 내부 sidecar 호출 한 번, `provider_call_id`는 cache miss 뒤 만들어진 실제
 운영사 호출 후보 한 번을 뜻합니다. gate에서 폐기되면 I/O 없이도 ID가 존재하므로 실제 접근 여부는

@@ -623,3 +623,50 @@ async def test_one_provider_call_escalates_the_redis_ladder_only_once() -> None:
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await RedisProviderCooldown(redis).check()
     assert caught.value.retry_after_seconds == 43_200
+
+
+async def test_duplicate_publish_keeps_the_escalated_redis_ladder_rung() -> None:
+    # Review r2 (t_cedde08c): the earlier dedupe test only pinned rung 1, so a
+    # duplicate reaching an already-escalated ladder could have silently degraded
+    # the 12h/24h hold back to 6h. The rung the first publish of this provider
+    # call resolved is the exact rung every duplicate of the same call must reuse.
+    redis = _RedisFixture()
+    hold = RedisProviderCooldown(redis, protection_seconds=90)
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()  # rung 1 -> 6h
+    second_call = new_log_id()
+    with bind_provider_call_id(second_call):
+        await hold.protection_detected()  # bump -> rung 2 -> 12h
+        await hold.protection_detected()  # duplicate publish of the same verdict
+    assert redis.protection_step == 2
+    assert redis.escalation_operations == ["bump", "bump"]
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check()
+    assert caught.value.retry_after_seconds == 43_200
+    # The duplicate must not have rewritten the locally tracked rung either: the
+    # next provider call continues from rung 3 (24h), not from rung 2.
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+    assert redis.protection_step == 3
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check()
+    assert caught.value.retry_after_seconds == 86_400
+
+
+async def test_duplicate_publish_keeps_the_escalated_memory_ladder_rung() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(clock=lambda: now[0], protection_seconds=90)
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()  # rung 1 -> 6h
+    second_call = new_log_id()
+    with bind_provider_call_id(second_call):
+        await hold.protection_detected()  # rung 2 -> 12h
+        await hold.protection_detected()  # duplicate publish of the same verdict
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 43_200
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 86_400

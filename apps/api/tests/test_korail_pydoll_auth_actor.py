@@ -84,6 +84,40 @@ async def test_actual_login_http_error_opens_shared_hold_once() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["verify_credentials", "prewarm_credentials"])
+async def test_one_protection_verdict_advances_the_ladder_only_once_per_operation(
+    operation: str,
+) -> None:
+    class ProtectedLogin(_AuthSession):
+        async def open(self):
+            self.open_count += 1
+            return PydollPageSnapshot("fixture login", ())
+
+        async def ensure_authenticated(self, credential):
+            self.authentication_count += 1
+            raise BrowserProtectionDetected(stage="authenticate")
+
+    hold = MemoryProviderCooldown(protection_seconds=90)
+    session = ProtectedLogin()
+    client = PydollKorailBrowserClient(
+        session_factory=lambda *_args: _AuthContext(session),  # type: ignore[arg-type]
+        provider_cooldown=hold,
+    )
+    # Review r2 (t_cedde08c): a failed login published the same verdict twice per
+    # credential operation (_authenticate plus the outer handler), walking the
+    # ladder 6h->12h inside one operation. The entry point now binds one
+    # provider_call_id, so the operation advances exactly one rung.
+    with pytest.raises(BrowserProtectionDetected):
+        await getattr(client, operation)(_credential())
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        21_600,
+    )
+
+
+@pytest.mark.asyncio
 async def test_failed_official_probe_cannot_reauthenticate_through_new_hold() -> None:
     class OutageProbe(_AuthSession):
         async def open(self):

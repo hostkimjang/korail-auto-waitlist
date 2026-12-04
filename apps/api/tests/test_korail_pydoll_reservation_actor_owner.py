@@ -443,6 +443,7 @@ def test_reservation_actor_has_one_consumer_and_exact_leaf_boundary() -> None:
         "rail_waitlist.korail_sidecar.pydoll.auth_contracts",
         "rail_waitlist.korail_sidecar.pydoll.page_contracts",
         "rail_waitlist.korail_sidecar.pydoll.reservation_contracts",
+        "rail_waitlist.provider_call_context",
     }
 
     reverse_dependencies = {

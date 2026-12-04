@@ -27,6 +27,10 @@ from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserRateLimited,
     BrowserSourceUnavailable,
 )
+from rail_waitlist.korail_sidecar.provider_cooldown import (
+    MemoryProviderCooldown,
+    ProviderCooldownDeferred,
+)
 from rail_waitlist.korail_sidecar.pydoll.reservation_contracts import (
     KorailReservationProgress,
     KorailReservationProgressCallback,
@@ -925,6 +929,53 @@ async def test_reservation_probe_restriction_never_starts_fresh_auth(
     assert factory.calls == 1
     assert client._active_session is None
     assert client.session_snapshot().state is KorailSessionActorState.BLOCKED
+
+
+@pytest.mark.asyncio
+async def test_reservation_protection_verdict_advances_the_ladder_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ProtectedProbeSession(_ReservationSession):
+        async def probe_authenticated_session(self) -> bool:
+            self.probe_count += 1
+            raise BrowserProtectionDetected(stage="session_keepalive")
+
+    async def identity_guard(
+        _session: object,
+        _request: KorailReservationRequest,
+        _stage: str,
+    ) -> None:
+        return None
+
+    monkeypatch.setattr(
+        PydollKorailBrowserClient,
+        "_assert_reservation_identity",
+        staticmethod(identity_guard),
+    )
+    hold = MemoryProviderCooldown(protection_seconds=90)
+    session = _ProtectedProbeSession()
+    factory = _SequenceReservationFactory(session)
+    client = PydollKorailBrowserClient(
+        session_factory=factory,  # type: ignore[arg-type]
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        provider_cooldown=hold,
+    )
+    assert await client.verify_credentials(_request().credential) is True
+
+    result = await client.reserve_once(_request())
+
+    assert result.outcome is KorailReservationOutcome.PROVIDER_BLOCKED
+    # Review r2 (t_cedde08c): the probe publish (auth actor) and this attempt's
+    # handler publish describe one official verdict. reserve_once binds one
+    # provider_call_id, so one attempt advances exactly one ladder rung (6h)
+    # instead of walking 6h->12h inside a single reservation.
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        21_600,
+    )
 
 
 @pytest.mark.asyncio

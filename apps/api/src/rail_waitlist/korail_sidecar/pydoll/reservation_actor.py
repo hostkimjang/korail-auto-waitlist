@@ -11,6 +11,12 @@ from datetime import date, datetime
 from datetime import time as clock_time
 from typing import Protocol
 
+from ...provider_call_context import (
+    bind_provider_call_id as _bind_provider_call_id,
+)
+from ...provider_call_context import (
+    new_log_id as _new_log_id,
+)
 from ..browser_contracts import (
     BrowserProtectionDetected,
     BrowserRateLimited,
@@ -238,6 +244,18 @@ class PydollReservationActor[Session: PydollReservationSession]:
         self._provider_cooldown = provider_cooldown
 
     async def reserve_once(
+        self,
+        request: KorailReservationRequest,
+        *,
+        on_progress: KorailReservationProgressCallback | None = None,
+    ) -> KorailReservationResult:
+        # One reservation attempt is one provider call: the session probe verdict,
+        # any in-attempt login verdict, and this actor's own handler describe the same
+        # official event and must share one ladder rung (6h), not walk 6h->12h.
+        with _bind_provider_call_id(_new_log_id()):
+            return await self._reserve_once_attempt(request, on_progress=on_progress)
+
+    async def _reserve_once_attempt(
         self,
         request: KorailReservationRequest,
         *,

@@ -417,6 +417,13 @@ class RedisProviderCooldown:
         )
         self._store_failed = False
         self._last_protection_call_id: str | None = None
+        # The last rung this process resolved for the protection ladder. It is written
+        # only under self._lock together with the fallback sync in protection_detected,
+        # so it always equals the rung the latest non-duplicate publish resolved (and
+        # the Redis rung whenever the bump succeeded). Duplicate publishes read this
+        # value instead of the fallback so a reset fallback can never degrade an
+        # escalated 12h/24h hold back to the 6h floor (review r2 of t_cedde08c).
+        self._protection_step = 0
         self._lock = asyncio.Lock()
 
     async def _command(
@@ -528,14 +535,18 @@ class RedisProviderCooldown:
             if duplicate:
                 # One ladder rung per provider call: a duplicate publish from another
                 # call site of the same verdict merges its floor without bumping again.
-                resolved_step = max(1, self._fallback._protection_step)
+                # The instance rung is the exact rung this provider call's first
+                # publish resolved; a duplicate never re-reads a reset fallback and
+                # never degrades an escalated 12h/24h hold back to the 6h floor.
+                resolved_step = max(1, self._protection_step)
             else:
                 self._last_protection_call_id = call_id
                 resolved_step = (
-                    min(self._fallback._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
+                    min(self._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
                     if step is None
                     else step
                 )
+            self._protection_step = resolved_step
             seconds = self._fallback.protection_hold_seconds(duration_seconds, step=resolved_step)
             await self._fallback._hold_protection(seconds, resolved_step)
             await self._observe("protection", seconds)
@@ -544,6 +555,7 @@ class RedisProviderCooldown:
         async with self._lock:
             await self._fallback.authentication_succeeded()
             self._last_protection_call_id = None
+            self._protection_step = 0
             await self._observe("authenticated")
             try:
                 await asyncio.wait_for(
@@ -625,6 +637,7 @@ class RedisProviderCooldown:
             if type(deleted) is not int or deleted < 0:
                 raise ValueError("invalid provider gate reset")
             self._last_protection_call_id = None
+            self._protection_step = 0
 
     async def close(self) -> None:
         if self._owns_client:

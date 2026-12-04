@@ -14,8 +14,8 @@
   `KORAIL login dynapath response evidence stage=... http_status=... response_body_length=...
   dyna_path_result_code=...`(필드 부재는 `absent`, 본문 미읽기는 `unavailable`)을 기록한다. 보존 로직 예외는
   로그인 흐름과 보호 판정을 바꾸지 않는다. 관련 회귀 테스트 신규·기존 계약 갱신 통과
-- [ ] 재배포 뒤 운영 확인: 같은 보호 이벤트의 팝업과 응답을 대조해 `-8002`가 응답에 담겼는지 확인한다.
-  `absent`는 관측한 응답에 해당 필드가 없다는 뜻이며, `unavailable`은 미관측이다.
+- [ ] 재배포 뒤 운영 확인: 같은 보호 이벤트의 팝업과 응답을 대조해 `-8002`가 응답에 담겼는지 확인한다. `absent`는 관측한 응답에 해당 필드가 없다는 뜻이며, `unavailable`은 미관측이다.
+- [ ] 리뷰 대상 HEAD 실측(해시 인용), 컨테이너 인자 계약(API 루트 상대), 커밋 메시지 내 근거 기록(Git 이력 재작성 아님) 확인
 
 - [x] 감시 중 `운행·예매 상태 관측 오류 · 재시도 예정`이 계속 남던 원인 수정: 11월 7일(토) 대전→서울 하루 KTX 계열
   107편이 결과 모델의 100편 상한에 걸려 replay 조회가 매번 `unexpected_backend_error`로 끝남(성공 조회 5,637건의

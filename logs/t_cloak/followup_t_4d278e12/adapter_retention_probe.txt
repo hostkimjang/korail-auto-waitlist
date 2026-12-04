@@ -1,0 +1,16 @@
+# 어댑터 로그 보존 범위 실측 (t_4d278e12, 2026-12-04)
+# 재현: head -1 services/railwait/logs/korail-browser-adapter/current.log.N | python3 -c "import sys,json;print(json.loads(sys.stdin.readline())['timestamp'])"
+# 결과: 12-01 23:15 어댑터 원문(23:15/23:16 authenticated 4건, login_forensics)은 아래 보존 범위 이전 → 로테이션 소실.
+
+## 각 로테이션 파일의 최.old 라인(timestamp) — 2026-12-04 실측
+  current.log: 2026-12-04T10:34:30.654112+00:00
+  current.log.1: 2026-12-04T04:23:36.122440+00:00
+  current.log.2: 2026-12-04T03:45:36.485052+00:00
+  current.log.3: 2026-12-04T03:03:56.094315+00:00
+  current.log.4: 2026-12-04T02:21:39.750276+00:00
+
+## 보존 범위 내 macro_err1 출현 전수 (korail-browser-adapter current.log* 5개 파일)
+## 12-01 이후 어댑터 거시카운트: current.log.1에서 2건(12-04 13:24 KST, 조회 흐름) — 로그인 submission 아님
+
+[current.log.1 L417] {"timestamp":"2026-12-04T04:24:44.336380+00:00","service":"korail-browser-adapter","level":"WARNING","logger":"rail_waitlist.korail_pydoll_browser","message":"KORAIL Pydoll protection evidence stage=wait_result trigger=marker_macro_err1 rows=0 visible_surfaces=2 marker_surfaces=0 network=((200, 'business_macro_err1'),)"}
+[current.log.1 L419] {"timestamp":"2026-12-04T04:24:44.593474+00:00","service":"korail-browser-adapter","level":"WARNING","logger":"rail_waitlist.korail_browser_automation","message":"KORAIL 운영사 조회를 중단합니다 event=provider_query_completed outcome=provider_access_restricted stage=wait_result trigger=marker_macro_err1 cooldown_seconds=60 provider_call_id=1f4d184abfb94d44b129aff56dac85e7 elapsed_ms=11756","event":"provider_query_completed","provider_call_id":"1f4d184abfb94d44b129aff56dac85e7"}

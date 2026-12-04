@@ -1,0 +1,19 @@
+# api current.log.1 발췌 (배포 폴더: services/railwait/logs/api/current.log.1)
+# 추출일 2026-12-04 (t_4d278e12). 원본은 크기 로테이션으로 유실 예정 — 이 사본이 채증 보존본.
+# 재현: sed -n 'Np' services/railwait/logs/api/current.log.1  (로테이션 전까지 유효)
+# 행번호는 2026-12-04 추출 시점의 current.log.1 기준.
+
+[L10982] {"timestamp":"2026-12-01T09:48:54.570088+00:00","service":"api","level":"INFO","logger":"uvicorn.error","message":"Waiting for application shutdown."}
+[L10985] {"timestamp":"2026-12-01T09:54:06.191236+00:00","service":"api","level":"INFO","logger":"uvicorn.error","message":"Started server process [6]"}
+[L11647] {"timestamp":"2026-12-01T13:50:15.424473+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11648] {"timestamp":"2026-12-01T13:50:15.557870+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}
+[L11659] {"timestamp":"2026-12-01T13:55:15.772117+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11660] {"timestamp":"2026-12-01T13:55:15.913128+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}
+[L11671] {"timestamp":"2026-12-01T14:00:16.123941+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11672] {"timestamp":"2026-12-01T14:00:16.238212+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}
+[L11683] {"timestamp":"2026-12-01T14:05:16.608441+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11684] {"timestamp":"2026-12-01T14:05:16.744412+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}
+[L11695] {"timestamp":"2026-12-01T14:10:16.981391+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11696] {"timestamp":"2026-12-01T14:10:17.105380+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}
+[L11707] {"timestamp":"2026-12-01T14:15:17.444870+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime session keepalive due provider=korail last_verified_age_seconds=300"}
+[L11708] {"timestamp":"2026-12-01T14:15:17.569586+00:00","service":"api","level":"INFO","logger":"rail_waitlist.provider_account_management.runtime","message":"Provider runtime prewarm completed provider=korail outcome=authenticated"}

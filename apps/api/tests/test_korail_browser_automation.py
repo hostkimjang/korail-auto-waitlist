@@ -1362,6 +1362,80 @@ async def test_protection_cooldown_blocks_a_different_query_globally() -> None:
     assert client.calls == 1
 
 
+class _RecordingProviderCooldown:
+    """Shared-gate double that records every protection publish for one query."""
+
+    def __init__(self) -> None:
+        self.protection_durations: list[int | None] = []
+
+    async def check(self) -> None:
+        return None
+
+    async def query_failed(self, duration_seconds: int = 300) -> None:
+        return None
+
+    async def login_failed(self, status: int | None, failure: str | None) -> None:
+        return None
+
+    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+        self.protection_durations.append(duration_seconds)
+
+    async def authentication_succeeded(self) -> None:
+        return None
+
+    async def admit_login_submission(self) -> None:
+        return None
+
+    async def record_login_submission(self) -> None:
+        return None
+
+    async def reset_account_gates(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_one_protection_verdict_publishes_one_provider_hold() -> None:
+    # One failure reaches the coordinator once but passed the inner and outer
+    # handlers; the shared gate must be published exactly once (t_cedde08c).
+    client = FakeClient(failure=BrowserProtectionDetected())
+    cooldown = _RecordingProviderCooldown()
+    automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
+
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+
+    assert cooldown.protection_durations == [60]
+
+
+@pytest.mark.asyncio
+async def test_one_rate_limit_verdict_publishes_one_provider_hold() -> None:
+    client = FakeClient(failure=BrowserRateLimited())
+    cooldown = _RecordingProviderCooldown()
+    automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
+
+    with pytest.raises(BrowserRateLimited):
+        await automation.search(request())
+
+    assert cooldown.protection_durations == [300]
+
+
+@pytest.mark.asyncio
+async def test_one_protection_verdict_escalates_the_ladder_only_once() -> None:
+    client = FakeClient(failure=BrowserProtectionDetected())
+    cooldown = MemoryProviderCooldown(protection_seconds=90)
+    automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
+
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await cooldown.check()
+    assert caught.value.retry_after_seconds == 21_600
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trigger", ["maintenance_page", "business_server_error"])
 async def test_provider_outage_blocks_a_different_query_globally_with_retry_after(

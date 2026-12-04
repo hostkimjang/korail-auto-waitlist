@@ -69,6 +69,7 @@ COPY apps/api/scripts ./scripts
 COPY apps/api/tests ./tests
 COPY compose.yml compose.korail-gui.yml .env.example /app/
 COPY infra/docker /app/infra/docker
+COPY infra/redis /app/infra/redis
 COPY apps/web/scripts/run-fullstack-e2e.mjs /app/apps/web/scripts/run-fullstack-e2e.mjs
 
 RUN uv sync --locked --no-dev --extra test --extra browser --no-editable --no-cache \

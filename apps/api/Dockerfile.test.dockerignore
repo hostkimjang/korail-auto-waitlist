@@ -7,6 +7,8 @@
 !infra
 !infra/docker
 !infra/docker/**
+!infra/redis
+!infra/redis/**
 !apps
 !apps/api
 !apps/api/pyproject.toml

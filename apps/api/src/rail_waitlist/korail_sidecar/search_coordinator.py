@@ -380,6 +380,7 @@ class KorailBrowserAutomation:
         started_at = self._monotonic()
         query_started = False
         provider_unavailable_cooldown_opened = False
+        provider_protection_hold_published = False
         try:
             with bind_provider_call_id(provider_call_id):
                 remaining = deadline - self._monotonic()
@@ -462,6 +463,10 @@ class KorailBrowserAutomation:
                                     if isinstance(error, BrowserRateLimited)
                                     else self._protection_cooldown_seconds
                                 )
+                                # The outer handler still opens the process-local hold but
+                                # must not publish the shared gate a second time for the
+                                # same verdict (t_cedde08c double-escalation).
+                                provider_protection_hold_published = True
                             raise
             async with self._state_lock:
                 inflight = self._inflight.get(key)
@@ -523,7 +528,11 @@ class KorailBrowserAutomation:
         except BrowserRateLimited:
             if not query_started:
                 raise
-            await self._open_cooldown("rate_limited", self._rate_limit_cooldown_seconds)
+            await self._open_cooldown(
+                "rate_limited",
+                self._rate_limit_cooldown_seconds,
+                provider_hold_published=provider_protection_hold_published,
+            )
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
                 "event=provider_query_completed outcome=rate_limited "
@@ -537,7 +546,9 @@ class KorailBrowserAutomation:
             if not query_started:
                 raise
             await self._open_cooldown(
-                "provider_access_restricted", self._protection_cooldown_seconds
+                "provider_access_restricted",
+                self._protection_cooldown_seconds,
+                provider_hold_published=provider_protection_hold_published,
             )
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
@@ -624,8 +635,12 @@ class KorailBrowserAutomation:
         seconds: int,
         *,
         provider_unavailable_trigger: ProviderUnavailableTrigger | None = None,
+        provider_hold_published: bool = False,
     ) -> None:
-        if self._provider_cooldown is not None:
+        # provider_hold_published marks a shared-gate publish the inner handler already
+        # made for this same verdict; re-publishing would bump the protection ladder
+        # again inside one provider call (t_cedde08c).
+        if self._provider_cooldown is not None and not provider_hold_published:
             if provider_unavailable_trigger is not None:
                 await self._provider_cooldown.query_failed(seconds)
             elif reason in {"provider_access_restricted", "rate_limited"}:

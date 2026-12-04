@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import random
 import time
 from collections.abc import Awaitable, Callable
 from typing import Literal, Protocol
+
+from ..provider_call_context import current_provider_call_id
+
+logger = logging.getLogger(__name__)
 
 type ProviderCooldownReason = Literal[
     "provider_unavailable", "provider_access_restricted", "cooldown_store_unavailable"
@@ -150,6 +155,7 @@ class MemoryProviderCooldown:
         self._reason: ProviderCooldownReason = "provider_unavailable"
         self._login_failures = 0
         self._protection_step = 0
+        self._last_protection_call_id: str | None = None
         self._last_login_submission: float | None = None
         self._login_submission_interval_multiplier = 1.0
         self._lock = asyncio.Lock()
@@ -210,8 +216,17 @@ class MemoryProviderCooldown:
             await self._open("provider_access_restricted", seconds)
 
     async def protection_detected(self, duration_seconds: int | None = None) -> None:
-        seconds = self.protection_hold_seconds(duration_seconds)
-        await self._hold_protection(seconds, self._protection_step + 1)
+        call_id = current_provider_call_id()
+        if call_id is not None and call_id == self._last_protection_call_id:
+            # One protection verdict reaches this owner from several call sites inside
+            # one provider call. Only the first publish may advance the ladder; a
+            # duplicate still merges its (possibly longer) configured floor.
+            step = max(1, self._protection_step)
+        else:
+            self._last_protection_call_id = call_id
+            step = self._protection_step + 1
+        seconds = self.protection_hold_seconds(duration_seconds, step=step)
+        await self._hold_protection(seconds, step)
 
     async def authentication_succeeded(self) -> None:
         # Only fresh official authentication/probe evidence resets the login sequence
@@ -220,6 +235,7 @@ class MemoryProviderCooldown:
         async with self._lock:
             self._login_failures = 0
             self._protection_step = 0
+            self._last_protection_call_id = None
 
     @property
     def login_submission_interval_seconds(self) -> int:
@@ -273,6 +289,7 @@ class MemoryProviderCooldown:
             self._reason = "provider_unavailable"
             self._login_failures = 0
             self._protection_step = 0
+            self._last_protection_call_id = None
             self._last_login_submission = None
             self._login_submission_interval_multiplier = 1.0
 
@@ -399,6 +416,7 @@ class RedisProviderCooldown:
             jitter_rng=jitter_rng,
         )
         self._store_failed = False
+        self._last_protection_call_id: str | None = None
         self._lock = asyncio.Lock()
 
     async def _command(
@@ -478,29 +496,46 @@ class RedisProviderCooldown:
         # The escalation step lives in Redis so every owner process and an adapter
         # restart continue the same ladder. A storage error falls back to this
         # process's local ladder; it never shortens the hold below the base step.
+        call_id = current_provider_call_id()
+        duplicate = call_id is not None and call_id == self._last_protection_call_id
         step: int | None = None
-        try:
-            row: object = await asyncio.wait_for(
-                self._redis.execute_command(
-                    "EVAL",
-                    _PROTECTION_ESCALATION_SCRIPT,
-                    1,
-                    PROTECTION_ESCALATION_KEY,
-                    "bump",
-                ),
-                timeout=3,
-            )
-            if type(row) is not int or not 1 <= row <= PROTECTION_ESCALATION_MAX_STEP:
-                raise ValueError("invalid protection escalation step")
-            step = row
-        except Exception:  # noqa: BLE001 -- escalation state unknown; hold from the local ladder.
-            step = None
+        if not duplicate:
+            try:
+                row: object = await asyncio.wait_for(
+                    self._redis.execute_command(
+                        "EVAL",
+                        _PROTECTION_ESCALATION_SCRIPT,
+                        1,
+                        PROTECTION_ESCALATION_KEY,
+                        "bump",
+                    ),
+                    timeout=3,
+                )
+                if type(row) is not int or not 1 <= row <= PROTECTION_ESCALATION_MAX_STEP:
+                    raise ValueError("invalid protection escalation step")
+                step = row
+            except Exception as error:  # noqa: BLE001 -- escalation state unknown; hold from the local ladder.
+                step = None
+                # Silence here hid the 2026-12-04 ACL denial for a full day: one macro
+                # verdict walked the 6h->12h->24h ladder inside a single event.
+                logger.warning(
+                    "KORAIL 보호 계단 상승을 저장하지 못했습니다 "
+                    "event=provider_protection_escalation_denied "
+                    "error_type=%s fallback=local_ladder",
+                    type(error).__name__,
+                )
         async with self._lock:
-            resolved_step = (
-                min(self._fallback._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
-                if step is None
-                else step
-            )
+            if duplicate:
+                # One ladder rung per provider call: a duplicate publish from another
+                # call site of the same verdict merges its floor without bumping again.
+                resolved_step = max(1, self._fallback._protection_step)
+            else:
+                self._last_protection_call_id = call_id
+                resolved_step = (
+                    min(self._fallback._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
+                    if step is None
+                    else step
+                )
             seconds = self._fallback.protection_hold_seconds(duration_seconds, step=resolved_step)
             await self._fallback._hold_protection(seconds, resolved_step)
             await self._observe("protection", seconds)
@@ -508,6 +543,7 @@ class RedisProviderCooldown:
     async def authentication_succeeded(self) -> None:
         async with self._lock:
             await self._fallback.authentication_succeeded()
+            self._last_protection_call_id = None
             await self._observe("authenticated")
             try:
                 await asyncio.wait_for(
@@ -520,8 +556,15 @@ class RedisProviderCooldown:
                     ),
                     timeout=3,
                 )
-            except Exception:  # noqa: BLE001 -- a failed reset only risks a longer later hold.
-                pass
+            except Exception as error:  # noqa: BLE001 -- a failed reset only risks a longer later hold.
+                # Persisted rungs then outlive the authentication that should have
+                # cleared them; log so an ACL regression on this key cannot be silent.
+                logger.warning(
+                    "KORAIL 보호 계단 초기화를 저장하지 못했습니다 "
+                    "event=provider_protection_escalation_reset_denied "
+                    "error_type=%s",
+                    type(error).__name__,
+                )
 
     async def _login_submission_command(self, operation: str) -> int:
         row: object = await asyncio.wait_for(
@@ -581,6 +624,7 @@ class RedisProviderCooldown:
             )
             if type(deleted) is not int or deleted < 0:
                 raise ValueError("invalid provider gate reset")
+            self._last_protection_call_id = None
 
     async def close(self) -> None:
         if self._owns_client:

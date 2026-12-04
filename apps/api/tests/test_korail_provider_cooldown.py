@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
+from pathlib import Path
 
 import pytest
+from redis.exceptions import NoPermissionError
 
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     KEY,
@@ -13,6 +17,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     RedisProviderCooldown,
 )
 from rail_waitlist.korail_sidecar.runtime import build_provider_cooldown
+from rail_waitlist.provider_call_context import bind_provider_call_id, new_log_id
 
 
 def test_production_factory_requires_persistent_configuration(monkeypatch) -> None:
@@ -488,3 +493,133 @@ async def test_redis_untrusted_record_fails_closed(row) -> None:
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await RedisProviderCooldown(redis).check()
     assert caught.value.reason == "cooldown_store_unavailable"
+
+
+# --- deployed redis ACL contract (t_cedde08c) -------------------------------------
+#
+# The 2026-12-04 +24h hold incident was caused by the entrypoint ACL missing the
+# escalation key pattern: every bump/reset EVAL was denied and silently swallowed.
+# These tests read the real entrypoint rule and replay it in the fake transport, so
+# ACL/code drift fails here instead of in production.
+
+_ENTRYPOINT = (
+    Path(__file__).resolve().parents[3] / "infra" / "redis" / "provider-admission-entrypoint.sh"
+)
+
+
+def _entrypoint_acl_rule() -> tuple[set[str], set[str]]:
+    """Parse the korail-cooldown rule (allowed key patterns + commands) from the entrypoint."""
+
+    match = re.search(r'"(user korail-cooldown [^"]+)"', _ENTRYPOINT.read_text(encoding="utf-8"))
+    assert match is not None, "korail-cooldown ACL rule is missing from the entrypoint"
+    tokens = match.group(1).split()
+    keys = {token[1:] for token in tokens if token.startswith("~")}
+    commands = {token[1:] for token in tokens if token.startswith("+")}
+    return keys, commands
+
+
+class _AclRedisFixture(_RedisFixture):
+    """Fake transport that enforces a given ACL rule exactly like the deployed Redis."""
+
+    def __init__(self, allowed_keys: set[str], allowed_commands: set[str]) -> None:
+        super().__init__()
+        self.allowed_keys = allowed_keys
+        self.allowed_commands = {command.lower() for command in allowed_commands}
+
+    async def execute_command(self, command, *arguments):
+        if command.lower() not in self.allowed_commands:
+            raise NoPermissionError(
+                f"NOPERM this user has no permissions to run the '{command.lower()}' command"
+            )
+        # EVAL arguments are (script, numkeys, key, operation, ...).
+        if command == "EVAL" and arguments[2] not in self.allowed_keys:
+            raise NoPermissionError(f"NOPERM no permission to access {arguments[2]}")
+        return await super().execute_command(command, *arguments)
+
+
+def test_entrypoint_acl_grants_every_gate_key_and_command() -> None:
+    keys, commands = _entrypoint_acl_rule()
+    assert {KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY} <= keys
+    # EVAL carries the gate scripts; DEL backs reset_account_gates after an unlink.
+    assert {"eval", "del"} <= commands
+
+
+async def test_provider_gates_round_trip_under_the_deployed_acl_rule() -> None:
+    keys, commands = _entrypoint_acl_rule()
+    redis = _AclRedisFixture(keys, commands)
+    hold = RedisProviderCooldown(redis, protection_seconds=90)
+    await hold.protection_detected()
+    assert redis.escalation_operations == ["bump"]
+    assert redis.protection_step == 1
+    await hold.authentication_succeeded()
+    assert redis.escalation_operations == ["bump", "reset"]
+    assert redis.protection_step == 0
+    await hold.protection_detected()
+    await hold.reset_account_gates()
+    assert redis.deleted_keys == {KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY}
+
+
+async def test_escalation_acl_denial_falls_back_to_the_local_ladder_and_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    keys, commands = _entrypoint_acl_rule()
+    redis = _AclRedisFixture({key for key in keys if key != PROTECTION_ESCALATION_KEY}, commands)
+    caplog.set_level(logging.WARNING, logger="rail_waitlist.korail_sidecar.provider_cooldown")
+    hold = RedisProviderCooldown(redis, protection_seconds=90)
+    for expected in (21_600, 43_200, 86_400):
+        await hold.protection_detected()
+        with pytest.raises(ProviderCooldownDeferred) as caught:
+            await hold.check()
+        assert caught.value.retry_after_seconds == expected
+    # The incident shape: Redis persisted nothing while the local ladder kept climbing.
+    assert redis.protection_step == 0
+    assert "event=provider_protection_escalation_denied" in caplog.text
+    assert "NoPermissionError" in caplog.text
+    await hold.authentication_succeeded()
+    assert "event=provider_protection_escalation_reset_denied" in caplog.text
+
+
+async def test_one_provider_call_escalates_the_memory_ladder_only_once() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(clock=lambda: now[0], protection_seconds=90)
+    # One protection verdict reaches the shared owner from several call sites in a
+    # single provider call (adapter actor + coordinator inner/outer); the ladder may
+    # advance at most once per provider_call_id, while a longer configured floor in a
+    # duplicate still merges.
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+        await hold.protection_detected(30_000)
+        await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 30_000
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 43_200
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check()
+    assert caught.value.retry_after_seconds == 86_400
+
+
+async def test_one_provider_call_escalates_the_redis_ladder_only_once() -> None:
+    redis = _RedisFixture()
+    hold = RedisProviderCooldown(redis, protection_seconds=90)
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+        await hold.protection_detected()
+        await hold.protection_detected()
+    assert redis.escalation_operations == ["bump"]
+    assert redis.protection_step == 1
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check()
+    assert caught.value.retry_after_seconds == 21_600
+    # A later protection event (new provider call) escalates the next rung.
+    with bind_provider_call_id(new_log_id()):
+        await hold.protection_detected()
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check()
+    assert caught.value.retry_after_seconds == 43_200

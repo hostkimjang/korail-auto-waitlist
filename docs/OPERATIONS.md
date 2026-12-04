@@ -1147,6 +1147,25 @@ keepalive 확인 간격이 도래하면 수요나 기존 근거 없이 재확인
 오인하지 말고 `docker exec <api 컨테이너> sh -c 'grep -h "session keepalive due" /logs/*/current.log*'`로
 채증한다(채증 방법 상세는 [로그와 상태 확인](#로그와-상태-확인)).
 
+어드미션 게이트도 같은 방식으로 무음을 없앴다(t_8754df0e, 옵션 A — 정책·부하 무변경). 2026-12-04
+13:26:44 시도는 provider 쿨다운 게이트가 예열을 defer한 사실이 로그도 상태도 없이 삼켜져, Redis 홀드가
+만료된 뒤에도 왜 재개되지 않는지 외부에서 구별할 수 없었다. 이제 defer될 때마다 api 로그에
+`Provider runtime login gate deferred provider=korail gate=provider_cooldown reason=<provider_unavailable|
+provider_access_restricted|cooldown_store_unavailable> retry_after_seconds=N provider_call_id=<32자 hex>`
+1줄이 남고, 같은 홀드가 유지되는 동안 예열이 발송 전에 거부될 때는
+`Provider runtime login gate rejected provider=... gate=<provider_cooldown|prewarm_backoff|
+prewarm_in_flight> reason=... remaining_seconds=N`이 상태 전환당 정확히 1회 남는다(같은 마감 시각에 대한
+반복 틱은 침묵하고, 홀드가 연장·교체되면 새 전환으로 다시 1회). keepalive due 라인과 defer 라인은 같은
+`provider_call_id`를 나눠 가져 차단된 시도를 추적할 수 있다. 관리자 전용
+`GET /api/v1/provider-runtime-status` 응답에는 계정별 `login_gate` 필드가 추가됐다: 지금 재시도를 막는
+게이트 이름(`provider_cooldown`·`prewarm_backoff`·`prewarm_in_flight`), 사유 토큰, 재시도 허용까지 남은
+초수(API 프로세스 기준), 차단된 시도의 `provider_call_id`(쿨다운 게이트만)를 담고 게이트가 열리면
+`null`이다 — 어댑터 조회가 죽은 경우에도 이 필드는 유지된다. maintain 루프는 첫 틱과 그 뒤 1시간 주기로
+`Provider runtime maintenance heartbeat ticks=N interval_seconds=... keepalive_seconds=...
+prewarm_completed=...`를 남겨, 10초 주기 session-state GET이 루프 생존의 증거가 아님을 대체한다. 이
+추가들은 제공자 요청을 하나도 늘리지 않고 판정 기준도 바꾸지 않으며, 게이트 이름·닫힌 사유 토큰·정수와
+UUID 형식 식별자만 싣고 비밀값 원문·쿠키는 싣지 않는다.
+
 자동 요청의 중단 기준은 [안전 원칙](POLICY_AND_SAFETY.md#자동화와-보호-조치)을 따릅니다. 입력 설정과
 진단 여부에 관계없이 보호 응답이 오면 요청을 중단하고 정해진 대기 시간(cooldown)을 지킵니다. 다시 확인할
 필요가 있으면 공식 앱이나 홈페이지를 이용하세요.

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
@@ -25,6 +26,7 @@ from rail_waitlist.provider_account_management.runtime import (
     prewarm_provider_sessions,
     recover_provider_sessions_once,
 )
+from rail_waitlist.provider_call_context import new_log_id
 from rail_waitlist.provider_login_verification import (
     ProviderLoginVerification,
     ProviderLoginVerificationOutcome,
@@ -955,6 +957,172 @@ def test_provider_deferred_deadline_survives_generation_change_without_advancing
     assert registry.begin_prewarm(Provider.KORAIL, 10, now=1900)
 
 
+def test_login_gate_reports_the_binding_hold_reason_then_backoff_then_in_flight() -> None:
+    # Option A (t_8754df0e): the process-local hold that silently swallowed the
+    # 2026-12-04 keepalive probe must be readable without logs or a restart.
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    assert registry.login_gate(Provider.KORAIL, 100.0) is None
+    provider_call_id = new_log_id()
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=900,
+        now=100.0,
+        reason="provider_access_restricted",
+        provider_call_id=provider_call_id,
+    )
+
+    gate = registry.login_gate(Provider.KORAIL, 100.0)
+    assert gate is not None
+    assert gate.gate == "provider_cooldown"
+    assert gate.reason == "provider_access_restricted"
+    assert gate.remaining_seconds == pytest.approx(900.0)
+    assert gate.provider_call_id == provider_call_id
+
+    # A shorter re-defer must not erase the reason of the longer hold still in effect.
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=1,
+        now=101.0,
+        reason="provider_unavailable",
+        provider_call_id=new_log_id(),
+    )
+    gate = registry.login_gate(Provider.KORAIL, 101.0)
+    assert gate is not None and gate.reason == "provider_access_restricted"
+    assert gate.remaining_seconds == pytest.approx(899.0)
+    # The gate expires together with provider_deferred_until; nothing lingers.
+    assert registry.login_gate(Provider.KORAIL, 1000.0) is None
+
+    # A failure backoff surfaces as its own gate, without cooldown correlation.
+    registry.finish_prewarm(Provider.KORAIL, 9, outcome="auth_required", now=1000.0)
+    gate = registry.login_gate(Provider.KORAIL, 1001.0)
+    assert gate is not None and gate.gate == "prewarm_backoff"
+    assert gate.reason is None and gate.provider_call_id is None
+    assert 58.0 < gate.remaining_seconds <= 60.0
+    registry.finish_prewarm(Provider.KORAIL, 9, outcome="authenticated", now=1000.0)
+    assert registry.login_gate(Provider.KORAIL, 1001.0) is None
+
+    # An in-flight attempt blocks admission even without a deadline.
+    assert registry.begin_prewarm(Provider.KORAIL, 9, now=1001.0)
+    gate = registry.login_gate(Provider.KORAIL, 1001.0)
+    assert gate is not None and gate.gate == "prewarm_in_flight"
+    assert gate.remaining_seconds is None
+    registry.finish_prewarm(Provider.KORAIL, 9, outcome="authenticated", now=1001.0)
+    assert registry.login_gate(Provider.KORAIL, 1001.0) is None
+
+
+def test_prewarm_gate_rejections_log_once_per_state_transition(caplog) -> None:
+    # The 10-second maintain tick would otherwise repeat this line for the whole hold,
+    # so the marker keys on the gate deadline: a new or extended hold is a new
+    # transition and logs again. Only gate names, reason tokens, and integer seconds
+    # cross this line.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=100,
+        now=0.0,
+        reason="provider_unavailable",
+        provider_call_id=new_log_id(),
+    )
+
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=10.0)
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=20.0)
+
+    registry.prewarm_in_flight.add(Provider.SRT)
+    assert not registry.begin_prewarm(Provider.SRT, 9, now=10.0)
+
+    def rejections() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "login gate rejected" in record.getMessage()
+        ]
+
+    korail_line, srt_line = rejections()
+    assert len(rejections()) == 2
+    assert "provider=korail" in korail_line and "gate=provider_cooldown" in korail_line
+    assert "reason=provider_unavailable" in korail_line
+    assert "remaining_seconds=90" in korail_line
+    assert "provider=srt" in srt_line and "gate=prewarm_in_flight" in srt_line
+    assert "reason=unknown" in srt_line and "remaining_seconds=unknown" in srt_line
+
+    # After the hold expires and admission succeeds, a new hold logs again.
+    assert registry.begin_prewarm(Provider.KORAIL, 9, now=100.0)
+    registry.finish_prewarm(Provider.KORAIL, 9, outcome="authenticated", now=100.0)
+    registry.defer_prewarm(Provider.KORAIL, retry_after_seconds=50, now=101.0)
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=102.0)
+    assert len(rejections()) == 3
+    assert "remaining_seconds=49" in rejections()[-1]
+    assert "reason=unknown" in rejections()[-1]
+
+    # Backoff rejections name the backoff gate.
+    other = ProviderRuntimePrewarmRegistry(completed=True)
+    other.finish_prewarm(Provider.KORAIL, 9, outcome="auth_required", now=1000.0)
+    assert not other.begin_prewarm(Provider.KORAIL, 9, now=1001.0)
+    assert "gate=prewarm_backoff" in rejections()[-1]
+    assert "provider=korail" in rejections()[-1]
+
+
+async def test_provider_cooldown_defer_logs_gate_reason_and_call_id_once(app, caplog) -> None:
+    # The 2026-12-04 13:26:44 attempt died silently in provider_cooldown.check() before
+    # any HTTP send. The defer now logs exactly once with the gate name, reason token,
+    # retry window, and the attempt's correlation id, and repeated ticks against the
+    # same hold log exactly one rejection line. No credential material crosses the line.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="auth_required")
+    verifier = StubRuntimeVerifier(
+        verifications={
+            Provider.KORAIL: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED,
+                failure_kind="provider_cooldown",
+                cooldown_reason="provider_access_restricted",
+                retry_after_seconds=600,
+            )
+        },
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    assert await _tick(app, verifier, registry) == 0
+
+    gate = registry.login_gate(Provider.KORAIL, asyncio.get_running_loop().time())
+    assert gate is not None and gate.gate == "provider_cooldown"
+    assert gate.reason == "provider_access_restricted"
+    assert 590 <= gate.remaining_seconds <= 600
+
+    def messages() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "rail_waitlist.provider_account_management.runtime"
+        ]
+
+    deferred_lines = [message for message in messages() if "login gate deferred" in message]
+    assert len(deferred_lines) == 1
+    match = re.fullmatch(
+        r"Provider runtime login gate deferred provider=korail gate=provider_cooldown "
+        r"reason=provider_access_restricted retry_after_seconds=600 "
+        r"provider_call_id=([0-9a-f]{32})",
+        deferred_lines[0],
+    )
+    assert match is not None, deferred_lines
+    assert gate.provider_call_id == match.group(1)
+
+    # The next two ticks hit the same hold before any provider call: one transition
+    # line, then silence, and the prewarm never reaches the verifier again.
+    assert await _tick(app, verifier, registry) == 0
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    rejected = [message for message in messages() if "login gate rejected" in message]
+    assert len(rejected) == 1
+    assert "provider=korail" in rejected[0] and "gate=provider_cooldown" in rejected[0]
+    assert "reason=provider_access_restricted" in rejected[0]
+    serialized = "\n".join(messages())
+    assert "test-password" not in serialized
+    assert "1234567890" not in serialized
+
+
 def test_submission_failure_backoff_is_bounded_and_cannot_be_bypassed() -> None:
     registry = ProviderRuntimePrewarmRegistry()
     now = 1000.0
@@ -1614,6 +1782,63 @@ async def test_maintenance_tick_failure_is_redacted_and_does_not_stop_manager(
     assert calls == 2
 
 
+async def test_maintain_loop_logs_survival_heartbeat_once_per_interval(
+    app, monkeypatch, caplog
+) -> None:
+    # Option A item 3 (t_8754df0e): the 10-second session-state GETs are an execution
+    # probe, not proof the maintain loop is alive. This heartbeat proves loop survival
+    # without issuing any provider call, at a cadence no denser than the longest
+    # keepalive due cycle.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    calls = 0
+
+    async def recover_once(*_args, **_kwargs) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise asyncio.CancelledError
+        return 0
+
+    monkeypatch.setattr(
+        provider_runtime_module,
+        "recover_provider_sessions_once",
+        recover_once,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await maintain_provider_sessions(
+            app.state.test_session_factory,
+            StubRuntimeVerifier(),
+            ProviderRuntimePrewarmRegistry(completed=True),
+            interval_seconds=0,
+        )
+
+    def heartbeats() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "maintenance heartbeat" in record.getMessage()
+        ]
+
+    assert len(heartbeats()) == 1
+    assert "interval_seconds=0" in heartbeats()[0]
+    assert "keepalive_seconds=0" in heartbeats()[0]
+    assert "prewarm_completed=True" in heartbeats()[0]
+
+    # The interval is an explicit seam: with it disabled, every tick logs again.
+    calls = 0
+    with pytest.raises(asyncio.CancelledError):
+        await maintain_provider_sessions(
+            app.state.test_session_factory,
+            StubRuntimeVerifier(),
+            ProviderRuntimePrewarmRegistry(completed=True),
+            interval_seconds=0,
+            heartbeat_interval_seconds=0,
+        )
+
+    assert len(heartbeats()) == 4
+
+
 async def test_runtime_status_api_is_secret_free_and_reports_local_reuse(
     app,
     client,
@@ -1667,6 +1892,61 @@ async def test_runtime_status_api_reports_protection_wait(app, client) -> None:
     assert 1790 <= korail["next_login_attempt_seconds"] <= 1800
     assert srt["protection_halted"] is False
     assert srt["next_login_attempt_seconds"] is None
+
+
+async def test_runtime_status_api_exposes_the_login_gate_reason_and_call_id(app, client) -> None:
+    # Option A item 2 (t_8754df0e): the defer reason that required reading process
+    # memory during the 2026-12-04 freeze is a contract on this admin payload.
+    app.state.provider_login_verifier = StubRuntimeVerifier()
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    provider_call_id = new_log_id()
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=600,
+        now=asyncio.get_running_loop().time(),
+        reason="cooldown_store_unavailable",
+        provider_call_id=provider_call_id,
+    )
+    app.state.provider_runtime_prewarm_registry = registry
+
+    response = await client.get("/api/v1/provider-runtime-status")
+
+    assert response.status_code == 200
+    korail, srt = response.json()
+    assert korail["login_gate"] == {
+        "gate": "provider_cooldown",
+        "reason": "cooldown_store_unavailable",
+        "remaining_seconds": pytest.approx(600.0, abs=10.0),
+        "provider_call_id": provider_call_id,
+    }
+    assert srt["login_gate"] is None
+
+
+async def test_runtime_status_api_keeps_login_gate_when_snapshot_fails(app, client) -> None:
+    # The gate lives in this process only, so a dead adapter snapshot must not hide it.
+    async def snapshot_failure(_provider: Provider) -> None:
+        raise RuntimeError("redacted adapter outage")
+
+    app.state.provider_login_verifier = SimpleNamespace(session_snapshot=snapshot_failure)
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    registry.finish_prewarm(
+        Provider.KORAIL,
+        9,
+        outcome="auth_required",
+        now=asyncio.get_running_loop().time(),
+    )
+    app.state.provider_runtime_prewarm_registry = registry
+
+    response = await client.get("/api/v1/provider-runtime-status")
+
+    assert response.status_code == 200
+    korail, srt = response.json()
+    assert korail["state"] == "stale"
+    assert korail["login_gate"] is not None
+    assert korail["login_gate"]["gate"] == "prewarm_backoff"
+    assert korail["login_gate"]["reason"] is None
+    assert 50 <= korail["login_gate"]["remaining_seconds"] <= 60
+    assert srt["login_gate"] is None
 
 
 def test_login_wait_is_read_only_and_reports_the_longest_pending_wait() -> None:

@@ -893,6 +893,11 @@
 
 ## 구현됨
 
+- [x] 알림 채널 헬스 읽기 전용 점검 `scripts/ops-notification-channel-health.sh`: DB에서 채널별 최근 24시간
+  발송 실패 건수·마지막 오류 분류·마지막 실패 시각(KST)을 나열하고, 활성 채널의 누적 실패 50건 초과 또는
+  재시도로 회복되지 않는 오류 분류(VAPID 인증 등) 5건 이상 반복을 WARN으로 표시한다. DB 쓰기·실발송이 없고
+  WARN에서도 종료 코드 0이며 임계값은 `NOTIFY_FAIL_WARN_COUNT`·`NOTIFY_PERSIST_WARN_COUNT`·
+  `NOTIFY_FAIL_WINDOW_HOURS`로 조정한다
 - [x] API 전체 pytest를 검증 전용 컨테이너 러너로 실행(`make verify-api-container`): `apps/api/Dockerfile.test`가
   `test`·`browser` extra와 `uv.lock`이 잠근 Playwright Chromium을 이미지에 넣어 호스트 의존 0으로 전체 스위트를 돌리고,
   네트워크 없이 띄워 철도 실계정에 접촉하지 않는다. 운영 이미지 레이어는 그대로이며 ruff·mypy는 호스트

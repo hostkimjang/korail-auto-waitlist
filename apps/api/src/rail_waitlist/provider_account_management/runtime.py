@@ -4,14 +4,17 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal as _Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..domain import Provider
 from ..korail_sidecar.provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from ..korail_sidecar.provider_cooldown import ProviderCooldownReason as _ProviderCooldownReason
 from ..maintenance.gate import MaintenanceClosed as _MaintenanceClosed
 from ..maintenance.gate import MaintenanceGate as _MaintenanceGate
+from ..provider_call_context import new_log_id as _new_log_id
 from .application import (
     SUPPORTED_ACCOUNT_PROVIDERS,
     clear_provider_protection_halt,
@@ -40,6 +43,12 @@ from .session_keepalive import has_session_keepalive_demand as _has_session_keep
 
 LOGGER = logging.getLogger(__name__)
 PROVIDER_AUTH_RECOVERY_INTERVAL_SECONDS = 10.0
+# Heartbeat proving the maintain loop is alive (Option A item 3, t_8754df0e). During the
+# 2026-12-04 freeze nothing distinguished a parked admission gate from a dead loop,
+# because the 10-second session-state GETs are an adapter execution probe, not loop
+# survival. The interval matches the longest KORAIL keepalive due cycle so the line
+# cannot outpace the work it is proving.
+PROVIDER_RUNTIME_HEARTBEAT_INTERVAL_SECONDS = 3600.0
 RECOVERABLE_PROVIDER_AUTH_STATUSES: frozenset[RailProviderAuthStatus] = frozenset(
     {"auth_required", "provider_blocked"}
 )
@@ -63,6 +72,27 @@ class _EnabledAccountRuntime:
             self.credentials.credential_version,
             int(updated_at.timestamp() * 1_000_000),
         )
+
+
+_LoginGateName = _Literal["provider_cooldown", "prewarm_backoff", "prewarm_in_flight"]
+
+
+@dataclass(frozen=True)
+class ProviderLoginGate:
+    """Which admission gate currently defers this provider's background logins.
+
+    A read-only view added for the 2026-12-04 silent-freeze gap (Option A, t_8754df0e):
+    the admission authority stays with ``prewarm_in_flight``, ``provider_deferred_until``
+    and ``prewarm_retry_state``. ``remaining_seconds`` is measured against the caller's
+    event-loop clock; ``None`` means an attempt is in flight with no deadline.
+    ``reason`` and ``provider_call_id`` are only carried for the cooldown gate, where
+    the provider deferral supplies them.
+    """
+
+    gate: _LoginGateName
+    reason: str | None
+    remaining_seconds: float | None
+    provider_call_id: str | None
 
 
 @dataclass
@@ -102,6 +132,15 @@ class ProviderRuntimePrewarmRegistry:
     # provider -> (credential generation, confirmed background protection stage)
     background_protection_stages: dict[Provider, tuple[int, int]] = field(default_factory=dict)
     provider_deferred_until: dict[Provider, float] = field(default_factory=dict)
+    # provider -> (reason, provider_call_id, deadline) describing the deferral that set
+    # the binding provider_deferred_until value (t_8754df0e). Pure observability: login
+    # admission never reads this, and it expires together with the deferred deadline.
+    provider_login_gate_details: dict[Provider, tuple[str | None, str | None, float]] = field(
+        default_factory=dict
+    )
+    # provider -> (gate, deadline) of the last admission-rejection line, so a 10-second
+    # tick logs one line per state transition instead of one per tick (t_8754df0e).
+    logged_prewarm_rejections: dict[Provider, tuple[str, float]] = field(default_factory=dict)
     # provider -> persisted auth revision whose own keepalive login got a protection verdict
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
         default_factory=dict
@@ -265,6 +304,74 @@ class ProviderRuntimePrewarmRegistry:
         remaining = max(waits)
         return halted, (remaining if remaining > 0 else None)
 
+    def login_gate(self, provider: Provider, now: float) -> ProviderLoginGate | None:
+        """Name the gate currently blocking logins, for runtime-status (t_8754df0e).
+
+        Read-only like ``login_wait``; ``None`` means admission is open. The longer
+        deadline wins because that is what the next ``begin_prewarm`` hits, mirroring
+        ``login_wait``. An in-flight attempt with no time hold is reported with
+        ``remaining_seconds=None`` — it has no deadline, which is itself the diagnostic.
+        """
+
+        waits: list[tuple[_LoginGateName, float]] = []
+        deferred_until = self.provider_deferred_until.get(provider)
+        if deferred_until is not None and deferred_until > now:
+            waits.append(("provider_cooldown", deferred_until - now))
+        retry = self.prewarm_retry_state.get(provider)
+        if retry is not None and retry[2] > now:
+            waits.append(("prewarm_backoff", retry[2] - now))
+        if not waits:
+            if provider in self.prewarm_in_flight:
+                return ProviderLoginGate(
+                    gate="prewarm_in_flight",
+                    reason=None,
+                    remaining_seconds=None,
+                    provider_call_id=None,
+                )
+            return None
+        gate, remaining = max(waits, key=lambda wait: wait[1])
+        details = self.provider_login_gate_details.get(provider)
+        if gate != "provider_cooldown" or details is None or details[2] <= now:
+            return ProviderLoginGate(
+                gate=gate, reason=None, remaining_seconds=remaining, provider_call_id=None
+            )
+        reason, provider_call_id, _deadline = details
+        return ProviderLoginGate(
+            gate=gate,
+            reason=reason,
+            remaining_seconds=remaining,
+            provider_call_id=provider_call_id,
+        )
+
+    def _log_prewarm_rejection(
+        self, provider: Provider, gate: _LoginGateName, deadline: float | None, now: float
+    ) -> None:
+        """Log one admission-rejection line per state transition (Option A item 1).
+
+        The marker keys on the gate's deadline, so repeating ticks against the same
+        hold stay silent while an extended or replaced hold counts as a new transition.
+        Only provider values, gate names, closed cooldown reason tokens, and integer
+        seconds cross this line.
+        """
+
+        marker = (gate, -1.0 if deadline is None else deadline)
+        if self.logged_prewarm_rejections.get(provider) == marker:
+            return
+        self.logged_prewarm_rejections[provider] = marker
+        reason = (
+            self.provider_login_gate_details.get(provider, (None, None, 0.0))[0]
+            if gate == "provider_cooldown"
+            else None
+        )
+        LOGGER.info(
+            "Provider runtime login gate rejected provider=%s gate=%s reason=%s "
+            "remaining_seconds=%s",
+            provider.value,
+            gate,
+            "unknown" if reason is None else reason,
+            "unknown" if deadline is None else max(0, int(deadline - now)),
+        )
+
     def begin_prewarm(
         self,
         provider: Provider,
@@ -276,8 +383,11 @@ class ProviderRuntimePrewarmRegistry:
         """Fence one provider login attempt without retaining credential material."""
 
         if provider in self.prewarm_in_flight:
+            self._log_prewarm_rejection(provider, "prewarm_in_flight", None, now)
             return False
-        if now < self.provider_deferred_until.get(provider, 0):
+        deferred_until = self.provider_deferred_until.get(provider, 0)
+        if now < deferred_until:
+            self._log_prewarm_rejection(provider, "provider_cooldown", deferred_until, now)
             return False
         submission_failure = self.provider_submission_failures.get(provider)
         if submission_failure is not None and submission_failure[0] != credential_version:
@@ -291,17 +401,32 @@ class ProviderRuntimePrewarmRegistry:
             and retry[0] == credential_version
             and now < retry[2]
         ):
+            self._log_prewarm_rejection(provider, "prewarm_backoff", retry[2], now)
             return False
         self.prewarm_in_flight.add(provider)
+        self.logged_prewarm_rejections.pop(provider, None)
         return True
 
-    def defer_prewarm(self, provider: Provider, *, retry_after_seconds: int, now: float) -> None:
+    def defer_prewarm(
+        self,
+        provider: Provider,
+        *,
+        retry_after_seconds: int,
+        now: float,
+        reason: _ProviderCooldownReason | None = None,
+        provider_call_id: str | None = None,
+    ) -> None:
         """Preserve actual failure state and revision budgets when no call was admitted."""
         if type(retry_after_seconds) is not int or not 1 <= retry_after_seconds <= 86400:
             raise ValueError("invalid provider cooldown interval")
-        self.provider_deferred_until[provider] = max(
-            self.provider_deferred_until.get(provider, 0), now + retry_after_seconds
-        )
+        deadline = now + retry_after_seconds
+        existing = self.provider_deferred_until.get(provider, 0)
+        if deadline < existing:
+            # Keep the longer hold's reason and correlation id: they describe the
+            # deadline that actually blocks the next attempt (t_8754df0e).
+            return
+        self.provider_deferred_until[provider] = deadline
+        self.provider_login_gate_details[provider] = (reason, provider_call_id, deadline)
 
     def record_submission_failure(
         self,
@@ -355,6 +480,8 @@ class ProviderRuntimePrewarmRegistry:
             self.prewarm_retry_state.pop(provider, None)
             self.provider_submission_failures.pop(provider, None)
             self.provider_deferred_until.pop(provider, None)
+            self.provider_login_gate_details.pop(provider, None)
+            self.logged_prewarm_rejections.pop(provider, None)
             self.background_protection_stages.pop(provider, None)
             self.clear_protection_halt(provider)
             return
@@ -401,6 +528,8 @@ class ProviderRuntimePrewarmRegistry:
     def forget_provider(self, provider: Provider) -> None:
         self.prewarm_in_flight.discard(provider)
         self.provider_deferred_until.pop(provider, None)
+        self.provider_login_gate_details.pop(provider, None)
+        self.logged_prewarm_rejections.pop(provider, None)
         self.prewarm_retry_state.pop(provider, None)
         self.provider_submission_failures.pop(provider, None)
         self.auth_revision_attempts.pop(provider, None)
@@ -885,6 +1014,10 @@ async def recover_provider_sessions_once(
             ),
         ):
             continue
+        # Correlation id for this admitted attempt (t_8754df0e): the defer line and the
+        # runtime-status login_gate carry the same id, so one blocked probe is traceable
+        # from the due moment through the gate to the next-admission estimate.
+        attempt_provider_call_id = _new_log_id()
         if keepalive_probe_age is not None:
             # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
             # in-flight attempt does not repeat this line on every tick. The demand
@@ -892,10 +1025,11 @@ async def recover_provider_sessions_once(
             # path) from a watch-driven probe.
             LOGGER.info(
                 "Provider runtime session keepalive due provider=%s "
-                "last_verified_age_seconds=%d demand=%s",
+                "last_verified_age_seconds=%d demand=%s provider_call_id=%s",
                 provider.value,
                 keepalive_probe_age,
                 keepalive_demand,
+                attempt_provider_call_id,
             )
         outcome: RailProviderAuthStatus | None = None
         deferred = False
@@ -921,7 +1055,22 @@ async def recover_provider_sessions_once(
         except _ProviderCooldownDeferred as error:
             deferred = True
             registry.defer_prewarm(
-                provider, retry_after_seconds=error.retry_after_seconds, now=loop.time()
+                provider,
+                retry_after_seconds=error.retry_after_seconds,
+                now=loop.time(),
+                reason=error.reason,
+                provider_call_id=attempt_provider_call_id,
+            )
+            # Option A (t_8754df0e): the 2026-12-04 freeze swallowed exactly this defer
+            # with no log and no state outside the process. Only the gate name, the
+            # closed reason token, an integer window, and the call id cross this line.
+            LOGGER.info(
+                "Provider runtime login gate deferred provider=%s gate=provider_cooldown "
+                "reason=%s retry_after_seconds=%s provider_call_id=%s",
+                provider.value,
+                error.reason,
+                error.retry_after_seconds,
+                attempt_provider_call_id,
             )
         finally:
             registry.finish_prewarm(
@@ -966,11 +1115,31 @@ async def maintain_provider_sessions(
     registry: ProviderRuntimePrewarmRegistry,
     *,
     interval_seconds: float = PROVIDER_AUTH_RECOVERY_INTERVAL_SECONDS,
+    heartbeat_interval_seconds: float = PROVIDER_RUNTIME_HEARTBEAT_INTERVAL_SECONDS,
 ) -> None:
     """Reconcile enabled provider sessions with bounded refresh and failure backoff."""
 
+    loop = asyncio.get_running_loop()
+    last_heartbeat = float("-inf")
+    ticks = 0
     while True:
         await asyncio.sleep(interval_seconds)
+        ticks += 1
+        # Option A item 3 (t_8754df0e): prove the loop is alive — the incident could not
+        # tell a parked admission gate from a dead loop. The first tick logs so a
+        # restart pins loop start; later lines are at most every
+        # heartbeat_interval_seconds. Only integers and closed enum/bool fields cross.
+        now = loop.time()
+        if now - last_heartbeat >= heartbeat_interval_seconds:
+            last_heartbeat = now
+            LOGGER.info(
+                "Provider runtime maintenance heartbeat ticks=%s interval_seconds=%s "
+                "keepalive_seconds=%s prewarm_completed=%s",
+                ticks,
+                interval_seconds,
+                registry.korail_session_keepalive_seconds,
+                registry.completed,
+            )
         try:
             with _MaintenanceGate.configured().operation():
                 if not registry.completed:

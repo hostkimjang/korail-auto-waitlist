@@ -21,6 +21,7 @@ LEGACY_MODULE = "rail_waitlist.provider_runtime"
 
 LOCAL_DEFINITIONS = {
     "_EnabledAccountRuntime": ast.ClassDef,
+    "ProviderLoginGate": ast.ClassDef,
     "ProviderRuntimePrewarmRegistry": ast.ClassDef,
     "_load_enabled_account_runtime": ast.AsyncFunctionDef,
     "_account_status": ast.FunctionDef,
@@ -37,7 +38,9 @@ LOCAL_DEFINITIONS = {
 OWNER_ASSIGNMENTS = {
     "LOGGER",
     "PROVIDER_AUTH_RECOVERY_INTERVAL_SECONDS",
+    "PROVIDER_RUNTIME_HEARTBEAT_INTERVAL_SECONDS",
     "RECOVERABLE_PROVIDER_AUTH_STATUSES",
+    "_LoginGateName",
     "recover_auth_required_provider_sessions_once",
 }
 OWNER_IMPORTS_FROM = {
@@ -46,17 +49,25 @@ OWNER_IMPORTS_FROM = {
     ("dataclasses", 0, "field", None),
     ("datetime", 0, "UTC", None),
     ("datetime", 0, "datetime", None),
+    ("typing", 0, "Literal", "_Literal"),
     ("sqlalchemy", 0, "select", None),
     ("sqlalchemy.ext.asyncio", 0, "AsyncSession", None),
     ("sqlalchemy.ext.asyncio", 0, "async_sessionmaker", None),
     ("domain", 2, "Provider", None),
     ("maintenance.gate", 2, "MaintenanceClosed", "_MaintenanceClosed"),
     ("maintenance.gate", 2, "MaintenanceGate", "_MaintenanceGate"),
+    ("provider_call_context", 2, "new_log_id", "_new_log_id"),
     (
         "korail_sidecar.provider_cooldown",
         2,
         "ProviderCooldownDeferred",
         "_ProviderCooldownDeferred",
+    ),
+    (
+        "korail_sidecar.provider_cooldown",
+        2,
+        "ProviderCooldownReason",
+        "_ProviderCooldownReason",
     ),
     ("application", 1, "SUPPORTED_ACCOUNT_PROVIDERS", None),
     ("application", 1, "clear_provider_protection_halt", None),
@@ -92,8 +103,10 @@ OWNER_PUBLIC = {
     "AsyncSession",
     "LOGGER",
     "PROVIDER_AUTH_RECOVERY_INTERVAL_SECONDS",
+    "PROVIDER_RUNTIME_HEARTBEAT_INTERVAL_SECONDS",
     "Provider",
     "ProviderCredentials",
+    "ProviderLoginGate",
     "ProviderLoginVerificationOutcome",
     "ProviderLoginVerifier",
     "ProviderRuntimePrewarmRegistry",
@@ -123,6 +136,7 @@ OWNER_PUBLIC = {
 }
 OWNER_PRIVATE = {
     "_EnabledAccountRuntime",
+    "_LoginGateName",
     "_account_status",
     "_load_enabled_account_runtime",
     "_prewarm_account",
@@ -132,7 +146,10 @@ OWNER_PRIVATE = {
     "_clear_persisted_protection_halt",
 }
 OWNER_DEPENDENCY_PRIVATE = {
+    "_Literal",
+    "_new_log_id",
     "_ProviderCooldownDeferred",
+    "_ProviderCooldownReason",
     "_ProviderSessionRuntimeSnapshot",
     "_has_session_keepalive_demand",
     "_mark_provider_protection_halt_pending",
@@ -354,7 +371,9 @@ def test_runtime_facade_has_exact_surface_and_owner_identity() -> None:
 
 
 def test_pre_move_runtime_pickles_restore_exact_owner_objects() -> None:
-    assert set(PRE_MOVE_PICKLES) == set(LOCAL_DEFINITIONS)
+    # ProviderLoginGate was created in the owner module after the move (t_8754df0e),
+    # so there is no pre-move pickle that could name it.
+    assert set(PRE_MOVE_PICKLES) == set(LOCAL_DEFINITIONS) - {"ProviderLoginGate"}
     for name, payload in PRE_MOVE_PICKLES.items():
         assert pickle.loads(base64.b64decode(payload)) is getattr(owner, name)
 

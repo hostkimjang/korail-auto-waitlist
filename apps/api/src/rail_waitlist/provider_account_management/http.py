@@ -22,6 +22,7 @@ from .login_verification import ProviderLoginVerificationOutcome
 from .schemas import (
     RailProviderAccountRead,
     RailProviderAccountUpsert,
+    RailProviderLoginGateRead,
     RailProviderRuntimeStatusRead,
 )
 
@@ -57,6 +58,17 @@ async def provider_runtime_status(
     results: list[RailProviderRuntimeStatusRead] = []
     for provider in (Provider.KORAIL, Provider.SRT):
         protection_halted, next_login_attempt_seconds = registry.login_wait(provider, now)
+        gate = registry.login_gate(provider, now)
+        login_gate = (
+            RailProviderLoginGateRead(
+                gate=gate.gate,
+                reason=gate.reason,
+                remaining_seconds=gate.remaining_seconds,
+                provider_call_id=gate.provider_call_id,
+            )
+            if gate is not None
+            else None
+        )
         outcome = registry.outcome_for(provider)
         try:
             snapshot = await request.app.state.provider_login_verifier.session_snapshot(provider)
@@ -79,6 +91,7 @@ async def provider_runtime_status(
                     prewarm_outcome=outcome,
                     protection_halted=protection_halted,
                     next_login_attempt_seconds=next_login_attempt_seconds,
+                    login_gate=login_gate,
                 )
             )
         except Exception:  # noqa: BLE001 -- provider exceptions must remain redacted.
@@ -94,6 +107,9 @@ async def provider_runtime_status(
                     ),
                     protection_halted=protection_halted,
                     next_login_attempt_seconds=next_login_attempt_seconds,
+                    # The gate lives only in this process, so a dead adapter snapshot
+                    # must not hide the reason login is deferred (t_8754df0e).
+                    login_gate=login_gate,
                 )
             )
     return results

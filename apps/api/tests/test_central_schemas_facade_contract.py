@@ -58,6 +58,7 @@ SCHEMA_ALIASES = {
     "RailProviderAccountRead",
     "RailProviderAccountUpsert",
     "RailProviderAuthStatus",
+    "RailProviderLoginGateRead",
     "RailProviderRuntimeState",
     "RailProviderRuntimeStatusRead",
     "RegistrationEvidenceConflictDetail",
@@ -159,7 +160,7 @@ def test_central_schemas_is_an_exact_definition_free_alias_hub() -> None:
     assert assignments == SCHEMA_ALIASES
     assert imports == SCHEMA_IMPORTS
     assert not hasattr(legacy, "__all__")
-    assert len({name for name in vars(legacy) if not name.startswith("_")}) == 104
+    assert len({name for name in vars(legacy) if not name.startswith("_")}) == 105
     assert {
         name for name in vars(legacy) if name.startswith("_") and not name.startswith("__")
     } == set()

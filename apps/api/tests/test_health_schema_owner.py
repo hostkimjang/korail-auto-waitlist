@@ -233,7 +233,7 @@ def test_health_owner_move_does_not_change_openapi() -> None:
     encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
 
     assert len(schema["paths"]) == 37
-    assert len(schema["components"]["schemas"]) == 80
+    assert len(schema["components"]["schemas"]) == 81
     assert AutomaticReservationRetryFenceReason.__module__ == (
         "rail_waitlist.reservations.retry_fence_contracts"
     )
@@ -286,9 +286,17 @@ def test_health_owner_move_does_not_change_openapi() -> None:
         "anyOf": [{"minimum": 0.0, "type": "number"}, {"type": "null"}],
         "title": "Next Login Attempt Seconds",
     }
-    assert len(encoded) == 94118
+    # t_8754df0e (option A observability) added only the backward-compatible optional
+    # login_gate field plus its nested RailProviderLoginGateRead schema.
+    assert runtime["login_gate"] == {
+        "anyOf": [
+            {"$ref": "#/components/schemas/RailProviderLoginGateRead"},
+            {"type": "null"},
+        ]
+    }
+    assert len(encoded) == 95069
     assert hashlib.sha256(encoded).hexdigest() == (
-        "358de4934b06f573f9c8694d39558fc0a242a358ceb919754e1cbbe3998f5079"
+        "c89b6a78311e47de3dccf682859f2b1039b44841dd33d56ab4c7d79941ca9bc5"
     )
 
 

@@ -75,6 +75,20 @@ RailProviderRuntimeState = Literal[
 ]
 
 
+class RailProviderLoginGateRead(ApiModel):
+    """Which admission gate currently defers background logins (Option A, t_8754df0e).
+
+    ``reason`` and ``provider_call_id`` are carried only by the provider_cooldown gate,
+    where the provider deferral supplies them. ``remaining_seconds`` is measured against
+    this process's event loop; ``None`` means an attempt is in flight without a deadline.
+    """
+
+    gate: Literal["provider_cooldown", "prewarm_backoff", "prewarm_in_flight"]
+    reason: str | None = None
+    remaining_seconds: float | None = Field(default=None, ge=0)
+    provider_call_id: str | None = None
+
+
 class RailProviderRuntimeStatusRead(ApiModel):
     provider: Literal[Provider.KORAIL, Provider.SRT]
     state: RailProviderRuntimeState
@@ -89,3 +103,7 @@ class RailProviderRuntimeStatusRead(ApiModel):
     # this provider's logins (and seat observation) until a later login succeeds.
     protection_halted: bool = False
     next_login_attempt_seconds: float | None = Field(default=None, ge=0)
+    # Which admission gate currently defers a background login and when it reopens;
+    # None when login admission is open (t_8754df0e). The UI "재검증 예정" reading
+    # uses this without inferring the cause from the wait alone.
+    login_gate: RailProviderLoginGateRead | None = None

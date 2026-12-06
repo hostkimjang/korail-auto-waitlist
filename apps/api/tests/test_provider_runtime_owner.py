@@ -83,6 +83,13 @@ OWNER_IMPORTS_FROM = {
     ("application", 1, "update_provider_auth_status", None),
     ("auth_recovery_runtime", 1, "resume_watches_after_verified_provider_login", None),
     ("contracts", 1, "ProviderCredentials", None),
+    ("idle_login_budget", 1, "IdleLoginBudgetStore", "_IdleLoginBudgetStore"),
+    (
+        "idle_login_budget",
+        1,
+        "idle_login_budget_consumes",
+        "_idle_login_budget_consumes",
+    ),
     ("login_verification", 1, "ProviderLoginVerificationOutcome", None),
     ("login_verification", 1, "ProviderLoginVerifier", None),
     ("login_verification", 1, "ProviderSessionRuntimeSnapshot", "_ProviderSessionRuntimeSnapshot"),
@@ -148,6 +155,8 @@ OWNER_PRIVATE = {
 OWNER_DEPENDENCY_PRIVATE = {
     "_Literal",
     "_new_log_id",
+    "_IdleLoginBudgetStore",
+    "_idle_login_budget_consumes",
     "_ProviderCooldownDeferred",
     "_ProviderCooldownReason",
     "_ProviderSessionRuntimeSnapshot",

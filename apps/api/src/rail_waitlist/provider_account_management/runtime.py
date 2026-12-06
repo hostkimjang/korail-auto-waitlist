@@ -29,6 +29,12 @@ from .application import (
     mark_provider_session_not_checked as _mark_provider_session_not_checked,
 )
 from .contracts import ProviderCredentials
+from .idle_login_budget import (
+    IdleLoginBudgetStore as _IdleLoginBudgetStore,
+)
+from .idle_login_budget import (
+    idle_login_budget_consumes as _idle_login_budget_consumes,
+)
 from .login_verification import (
     ProviderLoginVerificationOutcome,
     ProviderLoginVerifier,
@@ -157,6 +163,10 @@ class ProviderRuntimePrewarmRegistry:
     # 0 disables the probe; the API wires the configured value at startup.
     korail_session_keepalive_seconds: int = 0
     completed: bool = False
+    # Option B (t_b74b7077): finite idle-login budget store. None keeps the
+    # demand-less path closed (default registries and store-less tests); production
+    # wires the Redis-backed store so the per-version spend survives restarts.
+    idle_login_budget: _IdleLoginBudgetStore | None = None
 
     def __post_init__(self) -> None:
         value = self.korail_session_keepalive_seconds
@@ -207,6 +217,51 @@ class ProviderRuntimePrewarmRegistry:
         """Spend a revision's recovery budget only on a real provider verdict."""
 
         return outcome is not None and outcome not in self.LOCAL_FAILURE_OUTCOMES
+
+    async def idle_login_budget_admits(
+        self,
+        provider: Provider,
+        credential_version: int,
+        *,
+        auth_status: RailProviderAuthStatus,
+        halted: bool,
+        matching_ready: bool,
+        snapshot_blocked: bool,
+    ) -> bool:
+        """Option B (t_b74b7077): bounded demand-less admission for cold accounts.
+
+        A cold adapter plus a stored ``not_checked`` status has no automatic
+        entry point while demand is zero, which stranded the 2026-12-06 account
+        for about 21 minutes until a manual re-login. The policy amendment
+        allows one demand-less submission per credential version, KORAIL only,
+        when live demand was observed within the last 24h and the protection
+        window is closed. Every condition fails closed: no store, a read error,
+        a spent budget, a ready or blocked snapshot, or an open halt all deny
+        admission.
+        """
+
+        store = self.idle_login_budget
+        if (
+            store is None
+            or provider is not Provider.KORAIL
+            or halted
+            or auth_status != "not_checked"
+            or matching_ready
+            or snapshot_blocked
+        ):
+            return False
+        try:
+            if not await store.demand_observed_recently(provider, credential_version):
+                return False
+            if await store.budget_spent(provider, credential_version):
+                return False
+        except Exception:  # noqa: BLE001 -- read failure denies admission, never fails the tick.
+            LOGGER.warning(
+                "Provider runtime idle login budget read failed provider=%s",
+                provider.value,
+            )
+            return False
+        return True
 
     def session_refresh_threshold_seconds(
         self,
@@ -876,6 +931,7 @@ async def recover_provider_sessions_once(
                         expected_updated_at=account_runtime.updated_at,
                     )
         keepalive_demand: bool | None = None
+        idle_budget_admitted = False
         if recovery_attempt or account_runtime.auth_status == "not_checked":
             # Path B (recovery/restore) crosses the same demand gate as refresh before it
             # spends the revision budget or flips the stored status; a demand-less restore
@@ -891,6 +947,20 @@ async def recover_provider_sessions_once(
                 keepalive_demand = True
             else:
                 keepalive_demand = await _has_session_keepalive_demand(session_factory, provider)
+                if (
+                    keepalive_demand is True
+                    and provider is Provider.KORAIL
+                    and registry.idle_login_budget is not None
+                ):
+                    # Option B (t_b74b7077): remember that live demand was observed
+                    # for this generation, so a later demand-less cold tick can spend
+                    # the bounded idle-login budget. Best-effort: a lost observation
+                    # only narrows eligibility, it never admits an account that never
+                    # had demand. The t_31836f42 evidence path above is not an
+                    # observation of demand and is deliberately not recorded.
+                    await registry.idle_login_budget.record_demand_observed(
+                        provider, credential_version
+                    )
             # (B, t_47c29c90) Cut the chicken-and-egg: the evidence-loss demotion above
             # consumes the exact evidence the t_31836f42 exception needs, so a demoted
             # account with a live adapter session could never re-promote without new
@@ -923,7 +993,24 @@ async def recover_provider_sessions_once(
                 )
             )
             if keepalive_demand is not True and not demandless_probe_reaches_recovery:
-                continue
+                # Option B (t_b74b7077): the demand-less budget is the only remaining
+                # entry for a cold not_checked account. keepalive_demand None (a read
+                # error) keeps the original gate; only an observed demand-free state
+                # can spend the budget.
+                if keepalive_demand is False:
+                    idle_budget_admitted = await registry.idle_login_budget_admits(
+                        provider,
+                        credential_version,
+                        auth_status=account_runtime.auth_status,
+                        halted=halted,
+                        matching_ready=matching_ready,
+                        snapshot_blocked=(
+                            snapshot is not None
+                            and snapshot.state is ProviderSessionRuntimeState.BLOCKED
+                        ),
+                    )
+                if not idle_budget_admitted:
+                    continue
             if keepalive_demand is True:
                 restored = await _restore_locally_reusable_session(
                     session_factory, registry, account_runtime, snapshot
@@ -999,8 +1086,13 @@ async def recover_provider_sessions_once(
             # READY, generation-current, locally reusable snapshot can set
             # keepalive_probe_age, so this bypass adds probe admission, not a
             # credential-submission login for cold sessions, and SRT never sets it.
-            # begin_prewarm below still enforces the existing failure backoff.
-            if keepalive_probe_age is None or provider is not Provider.KORAIL or halted:
+            # The one exception is Option B (t_b74b7077): a cold not_checked account
+            # admitted by the demand-less idle-login budget above reaches begin_prewarm
+            # here, one bounded submission per credential version. begin_prewarm below
+            # still enforces the existing failure backoff.
+            if not idle_budget_admitted and (
+                keepalive_probe_age is None or provider is not Provider.KORAIL or halted
+            ):
                 continue
         if not registry.begin_prewarm(
             provider,
@@ -1018,6 +1110,17 @@ async def recover_provider_sessions_once(
         # runtime-status login_gate carry the same id, so one blocked probe is traceable
         # from the due moment through the gate to the next-admission estimate.
         attempt_provider_call_id = _new_log_id()
+        if idle_budget_admitted:
+            # Option B (t_b74b7077): this is the bounded demand-less submission. One
+            # line per admitted attempt keeps the 2026-12-06 silence window observable;
+            # the budget itself is spent only on a real verdict in the finally block.
+            LOGGER.info(
+                "Provider runtime idle login admitted provider=%s credential_version=%d "
+                "provider_call_id=%s",
+                provider.value,
+                credential_version,
+                attempt_provider_call_id,
+            )
         if keepalive_probe_age is not None:
             # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
             # in-flight attempt does not repeat this line on every tick. The demand
@@ -1089,6 +1192,17 @@ async def recover_provider_sessions_once(
                 # adapter outage never reached the credential check, so it must not
                 # exhaust recovery before the adapter is reachable again.
                 registry.mark_auth_revision_attempted(revision)
+            idle_budget_store = registry.idle_login_budget
+            if (
+                idle_budget_admitted
+                and idle_budget_store is not None
+                and _idle_login_budget_consumes(outcome)
+            ):
+                # Option B (t_b74b7077): the demand-less budget is spent only on a real
+                # provider verdict. A defer, a protection verdict (423) or a local
+                # failure leaves the budget intact, so the account keeps its one
+                # bounded idle login per credential version.
+                await idle_budget_store.mark_budget_spent(provider, credential_version)
             if outcome == "provider_blocked" and (
                 not recovery_attempt or background_submission_blocked
             ):

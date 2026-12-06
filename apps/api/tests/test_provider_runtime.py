@@ -18,6 +18,10 @@ from rail_waitlist.provider_account_management.application import (
     has_authenticated_provider_account,
     record_provider_protection_halt,
 )
+from rail_waitlist.provider_account_management.idle_login_budget import (
+    IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS,
+    MemoryIdleLoginBudgetStore,
+)
 from rail_waitlist.provider_account_management.models import auth_revision_micros
 from rail_waitlist.provider_account_management.protection_gate import provider_protection_halted
 from rail_waitlist.provider_account_management.runtime import (
@@ -3168,3 +3172,195 @@ def test_keepalive_due_is_korail_scoped_and_needs_a_verified_age() -> None:
     assert (
         ProviderRuntimePrewarmRegistry().session_keepalive_due(Provider.KORAIL, 10_000.0) is False
     )
+
+
+# ---------------------------------------------------------------------------
+# Option B (t_b74b7077): the bounded demand-less idle-login budget. The
+# 2026-12-06 redeploy restarted the runtime into a COLD adapter with zero
+# watches and stranded the account at not_checked for about 21 minutes
+# (17:30:29 -> 17:57:32 KST) because not_checked is not RECOVERABLE and the
+# demand gate was the only entry. These tests pin the finite replacement: one
+# demand-less submission per credential version, gated on a demand observation
+# within the last 24h, spent only on a real provider verdict.
+# ---------------------------------------------------------------------------
+
+
+async def test_idle_login_budget_admits_one_cold_not_checked_login_with_demand_history(
+    app, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    await _seed_account(app, auth_status="not_checked")
+    store = MemoryIdleLoginBudgetStore()
+    await store.record_demand_observed(Provider.KORAIL, 9)
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, 9) is True
+    admitted_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "rail_waitlist.provider_account_management.runtime"
+        and record.getMessage().startswith("Provider runtime idle login admitted")
+    ]
+    assert len(admitted_lines) == 1
+    match = re.fullmatch(
+        r"Provider runtime idle login admitted provider=korail credential_version=9 "
+        r"provider_call_id=([0-9a-f]{32})",
+        admitted_lines[0],
+    )
+    assert match is not None, admitted_lines
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+
+async def test_idle_login_budget_stays_spent_after_a_verdict_across_ticks(app, monkeypatch) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    store = MemoryIdleLoginBudgetStore()
+    await store.record_demand_observed(Provider.KORAIL, 9)
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+        assert await store.budget_spent(Provider.KORAIL, 9) is True
+
+    # The account loses its evidence again (the 2026-12-06 pattern: cold adapter,
+    # stored status back to not_checked). The spent budget must deny a second
+    # demand-less submission even from a fresh registry — the store outlives the
+    # process, so one credential version gets exactly one idle login.
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        account.last_auth_status = "not_checked"
+        await session.commit()
+    verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+    restarted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    _clear_backoff(restarted)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, restarted) == 0
+
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "not_checked"
+
+
+async def test_idle_login_budget_is_not_spent_by_a_protection_verdict(app, monkeypatch) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    store = MemoryIdleLoginBudgetStore()
+    await store.record_demand_observed(Provider.KORAIL, 9)
+    verifier = StubRuntimeVerifier(
+        outcomes={Provider.KORAIL: ProviderLoginVerificationOutcome.PROVIDER_BLOCKED},
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+
+    # 423 is the protection window's own signal, not a credential verdict: the
+    # budget stays intact so the one bounded idle login survives the block.
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, 9) is False
+
+
+async def test_idle_login_budget_denies_without_a_recent_demand_observation(
+    app, monkeypatch
+) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 0
+
+    assert verifier.prewarm_calls == []
+    assert await store.demand_observed_recently(Provider.KORAIL, 9) is False
+
+
+async def test_idle_login_budget_denies_when_the_observation_has_expired(app, monkeypatch) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    now = [1_000_000.0]
+    store = MemoryIdleLoginBudgetStore(clock=lambda: now[0])
+    await store.record_demand_observed(Provider.KORAIL, 9)
+    now[0] += IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS + 1
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 0
+
+    assert verifier.prewarm_calls == []
+
+
+async def test_idle_login_budget_records_demand_observed_on_live_demand(app, monkeypatch) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def live_demand(_factory, _provider):
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", live_demand)
+        assert await _tick(app, verifier, registry) == 1
+
+    # The observation is what makes a later demand-less tick eligible; without it
+    # the budget could never be spent (a cold account with no demand history).
+    assert await store.demand_observed_recently(Provider.KORAIL, 9) is True
+
+
+async def test_idle_login_budget_admits_fails_closed_on_every_condition() -> None:
+    store = MemoryIdleLoginBudgetStore()
+    await store.record_demand_observed(Provider.KORAIL, 9)
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def admits(provider, auth_status, halted, matching_ready, snapshot_blocked):
+        return await registry.idle_login_budget_admits(
+            provider,
+            9,
+            auth_status=auth_status,
+            halted=halted,
+            matching_ready=matching_ready,
+            snapshot_blocked=snapshot_blocked,
+        )
+
+    assert await admits(Provider.KORAIL, "not_checked", False, False, False) is True
+    assert await admits(Provider.SRT, "not_checked", False, False, False) is False
+    assert await admits(Provider.KORAIL, "authenticated", False, False, False) is False
+    assert await admits(Provider.KORAIL, "not_checked", True, False, False) is False
+    assert await admits(Provider.KORAIL, "not_checked", False, True, False) is False
+    assert await admits(Provider.KORAIL, "not_checked", False, False, True) is False
+    # A spent budget denies admission even with a fresh observation.
+    await store.mark_budget_spent(Provider.KORAIL, 9)
+    assert await admits(Provider.KORAIL, "not_checked", False, False, False) is False

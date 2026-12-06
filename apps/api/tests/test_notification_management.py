@@ -169,7 +169,18 @@ async def test_notification_management_service_preserves_encryption_and_outbox_c
     assert events[0].status is OutboxStatus.PENDING
 
 
-async def test_discord_mention_user_id_must_be_a_snowflake(db_engine) -> None:
+@pytest.mark.parametrize(
+    "mention_user_id",
+    [
+        "everyone",
+        "1234567890123456",
+        "123456789012345678901",
+        "１２３４５６７８９０１２３４５６７８",
+        "99999999999999999999",
+    ],
+    ids=["word", "16-digits", "21-digits", "fullwidth", "uint64-overflow"],
+)
+async def test_discord_mention_user_id_must_be_a_snowflake(db_engine, mention_user_id: str) -> None:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session:
         with pytest.raises(NotificationConfigError, match="mention"):
@@ -178,9 +189,31 @@ async def test_discord_mention_user_id_must_be_a_snowflake(db_engine) -> None:
                 FeatureNotificationChannelCreate(
                     kind=NotificationKind.DISCORD_WEBHOOK,
                     name="멘션 채널",
-                    config={"url": "https://8.8.8.8/hook", "mention_user_id": "everyone"},
+                    config={"url": "https://8.8.8.8/hook", "mention_user_id": mention_user_id},
                 ),
             )
+
+
+async def test_discord_mention_user_id_accepts_the_uint64_maximum(db_engine) -> None:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        channel = await create_notification_channel(
+            session,
+            FeatureNotificationChannelCreate(
+                kind=NotificationKind.DISCORD_WEBHOOK,
+                name="멘션 채널",
+                config={
+                    "url": "https://8.8.8.8/hook",
+                    "mention_user_id": "18446744073709551615",
+                },
+            ),
+        )
+        stored = secret_box.decrypt_dict(channel.config_ciphertext)
+
+    assert stored == {
+        "url": "https://8.8.8.8/hook",
+        "mention_user_id": "18446744073709551615",
+    }
 
 
 async def test_discord_mention_user_id_is_normalized_on_create(db_engine) -> None:

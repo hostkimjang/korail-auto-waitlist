@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from rail_waitlist import worker as worker_module
@@ -744,6 +746,263 @@ async def test_fallback_not_queued_without_transition_token(
         await delivery_module.deliver_pending_notifications()
 
         assert await session.scalar(_fallback_rows()) is None
+
+
+async def test_channel_sends_run_independently_when_one_channel_is_slow(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow web push must not hold up the other channels of the same batch."""
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    _configure_owner(app, monkeypatch)
+    created_at = datetime(2026, 8, 6, 2, 0, tzinfo=UTC)
+    slow_started = asyncio.Event()
+    slow_release = asyncio.Event()
+    finished_kinds: list[NotificationKind] = []
+
+    async def slow_web_push(kind, config, payload):
+        if kind is NotificationKind.WEB_PUSH:
+            slow_started.set()
+            await slow_release.wait()
+        finished_kinds.append(kind)
+
+    async def release_after_all_channels_start() -> None:
+        await asyncio.wait_for(slow_started.wait(), timeout=2.0)
+        await asyncio.sleep(0)
+        slow_release.set()
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", slow_web_push)
+
+    async with factory() as session:
+        session.add_all(
+            [
+                _make_channel("webpush-channel", NotificationKind.WEB_PUSH),
+                _make_channel("telegram-channel", NotificationKind.TELEGRAM),
+                _event(
+                    "webpush-channel",
+                    "webpush-event",
+                    message="webpush",
+                    created_at=created_at,
+                ),
+                _event(
+                    "telegram-channel",
+                    "telegram-event",
+                    message="telegram",
+                    created_at=created_at,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with factory() as session:
+        released = asyncio.create_task(release_after_all_channels_start())
+        try:
+            await delivery_module.deliver_pending_notifications()
+        finally:
+            await released
+
+        events = {
+            event.payload["message"]: event
+            for event in (await session.scalars(select(OutboxEvent))).all()
+        }
+        assert events["webpush"].status is OutboxStatus.SENT
+        assert events["telegram"].status is OutboxStatus.SENT
+
+    assert finished_kinds == [NotificationKind.TELEGRAM, NotificationKind.WEB_PUSH]
+
+
+async def test_fallback_reschedules_backed_off_original_instead_of_duplicating(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backed-off original is rescheduled to run now instead of queueing a copy."""
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    _configure_owner(app, monkeypatch)
+    created_at = datetime(2026, 8, 6, 2, 0, tzinfo=UTC)
+
+    async def failing_delivery(kind, config, payload):
+        raise NotificationDeliveryError("unreachable")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", failing_delivery)
+
+    async with factory() as session:
+        session.add_all(
+            [
+                _make_channel("discord-channel", NotificationKind.DISCORD_WEBHOOK),
+                _make_channel("telegram-channel", NotificationKind.TELEGRAM),
+                _dispatch_event(
+                    channel_id="discord-channel",
+                    watch_id="watch-1",
+                    transition_token="***",
+                    status="payment_required",
+                    created_at=created_at,
+                ),
+                _dispatch_event(
+                    channel_id="telegram-channel",
+                    watch_id="watch-1",
+                    transition_token="***",
+                    status="payment_required",
+                    created_at=created_at + timedelta(seconds=1),
+                ),
+            ]
+        )
+        await session.flush()
+        discord_original = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "discord-channel")
+        )
+        telegram_original = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "telegram-channel")
+        )
+        assert discord_original is not None and telegram_original is not None
+        discord_original.attempts = 4
+        telegram_original.attempts = 4
+        telegram_original.available_at = datetime.now(UTC) + timedelta(hours=1)
+        await session.commit()
+
+    async with factory() as session:
+        await delivery_module.deliver_pending_notifications()
+
+        discord_event = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "discord-channel")
+        )
+        telegram_event = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "telegram-channel")
+        )
+        assert discord_event is not None and telegram_event is not None
+        # The failed channel is terminal now; the backed-off copy of the same
+        # transition is rescheduled to run now instead of being duplicated.
+        assert discord_event.status is OutboxStatus.FAILED
+        assert telegram_event.status is OutboxStatus.PENDING
+        assert telegram_event.attempts == 4
+        assert _as_utc(telegram_event.available_at) <= datetime.now(UTC)
+        assert await session.scalar(_fallback_rows()) is None
+
+    async with factory() as session:
+        await delivery_module.deliver_pending_notifications()
+
+        telegram_event = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "telegram-channel")
+        )
+        assert telegram_event is not None
+        assert telegram_event.status is OutboxStatus.FAILED
+        assert telegram_event.attempts == 5
+        fallback = await session.scalar(_fallback_rows())
+        assert fallback is not None
+        assert fallback.aggregate_id == "discord-channel"
+        assert fallback.payload["delivery_fallback"] is True
+
+
+async def test_fallback_dedupe_race_keeps_the_batch_session_usable(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A duplicate fallback insert from a concurrent worker must not poison the commit."""
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    _configure_owner(app, monkeypatch)
+    created_at = datetime(2026, 8, 6, 2, 0, tzinfo=UTC)
+
+    async def failing_discord(kind, config, payload):
+        if kind is NotificationKind.DISCORD_WEBHOOK:
+            raise NotificationDeliveryError("discord_webhook_unreachable")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", failing_discord)
+
+    async def losing_insert(*args, **kwargs):
+        raise IntegrityError("insert into outbox_events", {}, ValueError("UNIQUE constraint"))
+
+    monkeypatch.setattr(delivery_module, "add_outbox_event", losing_insert)
+
+    async with factory() as session:
+        session.add_all(
+            [
+                _make_channel("discord-channel", NotificationKind.DISCORD_WEBHOOK),
+                _make_channel("telegram-channel", NotificationKind.TELEGRAM),
+                _dispatch_event(
+                    channel_id="discord-channel",
+                    watch_id="watch-1",
+                    transition_token="***",
+                    status="payment_required",
+                    created_at=created_at,
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await delivery_module.deliver_pending_notifications()
+
+        failed = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "discord-channel")
+        )
+        assert failed is not None
+        assert failed.status is OutboxStatus.PENDING
+        assert failed.attempts == 1
+        assert failed.last_error == "discord_webhook_unreachable"
+        # The savepoint rolled the losing insert back; the batch still committed.
+        assert await session.scalar(_fallback_rows()) is None
+
+
+async def test_fallback_skipped_when_original_is_still_deliverable(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PENDING original left outside the batch keeps its own retry instead of a copy."""
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    _configure_owner(app, monkeypatch)
+    created_at = datetime(2026, 8, 6, 2, 0, tzinfo=UTC)
+
+    async def failing_discord(kind, config, payload):
+        if kind is NotificationKind.DISCORD_WEBHOOK:
+            raise NotificationDeliveryError("discord_webhook_unreachable")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", failing_discord)
+
+    async with factory() as session:
+        session.add_all(
+            [
+                _make_channel("noise-channel", NotificationKind.WEB_PUSH),
+                _make_channel("discord-channel", NotificationKind.DISCORD_WEBHOOK),
+                _make_channel("telegram-channel", NotificationKind.TELEGRAM),
+                *[
+                    _event(
+                        "noise-channel",
+                        f"noise-event-{index}",
+                        message="noise",
+                        created_at=created_at - timedelta(minutes=1),
+                    )
+                    for index in range(49)
+                ],
+                _dispatch_event(
+                    channel_id="discord-channel",
+                    watch_id="watch-1",
+                    transition_token="***",
+                    status="payment_required",
+                    created_at=created_at,
+                ),
+                _dispatch_event(
+                    channel_id="telegram-channel",
+                    watch_id="watch-1",
+                    transition_token="***",
+                    status="payment_required",
+                    created_at=created_at + timedelta(seconds=1),
+                ),
+            ]
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await delivery_module.deliver_pending_notifications()
+
+        # The batch is capped at 50 events, so the telegram original stayed
+        # outside it: still PENDING and deliverable, therefore no fallback copy.
+        telegram_original = await session.scalar(
+            select(OutboxEvent).where(OutboxEvent.aggregate_id == "telegram-channel")
+        )
+        assert telegram_original is not None
+        assert telegram_original.status is OutboxStatus.PENDING
+        assert telegram_original.attempts == 0
+        fallbacks = list((await session.scalars(_fallback_rows())).all())
+        assert [fallback.aggregate_id for fallback in fallbacks] == ["noise-channel"]
 
 
 async def test_fallback_copy_failure_does_not_cascade(

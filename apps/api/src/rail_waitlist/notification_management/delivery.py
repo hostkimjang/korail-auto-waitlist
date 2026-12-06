@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -83,14 +84,29 @@ def _fallback_notification_key(channel_id: str, watch_id: str, transition_token:
     )
 
 
+def _stored_as_utc(value: datetime) -> datetime:
+    """Normalize a datetime read back from the store; SQLite round-trips drop tzinfo.
+
+    Stored instants are UTC by convention (the same assumption the deliverable query
+    makes in SQL), so a naive value is read as UTC instead of raising on comparison.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 async def _queue_time_critical_fallbacks(
-    session: AsyncSession, *, event: OutboxEvent, failed_channel_id: str
+    session: AsyncSession, *, event: OutboxEvent, failed_channel_id: str, now: datetime
 ) -> None:
     """Queue immediate copies of a failed time-critical notification on other channels.
 
     Channels that already own a pending or sent copy of the same transition keep their
-    copy; only channels without a deliverable copy receive a fallback event. The
-    fallback dedupe key makes repeated failures of the same event idempotent.
+    copy; only channels without a deliverable copy receive a fallback event. A channel
+    whose original is still in its exponential backoff is rescheduled to run now instead
+    of queueing a duplicate copy, so the fallback never leaves the batch with both
+    copies blocked. The fallback dedupe key makes repeated failures of the same event
+    idempotent; the insert runs inside a savepoint so a unique-constraint race with a
+    concurrent worker cannot poison the batch session.
     """
     group = _time_critical_fallback_group(event)
     if group is None:
@@ -112,7 +128,20 @@ async def _queue_time_critical_fallbacks(
                 == _original_notification_key(channel.id, watch_id, transition_token)
             )
         )
-        if original is not None and original.status in (OutboxStatus.PENDING, OutboxStatus.SENT):
+        if original is not None and original.status is OutboxStatus.SENT:
+            continue
+        if original is not None and original.status is OutboxStatus.PENDING:
+            if _stored_as_utc(original.available_at) <= now:
+                # The original is immediately deliverable; it carries the copy alone.
+                continue
+            # Reschedule a backed-off original to run now instead of queueing a
+            # duplicate copy that would deliver the same notification twice.
+            original.available_at = now
+            LOGGER.info(
+                "notification fallback rescheduled backed-off original: event_id=%s channel_id=%s",
+                original.id,
+                channel.id,
+            )
             continue
         fallback_key = _fallback_notification_key(channel.id, watch_id, transition_token)
         existing = await session.scalar(
@@ -121,21 +150,23 @@ async def _queue_time_critical_fallbacks(
         if existing is not None:
             continue
         try:
-            await add_outbox_event(
-                session,
-                aggregate_type="notification_channel",
-                aggregate_id=channel.id,
-                event_type="notification.dispatch_requested",
-                payload={
-                    **event.payload,
-                    "channel_id": channel.id,
-                    "delivery_fallback": True,
-                    "fallback_from_channel_id": failed_channel_id,
-                },
-                dedupe_key=fallback_key,
-            )
+            async with session.begin_nested():
+                await add_outbox_event(
+                    session,
+                    aggregate_type="notification_channel",
+                    aggregate_id=channel.id,
+                    event_type="notification.dispatch_requested",
+                    payload={
+                        **event.payload,
+                        "channel_id": channel.id,
+                        "delivery_fallback": True,
+                        "fallback_from_channel_id": failed_channel_id,
+                    },
+                    dedupe_key=fallback_key,
+                )
         except IntegrityError:
-            # A concurrent worker won the dedupe race; the event it created is equivalent.
+            # A concurrent worker won the dedupe race; the savepoint keeps the batch
+            # session usable and the log carries ids only, never payload or SQL.
             LOGGER.warning(
                 "notification fallback dedupe race: event_id=%s channel_id=%s",
                 event.id,
@@ -151,32 +182,73 @@ async def _queue_time_critical_fallbacks(
         )
 
 
+async def _attempt_channel_send(
+    channel: NotificationChannel, event: OutboxEvent
+) -> NotificationDeliveryError | None:
+    """Send one channel's copy; return the delivery error instead of raising it.
+
+    Independent sends let a slow channel (web push, in particular) run concurrently
+    with the others; the batch loop applies each result afterwards.
+    """
+    try:
+        try:
+            channel_config = secret_box.decrypt_dict(channel.config_ciphertext)
+        except RuntimeError as error:
+            raise NotificationDeliveryError("config_decrypt_failed") from error
+        await deliver_notification(channel.kind, channel_config, event.payload)
+    except NotificationDeliveryError as error:
+        return error
+    return None
+
+
 async def deliver_pending_notifications() -> int:
-    """Deliver one locked notification outbox batch and persist each result atomically."""
+    """Deliver one locked notification outbox batch, sending channels independently."""
 
     now = datetime.now(timezone.utc)
     async with SessionFactory() as session:
         events = list((await session.scalars(_pending_notification_events(now))).all())
+        attempts: list[tuple[OutboxEvent, NotificationChannel | None]] = [
+            (event, await session.get(NotificationChannel, event.aggregate_id)) for event in events
+        ]
+        sendable: list[tuple[int, OutboxEvent, NotificationChannel]] = [
+            (index, event, channel)
+            for index, (event, channel) in enumerate(attempts)
+            if channel is not None and channel.enabled
+        ]
+        send_results = await asyncio.gather(
+            *(_attempt_channel_send(channel, event) for _, event, channel in sendable),
+            return_exceptions=True,
+        )
+        results_by_index = dict(zip([index for index, _, _ in sendable], send_results, strict=True))
         delivered = 0
-        for event in events:
-            channel = await session.get(NotificationChannel, event.aggregate_id)
+
+        for index, (event, channel) in enumerate(attempts):
             if channel is None or not channel.enabled:
                 event.status = OutboxStatus.FAILED
                 event.processed_at = now
                 event.last_error = "channel_missing_or_disabled"
                 OUTBOX_DELIVERIES.labels("failed").inc()
                 await _queue_time_critical_fallbacks(
-                    session, event=event, failed_channel_id=event.aggregate_id
+                    session, event=event, failed_channel_id=event.aggregate_id, now=now
                 )
                 continue
             event.attempts += 1
-            try:
-                try:
-                    channel_config = secret_box.decrypt_dict(channel.config_ciphertext)
-                except RuntimeError as error:
-                    raise NotificationDeliveryError("config_decrypt_failed") from error
-                await deliver_notification(channel.kind, channel_config, event.payload)
-            except NotificationDeliveryError as error:
+            result = results_by_index[index]
+            if isinstance(result, NotificationDeliveryError):
+                error: NotificationDeliveryError | None = result
+            elif result is None:
+                error = None
+            else:
+                # An unexpected transport failure must roll the whole batch back so the
+                # worker retries it, matching the pre-concurrent behaviour.
+                raise result
+            if error is None:
+                event.status = OutboxStatus.SENT
+                event.processed_at = now
+                event.last_error = None
+                delivered += 1
+                OUTBOX_DELIVERIES.labels("sent").inc()
+            else:
                 # Never persist provider responses, URLs, tokens, or message bodies.
                 event.last_error = str(error)[:80]
                 if error.disable_channel:
@@ -196,14 +268,8 @@ async def deliver_pending_notifications() -> int:
                 # one fails; the fallback dedupe key keeps repeats of the same failure
                 # from queueing duplicate copies.
                 await _queue_time_critical_fallbacks(
-                    session, event=event, failed_channel_id=channel.id
+                    session, event=event, failed_channel_id=channel.id, now=now
                 )
-            else:
-                event.status = OutboxStatus.SENT
-                event.processed_at = now
-                event.last_error = None
-                delivered += 1
-                OUTBOX_DELIVERIES.labels("sent").inc()
         await session.commit()
         pending = await session.scalar(
             select(func.count())

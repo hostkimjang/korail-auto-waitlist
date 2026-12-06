@@ -1908,16 +1908,25 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   비활성 사유(`webpush_vapid_auth_failed`)만 되돌리고 404/410·400·관리자 비활성은 보존한다.
   재등록 뒤 도착한 낡은 결과는 `_channel_row_moved_during_send`가 감지해 새 구독의 스트릭·
   상태에 영향을 주지 않는다
-  (`tests/test_notification_delivery.py` 회귀 11건: 한도 도달 자동 비활성화, 중간 성공 리셋,
+  (`tests/test_notification_delivery.py` 회귀 12건: 한도 도달 자동 비활성화, 중간 성공 리셋,
   비활성화 후 재시도 0건, 같은 배치 성공+401 보존·재활성화, 성공 리셋의 실패 집계 선행,
   만료 채널 뒤이은 성공 보존, 재등록 뒤 낡은 실패(401) 무영향, 어드민 비활성 경쟁 성공 보존,
   재등록 뒤 낡은 만료(404) 무영향, 임계 뒤 영구 실패(404) 사유 승격, 임계 뒤 영구 실패(400)
-  사유 승격)
+  사유 승격, 조회~쓰기 창 안 재등록이 새 구독 보존)
 - [x] 임계 도달 뒤 영구 실패의 사유 승격: 같은 배치에서 임계 자동 비활성 뒤 404/410·400 영구
   실패가 도착하면 `disabled_reason`을 영구 카테고리로 승격하고 비활성을 유지한다 — 뒤이은
   성공은 SENT/attempts=1을 보존하되 되살리지 않고, 다음 배치에서 전송 0건
   (`channel_missing_or_disabled`). 영구 실패 분기(`error.disable_channel`)가 비활성 재확인
   (`not channel.enabled`) 앞에 와야 배치 내 선후와 무관하게 승격된다
+- [x] 별도 세션 경합 창 직렬화(#553): 비교 조회(`_channel_row_moved_during_send`, 행 잠금 없음)가
+  일치한 뒤~채널 상태 쓰기 전에 재등록이 커밋되면 PK만 쓰는 절대값 UPDATE가 구 구독의
+  `enabled=false`·스트릭·사유를 새 구독 식별자 위에 그대로 찍는다(격리 PostgreSQL 16 두 세션
+  재현). 채널 상태 쓰기 전부(임계 비활성·영구 사유 승격·성공 리셋/재활성화)를 조건부 갱신
+  `_apply_channel_state`(WHERE 식별자 컬럼 쌍 `web_push_device_key`+`config_ciphertext`)로
+  직렬화해 창 안에서 0행 no-op으로 만들고, 이벤트 결과 기록(attempts·last_error·SENT/FAILED)은
+  무관하게 보존한다. 결정적 검증: `tests/test_reread_race.py`(리드 #542 재현, 회귀로 커밋) +
+  `test_reregister_between_read_and_write_keeps_new_subscription`(SQLite 창 회귀) + 격리 PG
+  두 세션 시나리오(조건부 갱신 0행 vs 구 코드 PK-only 1행, 임시 DB)
 - [x] 어드민 계약: 채널 조회 응답에 `consecutive_failures`·`disabled_reason` 노출
   (`NotificationChannelRead`), 모델 컬럼 화이트리스트·기본값 단정 갱신
   (`tests/test_notification_channel_model_contract.py`)

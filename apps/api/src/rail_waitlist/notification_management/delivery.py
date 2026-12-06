@@ -4,9 +4,10 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from ..database import SessionFactory
 from ..domain import OutboxStatus
@@ -241,6 +242,34 @@ async def _channel_row_moved_during_send(
     return row is None or tuple(row) != before
 
 
+async def _apply_channel_state(
+    session: AsyncSession, channel: NotificationChannel, **values: object
+) -> bool:
+    """Write channel state only while the subscription identity still matches.
+
+    The comparison read above does not lock the row: a re-registration can commit
+    between that read and this write, and a plain primary-key UPDATE would then
+    stamp the old subscription's streak and reason onto the new subscription.
+    Keying the UPDATE on the identity columns turns that race into a no-op — the
+    event result is recorded either way — and syncing the committed values back
+    keeps this batch's own accumulation consistent for later events.
+    """
+    result = await session.execute(
+        update(NotificationChannel)
+        .where(
+            NotificationChannel.id == channel.id,
+            NotificationChannel.web_push_device_key == channel.web_push_device_key,
+            NotificationChannel.config_ciphertext == channel.config_ciphertext,
+        )
+        .values(**values)
+    )
+    if result.rowcount == 1:
+        for field, value in values.items():
+            set_committed_value(channel, field, value)
+        return True
+    return False
+
+
 async def deliver_pending_notifications() -> int:
     """Deliver one locked notification outbox batch, sending channels independently."""
 
@@ -300,14 +329,17 @@ async def deliver_pending_notifications() -> int:
                 # while a 404/410/400 disable (the subscription itself is gone) and an
                 # admin disable stay off — a raced success cannot resurrect them.
                 if not await _channel_row_moved_during_send(session, channel):
+                    values: dict[str, object] = {}
                     if channel.consecutive_failures:
-                        channel.consecutive_failures = 0
+                        values["consecutive_failures"] = 0
                     if (
                         not channel.enabled
                         and channel.disabled_reason == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
                     ):
-                        channel.enabled = True
-                        channel.disabled_reason = None
+                        values["enabled"] = True
+                        values["disabled_reason"] = None
+                    if values:
+                        await _apply_channel_state(session, channel, **values)
             else:
                 # Never persist provider responses, URLs, tokens, or message bodies.
                 event.last_error = str(error)[:80]
@@ -325,9 +357,12 @@ async def deliver_pending_notifications() -> int:
                     # send's result and promote the reason to the permanent category so
                     # a later success cannot revive the channel — success only revives
                     # the transient VAPID auth category.
-                    channel.enabled = False
-                    channel.disabled_reason = error.category
-                    channel_disabled = True
+                    channel_disabled = await _apply_channel_state(
+                        session,
+                        channel,
+                        enabled=False,
+                        disabled_reason=error.category,
+                    )
                 elif not channel.enabled:
                     # An earlier event in this batch already turned the channel off (the
                     # threshold on a transient category). This send really happened, so
@@ -339,17 +374,20 @@ async def deliver_pending_notifications() -> int:
                     # on every send can never recover; once the streak reaches the limit
                     # disable the channel and record the reason instead of retrying it
                     # forever.
-                    channel.consecutive_failures += 1
-                    if channel.consecutive_failures >= (WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT):
-                        channel.enabled = False
-                        channel.disabled_reason = error.category
+                    failures = channel.consecutive_failures + 1
+                    reached_limit = failures >= WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+                    values: dict[str, object] = {"consecutive_failures": failures}
+                    if reached_limit:
+                        values["enabled"] = False
+                        values["disabled_reason"] = error.category
+                    if await _apply_channel_state(session, channel, **values) and reached_limit:
                         channel_disabled = True
                         LOGGER.info(
                             "notification channel auto-disabled after consecutive failures:"
                             " channel_id=%s category=%s consecutive_failures=%s",
                             channel.id,
                             error.category,
-                            channel.consecutive_failures,
+                            failures,
                         )
                 if error.permanent or channel_disabled or event.attempts >= MAX_DELIVERY_ATTEMPTS:
                     event.status = OutboxStatus.FAILED

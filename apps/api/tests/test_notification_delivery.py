@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -942,6 +942,87 @@ async def test_late_expired_failure_does_not_touch_replaced_subscription(
     assert delivered == 0
     assert counter.results == ["failed"]
     assert gauge.values[-1] == 0
+
+
+async def test_reregister_between_read_and_write_keeps_new_subscription(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 리드 판정(#553): 비교 조회 일치 후~상태 쓰기 전 재등록이 커밋되는 창을 막는다.
+
+    헬퍼의 비교 조회는 행을 잠그지 않는다. 이 창에 재등록(별도 세션 커밋)이
+    끝나면 PK만 쓰는 절대값 UPDATE가 새 구독 식별자 위에 구 구독의
+    enabled=false·스트릭·영구 사유를 그대로 찍는다. 조건부 갱신(식별자 컬럼
+    기준)이 이를 no-op으로 만들어야 한다. 이벤트 결과 기록은 보존한다.
+    """
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "window phone", "window-old")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        channel.web_push_device_key = "window-old"
+        await session.commit()
+
+    fresh_config = secret_box.encrypt_dict({"device": "window-fresh"})
+
+    async def fail_with_vapid_auth(_kind, _config, _payload) -> None:
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_with_vapid_auth)
+
+    original_helper = delivery_module._channel_row_moved_during_send
+
+    async def helper_then_reregister(session, channel_obj):
+        moved = await original_helper(session, channel_obj)
+        if not moved:
+            # 비교 조회가 일치한 직후의 창: 재등록 세션이 커밋한 결과를 같은
+            # 트랜잭션 경계에 반영한다(별도 세션 커밋과 동일한 효과).
+            await session.execute(
+                text(
+                    "UPDATE notification_channels"
+                    " SET config_ciphertext = :cfg,"
+                    " web_push_device_key = :device_key,"
+                    " enabled = 1, consecutive_failures = 0, disabled_reason = NULL"
+                    " WHERE id = :cid"
+                ),
+                {
+                    "cfg": fresh_config,
+                    "device_key": "window-fresh",
+                    "cid": channel_obj.id,
+                },
+            )
+        return moved
+
+    monkeypatch.setattr(delivery_module, "_channel_row_moved_during_send", helper_then_reregister)
+
+    event_id = await _send_one_event(factory, channel_id, "window", now)
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        event = await session.get(OutboxEvent, event_id)
+        assert channel is not None
+        # 새 구독이 구 구독의 임계 결과로 비활성화되거나 스트릭·사유가 바뀌지 않는다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+        assert secret_box.decrypt_dict(channel.config_ciphertext) == {"device": "window-fresh"}
+        assert channel.web_push_device_key == "window-fresh"
+        # 이벤트는 새 구독으로 재시도되도록 백오프 대기한다(결과 기록은 보존).
+        assert event is not None
+        assert event.status is OutboxStatus.PENDING
+        assert event.attempts == 1
+        assert event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert _as_utc(event.available_at) > now
+    assert delivered == 0
+    assert counter.results == []
+    assert gauge.values[-1] == 1
 
 
 @pytest.mark.parametrize(

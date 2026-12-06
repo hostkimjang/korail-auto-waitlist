@@ -1207,9 +1207,11 @@ provider_access_restricted|cooldown_store_unavailable> retry_after_seconds=N pro
 1줄이 남고, 같은 홀드가 유지되는 동안 예열이 발송 전에 거부될 때는
 `Provider runtime login gate rejected provider=... gate=<provider_cooldown|prewarm_backoff|
 prewarm_in_flight> reason=... remaining_seconds=N`이 상태 전환당 정확히 1회 남는다(같은 마감 시각에 대한
-반복 틱은 침묵하고, 홀드가 연장·교체되면 새 전환으로 다시 1회). keepalive due 라인과 defer 라인은 같은
-`provider_call_id`를 나눠 가져 차단된 시도를 추적할 수 있다. 관리자 전용
-`GET /api/v1/provider-runtime-status` 응답에는 계정별 `login_gate` 필드가 추가됐다: 지금 재시도를 막는
+반복 틱은 침묵하고, 홀드가 연장·교체되면 새 전환으로 다시 1회). 같은 홀드가 1시간 넘게 잔류하면
+`Provider runtime login gate hold heartbeat provider=... gate=... reason=... remaining_seconds=N`가
+시간당 1회 "아직 차단 중"과 갱신된 잔여 시간을 남긴다(t_f6bce164 — 관측 전용, 판정·부하 무변경).
+keepalive due 라인과 defer 라인은 같은 `provider_call_id`를 나눠 가져 차단된 시도를 추적할 수 있다.
+관리자 전용 `GET /api/v1/provider-runtime-status` 응답에는 계정별 `login_gate` 필드가 추가됐다: 지금 재시도를 막는
 게이트 이름(`provider_cooldown`·`prewarm_backoff`·`prewarm_in_flight`), 사유 토큰, 재시도 허용까지 남은
 초수(API 프로세스 기준), 차단된 시도의 `provider_call_id`(쿨다운 게이트만)를 담고 게이트가 열리면
 `null`이다 — 어댑터 조회가 죽은 경우에도 이 필드는 유지된다. maintain 루프는 첫 틱과 그 뒤 1시간 주기로

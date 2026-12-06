@@ -129,6 +129,12 @@ class ProviderRuntimePrewarmRegistry:
     LOCAL_FAILURE_OUTCOMES = frozenset({"failed", "not_checked"})
     KORAIL_SESSION_KEEPALIVE_MIN_SECONDS = 300
     KORAIL_SESSION_KEEPALIVE_MAX_SECONDS = 3600
+    # Hourly heartbeat while the same admission hold repeats (t_f6bce164). The
+    # rejection marker keys on the deadline and goes silent, so a long hold like
+    # the 24h cooldown would otherwise leave no trace for hours (t_e2dc8d7a's
+    # 7.3h silence window). Observability only: no admission decision, provider
+    # call, or policy depends on it.
+    PREWARM_HOLD_HEARTBEAT_INTERVAL_SECONDS = 3600.0
 
     outcomes: dict[Provider, RailProviderAuthStatus] = field(default_factory=dict)
     # provider -> (auth revision, attempts started, provider verdicts observed)
@@ -151,6 +157,10 @@ class ProviderRuntimePrewarmRegistry:
     # provider -> (gate, deadline) of the last admission-rejection line, so a 10-second
     # tick logs one line per state transition instead of one per tick (t_8754df0e).
     logged_prewarm_rejections: dict[Provider, tuple[str, float]] = field(default_factory=dict)
+    # provider -> loop time of the current hold's last report (its first rejection
+    # line, or the most recent heartbeat); the next heartbeat is due one interval
+    # after this (t_f6bce164). Pure observability: admission never reads this.
+    prewarm_hold_heartbeat_at: dict[Provider, float] = field(default_factory=dict)
     # provider -> persisted auth revision whose own keepalive login got a protection verdict
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
         default_factory=dict
@@ -410,14 +420,18 @@ class ProviderRuntimePrewarmRegistry:
 
         The marker keys on the gate's deadline, so repeating ticks against the same
         hold stay silent while an extended or replaced hold counts as a new transition.
-        Only provider values, gate names, closed cooldown reason tokens, and integer
-        seconds cross this line.
+        While the same hold persists, `_log_prewarm_hold_heartbeat` adds at most one
+        line per hour so a long hold stays observable (t_f6bce164). Only provider
+        values, gate names, closed cooldown reason tokens, and integer seconds cross
+        this line.
         """
 
         marker = (gate, -1.0 if deadline is None else deadline)
         if self.logged_prewarm_rejections.get(provider) == marker:
+            self._log_prewarm_hold_heartbeat(provider, gate, deadline, now)
             return
         self.logged_prewarm_rejections[provider] = marker
+        self.prewarm_hold_heartbeat_at[provider] = now
         reason = (
             self.provider_login_gate_details.get(provider, (None, None, 0.0))[0]
             if gate == "provider_cooldown"
@@ -425,6 +439,37 @@ class ProviderRuntimePrewarmRegistry:
         )
         LOGGER.info(
             "Provider runtime login gate rejected provider=%s gate=%s reason=%s "
+            "remaining_seconds=%s",
+            provider.value,
+            gate,
+            "unknown" if reason is None else reason,
+            "unknown" if deadline is None else max(0, int(deadline - now)),
+        )
+
+    def _log_prewarm_hold_heartbeat(
+        self, provider: Provider, gate: _LoginGateName, deadline: float | None, now: float
+    ) -> None:
+        """Log the still-blocking hold at most once per hour while repeats stay silent.
+
+        The rejection marker keeps repeated ticks against one hold quiet
+        (t_8754df0e); a 24h cooldown would otherwise leave no trace for hours
+        (t_f6bce164). Every interval the hold persists, one line reports that it
+        still blocks, with the updated remaining seconds. Same wire format as the
+        rejection line: provider values, gate names, closed cooldown reason tokens,
+        and integer seconds only - never the provider call id or any secret.
+        """
+
+        since = self.prewarm_hold_heartbeat_at.get(provider)
+        if since is None or now - since < self.PREWARM_HOLD_HEARTBEAT_INTERVAL_SECONDS:
+            return
+        self.prewarm_hold_heartbeat_at[provider] = now
+        reason = (
+            self.provider_login_gate_details.get(provider, (None, None, 0.0))[0]
+            if gate == "provider_cooldown"
+            else None
+        )
+        LOGGER.info(
+            "Provider runtime login gate hold heartbeat provider=%s gate=%s reason=%s "
             "remaining_seconds=%s",
             provider.value,
             gate,
@@ -465,6 +510,7 @@ class ProviderRuntimePrewarmRegistry:
             return False
         self.prewarm_in_flight.add(provider)
         self.logged_prewarm_rejections.pop(provider, None)
+        self.prewarm_hold_heartbeat_at.pop(provider, None)
         return True
 
     def defer_prewarm(
@@ -542,6 +588,7 @@ class ProviderRuntimePrewarmRegistry:
             self.provider_deferred_until.pop(provider, None)
             self.provider_login_gate_details.pop(provider, None)
             self.logged_prewarm_rejections.pop(provider, None)
+            self.prewarm_hold_heartbeat_at.pop(provider, None)
             self.background_protection_stages.pop(provider, None)
             self.clear_protection_halt(provider)
             return
@@ -590,6 +637,7 @@ class ProviderRuntimePrewarmRegistry:
         self.provider_deferred_until.pop(provider, None)
         self.provider_login_gate_details.pop(provider, None)
         self.logged_prewarm_rejections.pop(provider, None)
+        self.prewarm_hold_heartbeat_at.pop(provider, None)
         self.prewarm_retry_state.pop(provider, None)
         self.provider_submission_failures.pop(provider, None)
         self.auth_revision_attempts.pop(provider, None)

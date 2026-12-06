@@ -1022,6 +1022,91 @@ async def test_24h_cooldown_hold_blocks_keepalive_prewarm_but_not_the_loop(app) 
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
 
 
+async def test_24h_cooldown_hold_logs_hourly_heartbeat_while_blocked(app, caplog) -> None:
+    # t_f6bce164: same 24h hold as the t_e2dc8d7a reproduction above. The first
+    # gated tick logs its rejection line and starts the hourly mark; while the
+    # hold persists, at most one "still blocked" heartbeat line per hour keeps
+    # the silence window observable without per-tick noise. No real login; the
+    # adapter reply is a cooldown stub.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="auth_required")
+    snapshot_calls = 0
+
+    class CountingVerifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider: Provider) -> ProviderSessionRuntimeSnapshot:
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            return await super().session_snapshot(provider)
+
+    verifier = CountingVerifier(
+        verifications={
+            Provider.KORAIL: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED,
+                failure_kind="provider_cooldown",
+                cooldown_reason="provider_unavailable",
+                retry_after_seconds=86400,  # ladder step3 cap: the 24h hold
+            )
+        },
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    def heartbeats() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "hold heartbeat" in record.getMessage()
+        ]
+
+    # Tick 1 admits the probe once; the cooldown verdict defers it 24h.
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+        == 0
+    )
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+
+    # The first gated tick logs the transition rejection and starts the mark.
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+        == 0
+    )
+    assert registry.logged_prewarm_rejections.get(Provider.KORAIL, ("", 0.0))[0] == (
+        "provider_cooldown"
+    )
+    assert registry.prewarm_hold_heartbeat_at[Provider.KORAIL] > 0.0
+    assert heartbeats() == []
+
+    # Simulate one hour of the same hold without waiting: backdate the mark by
+    # one interval plus a tick, so the next real tick is due for its heartbeat.
+    registry.prewarm_hold_heartbeat_at[Provider.KORAIL] = (
+        asyncio.get_running_loop().time()
+        - ProviderRuntimePrewarmRegistry.PREWARM_HOLD_HEARTBEAT_INTERVAL_SECONDS
+        - 1.0
+    )
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+        == 0
+    )
+    assert len(heartbeats()) == 1
+    heartbeat = heartbeats()[0]
+    assert "provider=korail" in heartbeat
+    assert "gate=provider_cooldown" in heartbeat
+    assert "reason=provider_unavailable" in heartbeat
+    remaining = int(heartbeat.split("remaining_seconds=")[1])
+    assert 86300 <= remaining <= 86400  # the hold's own remaining time, still ~24h
+    # The heartbeat only observes the gate: no extra provider call, loop alive.
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert snapshot_calls > 2
+
+    # Within the next hour the same hold stays quiet again.
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+        == 0
+    )
+    assert len(heartbeats()) == 1
+
+
 def test_provider_deferred_deadline_survives_generation_change_without_advancing_failure() -> None:
     registry = ProviderRuntimePrewarmRegistry()
     registry.defer_prewarm(Provider.KORAIL, retry_after_seconds=900, now=1000)
@@ -1138,6 +1223,89 @@ def test_prewarm_gate_rejections_log_once_per_state_transition(caplog) -> None:
     assert not other.begin_prewarm(Provider.KORAIL, 9, now=1001.0)
     assert "gate=prewarm_backoff" in rejections()[-1]
     assert "provider=korail" in rejections()[-1]
+
+
+def test_prewarm_hold_heartbeat_logs_hourly_while_the_same_hold_persists(caplog) -> None:
+    # t_f6bce164: the rejection marker keys on the deadline and goes silent, so a
+    # long hold like the 24h cooldown would otherwise leave no trace for hours
+    # (t_e2dc8d7a's 7.3h silence window). While the same hold persists, add at
+    # most one "still blocked" line per hour with the updated remaining seconds -
+    # observability only, no admission decision changes.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=86400,
+        now=0.0,
+        reason="provider_unavailable",
+        provider_call_id=new_log_id(),
+    )
+
+    def heartbeats() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "hold heartbeat" in record.getMessage()
+        ]
+
+    def rejections() -> list[str]:
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if "login gate rejected" in record.getMessage()
+        ]
+
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=10.0)
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=2000.0)
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=3599.0)
+    # Under the hourly mark from the first rejection line (t=10.0): still silent.
+    assert len(rejections()) == 1
+    assert heartbeats() == []
+
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=3610.0)
+    assert len(heartbeats()) == 1
+    heartbeat = heartbeats()[0]
+    assert "provider=korail" in heartbeat
+    assert "gate=provider_cooldown" in heartbeat
+    assert "reason=provider_unavailable" in heartbeat
+    assert "remaining_seconds=82790" in heartbeat  # 86400 - 3610
+
+    # Within the hour after the heartbeat: still silent.
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=7000.0)
+    assert len(heartbeats()) == 1
+
+    # The next hour brings the next heartbeat with the updated remaining seconds.
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=7211.0)
+    assert len(heartbeats()) == 2
+    assert "remaining_seconds=79189" in heartbeats()[1]  # 86400 - 7211
+
+    # The old hold expired at 86400: admission succeeds, and a new 24h hold
+    # starts its own transition line and hour mark.
+    assert registry.begin_prewarm(Provider.KORAIL, 9, now=86401.0)
+    registry.finish_prewarm(Provider.KORAIL, 9, outcome="authenticated", now=86401.0)
+    registry.defer_prewarm(
+        Provider.KORAIL,
+        retry_after_seconds=86400,
+        now=86401.0,
+        reason="provider_access_restricted",
+        provider_call_id=new_log_id(),
+    )
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=86402.0)
+    assert len(rejections()) == 2  # one transition line per hold, heartbeats excluded
+    assert len(heartbeats()) == 2  # the new hold has not reached its hour mark
+    assert registry.prewarm_hold_heartbeat_at[Provider.KORAIL] == 86402.0
+
+    # One hour into the new hold, its own heartbeat reports the new remaining time.
+    assert not registry.begin_prewarm(Provider.KORAIL, 9, now=90003.0)
+    assert len(heartbeats()) == 3
+    assert "reason=provider_access_restricted" in heartbeats()[2]
+    assert "remaining_seconds=82798" in heartbeats()[2]  # 172801 - 90003
+
+    # Secrets and call ids never cross the heartbeat line either.
+    serialized = "\n".join(heartbeats())
+    assert "test-password" not in serialized
+    assert "1234567890" not in serialized
+    assert "provider_call_id" not in serialized
 
 
 async def test_provider_cooldown_defer_logs_gate_reason_and_call_id_once(app, caplog) -> None:

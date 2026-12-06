@@ -1075,6 +1075,7 @@ async def test_payment_follow_up_exact_issued_ticket_overrides_stale_pending_det
 
     assert evidence.source == "korail-issued-ticket-list"
     assert evidence.issued_ticket_exact_match is True
+    assert evidence.session_attested is True
     assert result.outcome is ReservationConfirmationOutcome.CONFIRMED_PAID
     assert result.payment_deadline is None
     assert result.official_handoff_url is None
@@ -1282,10 +1283,11 @@ async def test_payment_follow_up_uses_fresh_unpaid_list_after_no_issued_match(
 @pytest.mark.parametrize(
     "issued_snapshot",
     [
-        issued_ticket_list_snapshot(malformed_card_count=1),
+        issued_ticket_list_snapshot(exact_issued_ticket(), malformed_card_count=1),
         issued_ticket_list_snapshot(exact_issued_ticket(), exact_issued_ticket()),
         issued_ticket_list_snapshot(exact_issued_ticket(train_number="0047")),
         issued_ticket_list_snapshot(
+            exact_issued_ticket(),
             url="https://www.korail.com/ticket/reservation/list",
         ),
     ],
@@ -1300,11 +1302,10 @@ async def test_payment_follow_up_does_not_accept_unpaid_absence_after_unsafe_iss
     )
     target = paid_follow_up_target()
 
-    result = normalize_korail_same_session_detail(
-        target,
-        await client.read_reservation_detail(target),
-    )
+    evidence = await client.read_reservation_detail(target)
+    result = normalize_korail_same_session_detail(target, evidence)
 
+    assert evidence.session_attested is False
     assert result.outcome is ReservationConfirmationOutcome.INCONCLUSIVE
     duplicate_exact = len(issued_snapshot.tickets) > 1
     assert result.diagnostic_code is (

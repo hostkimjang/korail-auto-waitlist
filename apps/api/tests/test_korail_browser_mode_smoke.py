@@ -36,11 +36,13 @@ def test_browser_image_uses_an_isolated_python_environment() -> None:
         executable = shutil.which(command)
         assert executable is not None
         assert Path(executable).is_relative_to(environment / "bin")
+        # 30s covers image cold start and transient xdist CPU contention
+        # (card t_e5c1bb1e: one full run timed out at 10s on this call).
         subprocess.run(
             [executable, "--version"],
             check=True,
             capture_output=True,
-            timeout=10,
+            timeout=30,
         )
 
 

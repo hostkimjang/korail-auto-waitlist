@@ -1908,10 +1908,16 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   비활성 사유(`webpush_vapid_auth_failed`)만 되돌리고 404/410·400·관리자 비활성은 보존한다.
   재등록 뒤 도착한 낡은 결과는 `_channel_row_moved_during_send`가 감지해 새 구독의 스트릭·
   상태에 영향을 주지 않는다
-  (`tests/test_notification_delivery.py` 회귀 9건: 한도 도달 자동 비활성화, 중간 성공 리셋,
+  (`tests/test_notification_delivery.py` 회귀 11건: 한도 도달 자동 비활성화, 중간 성공 리셋,
   비활성화 후 재시도 0건, 같은 배치 성공+401 보존·재활성화, 성공 리셋의 실패 집계 선행,
   만료 채널 뒤이은 성공 보존, 재등록 뒤 낡은 실패(401) 무영향, 어드민 비활성 경쟁 성공 보존,
-  재등록 뒤 낡은 만료(404) 무영향)
+  재등록 뒤 낡은 만료(404) 무영향, 임계 뒤 영구 실패(404) 사유 승격, 임계 뒤 영구 실패(400)
+  사유 승격)
+- [x] 임계 도달 뒤 영구 실패의 사유 승격: 같은 배치에서 임계 자동 비활성 뒤 404/410·400 영구
+  실패가 도착하면 `disabled_reason`을 영구 카테고리로 승격하고 비활성을 유지한다 — 뒤이은
+  성공은 SENT/attempts=1을 보존하되 되살리지 않고, 다음 배치에서 전송 0건
+  (`channel_missing_or_disabled`). 영구 실패 분기(`error.disable_channel`)가 비활성 재확인
+  (`not channel.enabled`) 앞에 와야 배치 내 선후와 무관하게 승격된다
 - [x] 어드민 계약: 채널 조회 응답에 `consecutive_failures`·`disabled_reason` 노출
   (`NotificationChannelRead`), 모델 컬럼 화이트리스트·기본값 단정 갱신
   (`tests/test_notification_channel_model_contract.py`)
@@ -1923,6 +1929,10 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
 - [x] 배포 순서: migration 서비스가 `alembic upgrade head`로 먼저 실행되고 api·worker가
   `service_completed_successfully`로 뒤따른다(compose `depends_on`) — OPERATIONS의 "기동 시
   자동 적용" 문구와 업데이트 절차(전체 서비스를 같은 revision으로 재생성)와 정합
+- [x] 구버전 쓰기 호환성(왕복 항목과 분리): 0044 창(컬럼 추가 후 서버 기본값 제거 상태)에서
+  구버전 코드의 채널 INSERT는 `consecutive_failures`의 NOT NULL·서버 기본값 부재로 실패한다 —
+  마이그레이션과 코드 갱신을 한 번의 배포로 끝내고, 복귀 시에는 이전 리비전 전체 서비스를
+  재생성해야 한다(마이그레이션만 0043으로 되돌리고 신버전 코드를 유지하는 부분 복귀 불가)
 - [ ] 배포 후 실 운영 확인: 기존에 401/403이 반복되던 실패 구독이 연속 10회 후 자동
   비활성화되고 `disabled_reason`=`webpush_vapid_auth_failed`로 남는지 운영 로그에서 확인
   (t_25aaa462 시점 미관측 — 운영 확인 항목으로 유지)

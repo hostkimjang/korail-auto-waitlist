@@ -319,15 +319,20 @@ async def deliver_pending_notifications() -> int:
                     # the event outcome only and leave the current subscription's streak
                     # and state alone.
                     pass
-                elif not channel.enabled:
-                    # An earlier event in this batch already turned the channel off (404
-                    # or the threshold). This send really happened, so keep its result
-                    # and stop retrying immediately instead of counting a streak on a
-                    # channel that is already retired.
-                    channel_disabled = True
                 elif error.disable_channel:
+                    # A permanent failure retires the channel even when an earlier event
+                    # in this batch already disabled it on the threshold: keep this
+                    # send's result and promote the reason to the permanent category so
+                    # a later success cannot revive the channel — success only revives
+                    # the transient VAPID auth category.
                     channel.enabled = False
                     channel.disabled_reason = error.category
+                    channel_disabled = True
+                elif not channel.enabled:
+                    # An earlier event in this batch already turned the channel off (the
+                    # threshold on a transient category). This send really happened, so
+                    # keep its result and stop retrying immediately instead of counting
+                    # a streak on a channel that is already retired.
                     channel_disabled = True
                 elif error.category == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY:
                     # 401/403 stay transient on their own, but a subscription rejected

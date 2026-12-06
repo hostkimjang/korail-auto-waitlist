@@ -1065,6 +1065,21 @@ credential_version=N provider_call_id=<32자 hex>` 1줄이 제출 전에 남고(
 TTL로 소멸한다. 동기는 2026-12-06 17:36 재배포 재기동 뒤 cold+수요 0에서
 `not_checked` 정체가 약 21분간 이어지고 수동 prewarm 1회로 복구된 사건이다(리드 채증).
 
+감시 크론(435a48e9c4ee, 매 60분)은 옵션B가 덮지 못하는 정체를 함께 본다(t_99e1a451 — 같은 정체
+사건 후속): KORAIL 계정 행의 `last_auth_status='not_checked'`이고 행 개정 경과(`updated_at` 기준 —
+정체 중에는 행에 쓰기가 없어 강등 시점 경과와 같다)가 24시간을 초과하고, 수요 0(keepalive 수요
+게이트와 동일 정의 — `RESERVE_ONCE_BEFORE_PAYMENT` 정책 또는 `auth_required` 상태의 활성 감시)이며,
+옵션B 지출 마커가 부재하면 `not_checked` 정체로 판정한다. 임계 24시간은 수요 관찰 마커 TTL(24시간)·
+보호 계단 캡(24시간)과 같은 기준을 쓴다 — 24시간 수요 이력이 없는 계정은 옵션B 자격이 없고, 근거
+경로는 현재 세대의 READY 어댑터 스냅샷을 요구하므로 복구 경로 셋이 모두 닫힌 상태라 수동 개입으로만
+회복된다(감시 크론은 읽기 전용이라 경고만 하고 복구하지는 않는다). 경고는 1줄 —
+`⚠️ [정체] not_checked 정체 — 경과 <시간>h, 수요 0, 예산 마커 부재` — 계정 식별자와 로그 원문을
+싣지 않는다(마스킹 규칙). 판정은 읽기 전용 스크립트 `scripts/check-provider-stagnation.sh`가 한다
+(psql/redis-cli로 모은 값을 인자로 받고 쓰기는 하지 않으며, 출트는 `STAGNANT <시간>` 또는 `OK`) —
+계약 회귀는 `scripts/test-check-provider-stagnation.sh`(`make verify-ops`)가 mock 런타임 상태로
+고정한다. 기존 동결 재발 판정(15분 신선도)은 무손상으로 유지하고, 정체 경고(1줄)와 동결 재발
+보고(3줄)가 모두 성립하면 둘 다 보고한다.
+
 코레일 서버는 로컬 재사용 기한(최대 7200초)보다 먼저 유휴 로그인 세션을 만료시킵니다. 11월 2일 재시작 직후
 약 1시간 반 미사용 세션의 `loginCheck`가 `outcome=logged_out`이었고, 밤사이 약 110분 주기 갱신 6회도 모두
 실제 로그인 제출로 끝났습니다. 그래서 API 세션 관리자는 `KORAIL_SESSION_KEEPALIVE_SECONDS`(기본 300초,

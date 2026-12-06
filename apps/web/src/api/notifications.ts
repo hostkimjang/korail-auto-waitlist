@@ -289,13 +289,69 @@ function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
 }
 
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
 async function webPushDeviceKey(endpoint: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(endpoint),
   );
-  const base64 = btoa(String.fromCharCode(...new Uint8Array(digest)));
-  return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return toBase64Url(new Uint8Array(digest));
+}
+
+type SubscriptionPublicKeyComparison = "match" | "mismatch" | "unknown";
+
+/**
+ * 구독에 저장된 VAPID 키와 서버 현재 공개키를 정규화된 base64url 문자열로
+ * 비교한다. 키 값을 읽을 수 없으면 "unknown"으로 강등해 호출자가 재구독을
+ * 강요하지 않도록 한다(fail-open).
+ */
+function compareSubscriptionPublicKey(
+  subscription: PushSubscription,
+  normalizedServerKey: string,
+): SubscriptionPublicKeyComparison {
+  const applicationServerKey = subscription.options?.applicationServerKey;
+  if (applicationServerKey == null) return "unknown";
+  try {
+    return toBase64Url(new Uint8Array(applicationServerKey)) === normalizedServerKey
+      ? "match"
+      : "mismatch";
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * 재설치로 서버 VAPID 공개키가 재생성되면 낡은 키의 기존 구독이 발송마다
+ * 401/403을 반복한다. 키가 다르면 unsubscribe 후 서버 키로 재구독하고,
+ * 비교할 수 없으면(fail-open) 현행 구독을 유지해 발송 시도는 계속한다.
+ */
+async function resolveBrowserPushSubscription(
+  registration: ServiceWorkerRegistration,
+  serverPublicKey: string,
+): Promise<PushSubscription> {
+  const serverKey = fromBase64Url(serverPublicKey);
+  const existing = await registration.pushManager.getSubscription();
+  if (existing === null) {
+    return registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: serverKey,
+    });
+  }
+  const comparison = compareSubscriptionPublicKey(existing, toBase64Url(serverKey));
+  if (comparison !== "mismatch") return existing;
+  await existing.unsubscribe();
+  return registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: serverKey,
+  });
 }
 
 export async function connectBrowserPush(
@@ -317,11 +373,7 @@ export async function connectBrowserPush(
   const existingRegistration = await navigator.serviceWorker.getRegistration();
   if (!existingRegistration) await navigator.serviceWorker.register("/sw.js");
   const registration = await waitForServiceWorkerRegistration();
-  const subscription = await registration.pushManager.getSubscription()
-    ?? await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: fromBase64Url(publicKey),
-    });
+  const subscription = await resolveBrowserPushSubscription(registration, publicKey);
   const payload = {
     name,
     config: { subscription_info: JSON.stringify(subscription.toJSON()) },

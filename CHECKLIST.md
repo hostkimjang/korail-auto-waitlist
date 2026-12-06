@@ -1031,7 +1031,7 @@
 - [ ] OCI 운영 서버의 제한적 `umask`에서도 Git 갱신 파일을 비루트 컨테이너가 읽도록 배포 전 tracked 권한 자동 정규화
 - [x] API 검증 진입점의 Python 3.12·고정 lock·test/browser 의존성 고정과 Make·Bash·PowerShell 품질 gate 일치
 - [x] Windows PowerShell 5.1 호환 필수 비밀값 생성 절차에서 다섯 값의 이름·고유성·48바이트 길이 검증
-- [x] Web Push VAPID Docker 생성 명령의 P-256 키 쌍 검증과 subject·키 보존·교체 시 재구독·HTTPS 조건 문서화
+- [x] Web Push VAPID 키 관리(생성·보존·교체): 시크릿 재생성(재설치·복구·회전) 시 전 구독 무효화 및 재구독 필요성 명시, 증상(webpush_vapid_auth_failed 반복) 및 조치(대시보드 재연결) 절차 확인. HTTPS 조건 포함.
 - [x] 효과 없는 KORAIL accountless 설정·앱 조립 제거와 browser sidecar HTTP client 기능 owner 분리
 - [x] KORAIL browser adapter service의 route/runtime 정책 분리 완료와 top-level ASGI composition root·Docker entrypoint 유지 계약 고정
 - [x] KORAIL browser companion HTTP/UoW와 read-only snapshot overlay owner 분리, canonical consumer·legacy import/pickle 호환 보존

@@ -823,8 +823,9 @@ production sidecar의 `/readyz`는 브라우저 준비 상태뿐 아니라 공�
 같은 시각에는 보호 이유를 우선합니다. 실제 로그인 5xx는 최대 세 단계 300→600→900초, 조회의 공식
 서버 오류는 최소 300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하되
 KORAIL 공통 대기(로그인·조회·예약 공유)의 보호·레이트리밋 판정마다 6시간→12시간→24시간 상승 하한을
-적용합니다. 같은 운영사 호출 이벤트는 최대 한 단계만 상승하며, 이벤트 내 중복 판정은 `provider_call_id`로
-dedupe하고 더 긴 대기 시간만 병합합니다. 승격 단계는 고정 key `rail-waitlist:korail:protection-escalation:v1`(TTL 7일)에 영속돼 재시작을
+적용합니다. 로그인·조회·예약 진입점은 운영사 호출 한 건마다 `provider_call_id`를 각각 바인딩하므로 같은
+호출에 도달하는 중복 판정은 최대 한 단계만 상승하고 이미 상승한 단계를 내리지 않으며, `provider_call_id`
+dedupe로 더 긴 대기 시간만 병합합니다. 승격 단계는 고정 key `rail-waitlist:korail:protection-escalation:v1`(TTL 7일)에 영속돼 재시작을
 견디고, 새 공식 인증 성공만 리셋합니다(조회 성공은 리셋하지 않습니다). 호출
 제한은 `SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`(기본 300초)를 적용하며 기존의 더 긴 대기를 줄이지
 않습니다. 예전의 900초 하한은 사용하지 않습니다. 새 공식

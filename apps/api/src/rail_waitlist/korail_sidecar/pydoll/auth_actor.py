@@ -11,6 +11,12 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
+from ...provider_call_context import (
+    bind_provider_call_id as _bind_provider_call_id,
+)
+from ...provider_call_context import (
+    new_log_id as _new_log_id,
+)
 from ..browser_contracts import (
     BrowserProtectionDetected,
     BrowserRateLimited,
@@ -496,10 +502,14 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
         return True
 
     async def verify_credentials(self, credential: KorailCredentialInput) -> bool:
-        await self.check_provider_cooldown()
-        with login_submission_pacing(self._provider_cooldown, LoginSubmissionPurpose.REQUIRED):
-            async with self._lock:
-                return await self._verify_credentials_locked(credential)
+        # One credential verification is one provider call: a failed login publishes
+        # the protection verdict in _authenticate and again in the handler below, and
+        # both must share one ladder rung instead of escalating 6h->12h per attempt.
+        with _bind_provider_call_id(_new_log_id()):
+            await self.check_provider_cooldown()
+            with login_submission_pacing(self._provider_cooldown, LoginSubmissionPurpose.REQUIRED):
+                async with self._lock:
+                    return await self._verify_credentials_locked(credential)
 
     async def _verify_credentials_locked(self, credential: KorailCredentialInput) -> bool:
         """Replace and authenticate one generation while the actor lock is held."""
@@ -602,8 +612,13 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
     async def prewarm_credentials(self, credential: KorailCredentialInput) -> bool:
         # Startup prewarm and keepalive are deferrable: a credential submission inside the
         # shared minimum interval is postponed, while an official session probe still runs.
-        with login_submission_pacing(self._provider_cooldown, LoginSubmissionPurpose.BACKGROUND):
-            return await self._prewarm_credentials(credential)
+        # The whole keepalive pass (probe verdict and any in-pass re-authentication) is
+        # one provider call, so its protection verdicts share one ladder rung.
+        with _bind_provider_call_id(_new_log_id()):
+            with login_submission_pacing(
+                self._provider_cooldown, LoginSubmissionPurpose.BACKGROUND
+            ):
+                return await self._prewarm_credentials(credential)
 
     async def _prewarm_credentials(self, credential: KorailCredentialInput) -> bool:
         await self.check_provider_cooldown()

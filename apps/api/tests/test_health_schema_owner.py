@@ -294,9 +294,9 @@ def test_health_owner_move_does_not_change_openapi() -> None:
             {"type": "null"},
         ]
     }
-    assert len(encoded) == 95069
+    assert len(encoded) == 95255
     assert hashlib.sha256(encoded).hexdigest() == (
-        "c89b6a78311e47de3dccf682859f2b1039b44841dd33d56ab4c7d79941ca9bc5"
+        "83253855261943e6a6f9a1bf4bdf58d7baf395c16964af685be973fe25eb575f"
     )
 
 

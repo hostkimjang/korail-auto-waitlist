@@ -13,6 +13,7 @@ from ..domain import OutboxStatus
 from ..metrics import OUTBOX_DELIVERIES, OUTBOX_PENDING
 from ..notifications import (
     WEBPUSH_HIGH_URGENCY_STATUSES,
+    WEBPUSH_VAPID_AUTH_FAILED_CATEGORY,
     NotificationDeliveryError,
     deliver_notification,
 )
@@ -28,6 +29,11 @@ DELIVERABLE_EVENT_TYPES = (
 DELIVERY_BATCH_SIZE = 50
 MAX_DELIVERY_ATTEMPTS = 5
 MAX_RETRY_DELAY_SECONDS = 1_800
+# A 401/403 VAPID auth failure is transient per attempt, so one failure never disables a
+# channel (a key-pair mix-up could otherwise retire every subscription at once). The
+# streak of consecutive rejections that proves the subscription can never recover is ten
+# sends in a row; reaching it disables the channel and records the reason category.
+WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT = 10
 
 # A missed notification for these statuses eats into a hard action window (payment
 # deadline, seat release), so a delivery failure must not stop at the failed channel.
@@ -248,12 +254,36 @@ async def deliver_pending_notifications() -> int:
                 event.last_error = None
                 delivered += 1
                 OUTBOX_DELIVERIES.labels("sent").inc()
+                if channel.consecutive_failures:
+                    # A delivered copy proves the subscription is healthy again; the
+                    # consecutive-failure streak restarts from zero.
+                    channel.consecutive_failures = 0
             else:
                 # Never persist provider responses, URLs, tokens, or message bodies.
                 event.last_error = str(error)[:80]
+                channel_disabled = False
                 if error.disable_channel:
                     channel.enabled = False
-                if error.permanent or event.attempts >= MAX_DELIVERY_ATTEMPTS:
+                    channel.disabled_reason = error.category
+                    channel_disabled = True
+                elif error.category == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY:
+                    # 401/403 stay transient on their own, but a subscription rejected
+                    # on every send can never recover; once the streak reaches the limit
+                    # disable the channel and record the reason instead of retrying it
+                    # forever.
+                    channel.consecutive_failures += 1
+                    if channel.consecutive_failures >= (WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT):
+                        channel.enabled = False
+                        channel.disabled_reason = error.category
+                        channel_disabled = True
+                        LOGGER.info(
+                            "notification channel auto-disabled after consecutive failures:"
+                            " channel_id=%s category=%s consecutive_failures=%s",
+                            channel.id,
+                            error.category,
+                            channel.consecutive_failures,
+                        )
+                if error.permanent or channel_disabled or event.attempts >= MAX_DELIVERY_ATTEMPTS:
                     event.status = OutboxStatus.FAILED
                     event.processed_at = now
                     OUTBOX_DELIVERIES.labels("failed").inc()

@@ -13,7 +13,10 @@ from rail_waitlist import worker as worker_module
 from rail_waitlist.domain import NotificationKind, OutboxStatus
 from rail_waitlist.models import NotificationChannel, OutboxEvent
 from rail_waitlist.notification_management import delivery as delivery_module
-from rail_waitlist.notifications import NotificationDeliveryError
+from rail_waitlist.notifications import (
+    WEBPUSH_VAPID_AUTH_FAILED_CATEGORY,
+    NotificationDeliveryError,
+)
 from rail_waitlist.security import secret_box
 
 
@@ -232,10 +235,189 @@ async def test_expired_web_push_disables_only_that_device(
         active_event = await session.get(OutboxEvent, active_event_id)
 
     assert expired is not None and expired.enabled is False
+    assert expired.disabled_reason == "webpush_subscription_expired"
+    assert expired.consecutive_failures == 0
     assert active is not None and active.enabled is True
+    assert active.disabled_reason is None
     assert expired_event is not None and expired_event.status is OutboxStatus.FAILED
     assert active_event is not None and active_event.status is OutboxStatus.SENT
     assert counter.results == ["failed", "sent"]
+    assert gauge.values == [0]
+
+
+async def _create_channel(factory, name: str, device: str) -> str:
+    async with factory() as session:
+        channel = NotificationChannel(
+            kind=NotificationKind.WEB_PUSH,
+            name=name,
+            config_ciphertext=secret_box.encrypt_dict({"device": device}),
+        )
+        session.add(channel)
+        await session.flush()
+        await session.commit()
+        return channel.id
+
+
+async def _send_one_event(factory, channel_id: str, dedupe_key: str, created_at: datetime) -> str:
+    async with factory() as session:
+        event = _event(channel_id, dedupe_key, message=dedupe_key, created_at=created_at)
+        session.add(event)
+        await session.commit()
+        return event.id
+
+
+async def test_vapid_auth_failures_auto_disable_channel_after_limit(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """① 401/403이 연속 한도에 도달하면 그 채널만 자동 비활성화되고 사유가 남는다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "stale phone", "stale")
+
+    async def fail_with_vapid_auth(_kind, _config, _payload) -> None:
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_with_vapid_auth)
+
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+    event_ids: list[str] = []
+    for round_index in range(limit):
+        event_ids.append(
+            await _send_one_event(
+                factory,
+                channel_id,
+                f"vapid-round-{round_index}",
+                now - timedelta(seconds=limit - round_index),
+            )
+        )
+        await delivery_module.deliver_pending_notifications()
+        if round_index == limit - 2:
+            async with factory() as session:
+                channel = await session.get(NotificationChannel, channel_id)
+                assert channel is not None
+                # 한 번의 한도 미만에서는 일시 오류로 유지한다(키 오인 시 대량 정리 방지).
+                assert channel.enabled is True
+                assert channel.consecutive_failures == limit - 1
+                assert channel.disabled_reason is None
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        events = [await session.get(OutboxEvent, event_id) for event_id in event_ids]
+        assert channel is not None
+        assert channel.enabled is False
+        assert channel.consecutive_failures == limit
+        assert channel.disabled_reason == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert events[limit - 1] is not None
+        assert events[limit - 1].status is OutboxStatus.FAILED
+        assert events[limit - 1].last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        for event in events[: limit - 1]:
+            assert event is not None
+            # 한도 미만 라운드의 이벤트는 백오프 대기 중인 채로 남아 이후 종결된다.
+            assert event.status is OutboxStatus.PENDING
+            assert event.attempts == 1
+    # 게이지는 종결된 이벤트만 기록한다: 한도 미만 라운드는 백오프 PENDING 유지.
+    assert counter.results == ["failed"]
+    assert gauge.values[-1] == limit - 1
+
+
+async def test_successful_send_resets_consecutive_failure_streak(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """② 중간에 성공하면 카운터가 0으로 리셋되고 한도 누적이 처음부터 다시 시작된다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "flaky phone", "flaky")
+
+    async def flaky_deliver(_kind, _config, payload) -> None:
+        if payload["message"] == "recovered":
+            return
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", flaky_deliver)
+
+    for round_index in range(5):
+        await _send_one_event(
+            factory,
+            channel_id,
+            f"stale-round-{round_index}",
+            now - timedelta(seconds=10 - round_index),
+        )
+        await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 5
+
+    await _send_one_event(factory, channel_id, "recovered", now - timedelta(seconds=4))
+    await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+
+    for round_index in range(9):
+        await _send_one_event(
+            factory,
+            channel_id,
+            f"stale-round-2-{round_index}",
+            now - timedelta(seconds=3 - round_index * 0.001),
+        )
+        await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        # 리셋 후에는 한도까지 다시 채워야 정리된다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 9
+    # 종결된 이벤트는 성공 1건뿐이고, 나머지 14건은 백오프 PENDING으로 남는다.
+    assert counter.results == ["sent"]
+    assert gauge.values[-1] == 14
+
+
+async def test_auto_disabled_channel_gets_no_new_delivery_attempts(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """③ 자동 비활성화된 채널의 신규 알림은 재시도 없이 즉시 종결된다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "retired phone", "retired")
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.enabled = False
+        channel.consecutive_failures = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+        channel.disabled_reason = WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        await session.commit()
+
+    event_id = await _send_one_event(factory, channel_id, "after-auto-disable", now)
+
+    async def fail_if_called(*_args) -> None:
+        raise AssertionError("auto-disabled channels must not invoke delivery")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_if_called)
+    assert await delivery_module.deliver_pending_notifications() == 0
+
+    async with factory() as session:
+        event = await session.get(OutboxEvent, event_id)
+        assert event is not None
+        assert event.status is OutboxStatus.FAILED
+        assert event.attempts == 0
+        assert event.last_error == "channel_missing_or_disabled"
+        assert event.processed_at is not None
+    assert counter.results == ["failed"]
     assert gauge.values == [0]
 
 

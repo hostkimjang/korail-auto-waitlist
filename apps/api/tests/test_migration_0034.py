@@ -20,7 +20,9 @@ def test_migration_0034_normalizes_terminal_time_after_progress(tmp_path, monkey
     get_settings.cache_clear()
     config = Config(str(API_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(API_ROOT / "migrations"))
-    assert ScriptDirectory.from_config(config).get_current_head() == "0043_protection_halt_fence"
+    assert (
+        ScriptDirectory.from_config(config).get_current_head() == "0044_webpush_consecutive_cleanup"
+    )
 
     command.upgrade(config, "0033_observation_in_flight")
     started_at = datetime(2030, 8, 1, 0, 15, tzinfo=UTC)

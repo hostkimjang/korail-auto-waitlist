@@ -121,6 +121,10 @@ def _apply_web_push_channel(
     channel.config_ciphertext = secret_box.encrypt_dict(config)
     channel.web_push_device_key = device_key
     channel.enabled = data.enabled
+    # Re-registering a Web Push channel carries a fresh subscription and key pair, so
+    # the previous failure streak no longer describes this subscription.
+    channel.consecutive_failures = 0
+    channel.disabled_reason = None
 
 
 async def _find_legacy_web_push_channel(
@@ -208,6 +212,9 @@ async def backfill_web_push_device_keys(session: AsyncSession) -> dict[str, str]
 
         if channel.enabled and not canonical.enabled:
             canonical.enabled = True
+            # The surviving canonical row starts fresh once the duplicate collapses.
+            canonical.consecutive_failures = 0
+            canonical.disabled_reason = None
             changed = True
         if channel.enabled:
             channel.enabled = False
@@ -265,6 +272,13 @@ async def update_notification_channel(
         channel.name = data.name
     if data.enabled is not None:
         channel.enabled = data.enabled
+        if data.enabled:
+            # Re-enabling starts a fresh streak for the subscription currently stored.
+            channel.consecutive_failures = 0
+            channel.disabled_reason = None
+        else:
+            # A manual disable is the admin's own decision, not an automatic cleanup.
+            channel.disabled_reason = None
     if data.config is not None:
         config = validate_notification_config(
             NotificationChannelCreate(
@@ -283,6 +297,9 @@ async def update_notification_channel(
             if duplicate is not None:
                 raise NotificationConfigConflictError("Web Push subscription is already registered")
             channel.web_push_device_key = device_key
+            # A replaced subscription is a new endpoint; the old streak is stale.
+            channel.consecutive_failures = 0
+            channel.disabled_reason = None
         channel.config_ciphertext = secret_box.encrypt_dict(config)
     await session.commit()
     await session.refresh(channel)

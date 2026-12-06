@@ -312,6 +312,7 @@ async def test_pydoll_confirmation_reads_only_current_session_and_exact_identity
     assert evidence.seat_class_matched is True
     assert evidence.passenger_count_matched is True
     assert evidence.payment_pending_markers_present is True
+    assert evidence.session_attested is False
     assert session.events == ["snapshot"]
 
 
@@ -755,8 +756,40 @@ async def test_pydoll_completed_empty_reservation_list_normalizes_to_not_found()
     assert evidence.source == "korail-reservation-list"
     assert evidence.official_list_read_completed is True
     assert evidence.official_list_target_absent is True
+    assert evidence.session_attested is True
     assert result.outcome is ReservationConfirmationOutcome.NOT_FOUND
     assert not result.permits_automatic_reservation_retry
+
+
+@pytest.mark.asyncio
+async def test_pydoll_reservation_list_read_attests_session_reuse_evidence() -> None:
+    client, _ = await detail_client(
+        PydollPageSnapshot(body_text="다른 화면", rows=(), url="https://www.korail.com/"),
+        reservation_list_snapshot=exact_reservation_list_snapshot(),
+    )
+    client._session_actor_last_verified_at = 0.0
+    client._session_actor_last_used_at = 0.0
+
+    evidence = await client.read_reservation_detail(confirmation_target())
+
+    assert evidence.source == "korail-reservation-list"
+    assert evidence.session_attested is True
+    assert client._session_actor_last_verified_at > 0.0
+    assert client._session_actor_last_verified_at == client._session_actor_last_used_at
+
+
+@pytest.mark.asyncio
+async def test_pydoll_detail_only_read_does_not_attest_session_reuse_evidence() -> None:
+    client, _ = await detail_client(exact_detail_snapshot())
+    client._session_actor_last_verified_at = 0.0
+    client._session_actor_last_used_at = 0.0
+
+    evidence = await client.read_reservation_detail(confirmation_target())
+
+    assert evidence.source == "korail-same-session-detail"
+    assert evidence.session_attested is False
+    assert client._session_actor_last_verified_at == 0.0
+    assert client._session_actor_last_used_at == 0.0
 
 
 @pytest.mark.asyncio
@@ -843,6 +876,7 @@ async def test_pydoll_duplicate_exact_reservation_rows_remain_inconclusive() -> 
 
     assert evidence.official_list_read_completed is True
     assert evidence.official_list_target_absent is False
+    assert evidence.session_attested is False
     assert result.outcome is ReservationConfirmationOutcome.INCONCLUSIVE
 
 
@@ -863,7 +897,9 @@ async def test_pydoll_reservation_list_auth_and_protection_fail_closed() -> None
     blocked = await blocked_client.read_reservation_detail(confirmation_target())
 
     assert login.auth_required is True
+    assert login.session_attested is False
     assert blocked.provider_blocked is True
+    assert blocked.session_attested is False
 
 
 def paid_follow_up_target(

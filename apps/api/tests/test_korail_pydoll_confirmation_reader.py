@@ -4,6 +4,7 @@ import ast
 import asyncio
 import base64
 import json
+import logging
 import pickle
 import subprocess
 import sys
@@ -25,7 +26,10 @@ from rail_waitlist.korail_pydoll_browser import (
     PydollKorailBrowserClient,
     PydollPageSnapshot,
 )
-from rail_waitlist.korail_reservation_confirmation import KorailSameSessionDetailEvidence
+from rail_waitlist.korail_reservation_confirmation import (
+    KORAIL_RESERVATION_LIST_SOURCE,
+    KorailSameSessionDetailEvidence,
+)
 from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserProtectionDetected,
     BrowserRateLimited,
@@ -391,6 +395,54 @@ async def test_browser_confirmation_allows_exact_generation_after_booking_reuse_
         credential_version=7,
         payment_deadline_parser=browser_module._parse_korail_payment_deadline,
     )
+    # Detail-only confirmation must not refresh the reuse evidence.
+    assert client._session_actor_last_verified_at == 0.0
+    assert client._session_actor_last_used_at == 0.0
+    assert client._active_session is not None
+    assert session.closed == 0
+    assert not client._session_lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_browser_confirmation_attests_official_list_read_to_reuse_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _ConfirmationSession(_exact_detail_snapshot())
+    client = PydollKorailBrowserClient(
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: 500.0,
+    )
+    client._active_session = browser_module._ActivePydollSession(
+        context=_SessionContext(session),
+        session=session,
+        created_at=0,
+        last_used_at=0,
+        searches_started=5,
+        authenticated_credential_version="7",
+    )
+    client._session_actor_state = browser_module.KorailSessionActorState.READY
+    client._session_actor_generation = "7"
+    client._session_actor_last_verified_at = 0.0
+    client._session_actor_last_used_at = 0.0
+    expected = KorailSameSessionDetailEvidence(
+        observed_at=datetime(2026, 8, 3, tzinfo=UTC),
+        credential_version=7,
+        exact_identity_matched=False,
+        payment_pending_markers_present=False,
+        session_attested=True,
+        source=KORAIL_RESERVATION_LIST_SOURCE,
+    )
+    reader = AsyncMock(return_value=expected)
+    monkeypatch.setattr(browser_module, "read_korail_same_session_confirmation", reader)
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
+
+    assert await client.read_reservation_detail(_target()) is expected
+    assert client._session_actor_last_verified_at == 500.0
+    assert client._session_actor_last_used_at == 500.0
+    assert "KORAIL session attested by official read source=korail-reservation-list" in caplog.text
     assert client._active_session is not None
     assert session.closed == 0
     assert not client._session_lock.locked()

@@ -48,6 +48,7 @@ EVIDENCE_FIELDS = [
     "issued_ticket_exact_match",
     "payment_deadline",
     "source",
+    "session_attested",
 ]
 OBSERVED_AT = datetime(2030, 8, 1, 3, tzinfo=UTC)
 PAYMENT_DEADLINE = datetime(2030, 8, 1, 4, tzinfo=UTC)
@@ -131,6 +132,7 @@ def test_korail_confirmation_dataclass_shapes_and_defaults_are_preserved() -> No
     assert detail.issued_ticket_exact_match is False
     assert detail.payment_deadline is None
     assert detail.source == canonical.KORAIL_CONFIRMATION_SOURCE
+    assert detail.session_attested is False
 
 
 @pytest.mark.parametrize(
@@ -172,6 +174,10 @@ def test_korail_confirmation_dataclass_shapes_and_defaults_are_preserved() -> No
                 "issued_ticket_exact_match": True,
             },
             "official list target absence requires a completed official list read",
+        ),
+        (
+            {"session_attested": True},
+            "session attestation requires an official list read source",
         ),
     ],
 )

@@ -54,6 +54,7 @@ class KorailSameSessionDetailEvidence:
     issued_ticket_exact_match: bool = False
     payment_deadline: datetime | None = None
     source: str = KORAIL_CONFIRMATION_SOURCE
+    session_attested: bool = False
 
     def __post_init__(self) -> None:
         if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
@@ -87,6 +88,11 @@ class KorailSameSessionDetailEvidence:
             or self.payment_deadline is not None
         ):
             raise ValueError("issued-ticket match requires complete redacted paid evidence")
+        if self.session_attested and self.source not in {
+            KORAIL_RESERVATION_LIST_SOURCE,
+            KORAIL_ISSUED_TICKET_LIST_SOURCE,
+        }:
+            raise ValueError("session attestation requires an official list read source")
 
 
 class KorailSameSessionDetailProbe(Protocol):

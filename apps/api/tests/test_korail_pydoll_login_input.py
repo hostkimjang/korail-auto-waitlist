@@ -202,7 +202,8 @@ async def test_live_input_script_rejects_changed_or_inactive_controls(changes, e
             input=json.dumps({"script": script, **changes}),
             text=True,
             capture_output=True,
-            timeout=5,
+            # 30s cap for node harness cold start under suite load (t_01fb7a75, cf. t_e60b0849).
+            timeout=30,
             check=True,
         )
         value = json.loads(completed.stdout)

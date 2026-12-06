@@ -954,6 +954,74 @@ async def test_provider_deferral_preserves_outcome_submission_state_and_revision
         assert account.last_authenticated_at is None
 
 
+async def test_24h_cooldown_hold_blocks_keepalive_prewarm_but_not_the_loop(app) -> None:
+    # Incident 2026-12-04 (t_e2dc8d7a): a single 24h protection hold - the
+    # cooldown ladder's step3 cap of 86400s - made the KORAIL keepalive probe
+    # stop prewarming for 7.3h. The loop itself never hung: the adapter
+    # session-state poll kept running on every tick, but the process-local
+    # deferred gate rejected every further probe until the process restarted and
+    # dropped the in-memory deadline. No real login; the adapter reply is a
+    # cooldown stub.
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="auth_required")
+    snapshot_calls = 0
+
+    class CountingVerifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider: Provider) -> ProviderSessionRuntimeSnapshot:
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            return await super().session_snapshot(provider)
+
+    verifier = CountingVerifier(
+        verifications={
+            Provider.KORAIL: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED,
+                failure_kind="provider_cooldown",
+                cooldown_reason="provider_unavailable",
+                retry_after_seconds=86400,  # ladder step3 cap: the 24h hold
+            )
+        },
+        snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)},
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+
+    # Tick 1: the probe is admitted once; the cooldown verdict defers it 24h.
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+        == 0
+    )
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    admitted_snapshots = snapshot_calls
+    now = asyncio.get_running_loop().time()
+    assert 86399 <= registry.provider_deferred_until[Provider.KORAIL] - now <= 86400
+    assert registry.logged_prewarm_rejections == {}
+
+    # Ticks 2..N: the deferred gate blocks every further probe, but the loop is
+    # alive - the adapter session-state poll keeps running on every tick. This is
+    # the 7.3h "hang": a gated loop, not a stopped one.
+    for _ in range(3):
+        assert (
+            await recover_provider_sessions_once(app.state.test_session_factory, verifier, registry)
+            == 0
+        )
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]  # no retry while gated
+    assert snapshot_calls > admitted_snapshots  # the loop kept ticking, not hung
+    # The first gated tick logged one rejection against the cooldown gate; the
+    # repeats against the same hold stay silent (t_8754df0e keys on the deadline).
+    assert registry.logged_prewarm_rejections.get(Provider.KORAIL, ("", 0.0))[0] == (
+        "provider_cooldown"
+    )
+
+    # Restart: a fresh registry drops the process-local deadline, so the very next
+    # tick re-admits the probe instead of waiting out the 24h hold.
+    restarted = ProviderRuntimePrewarmRegistry(completed=True)
+    assert (
+        await recover_provider_sessions_once(app.state.test_session_factory, verifier, restarted)
+        == 0
+    )
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
+
+
 def test_provider_deferred_deadline_survives_generation_change_without_advancing_failure() -> None:
     registry = ProviderRuntimePrewarmRegistry()
     registry.defer_prewarm(Provider.KORAIL, retry_after_seconds=900, now=1000)

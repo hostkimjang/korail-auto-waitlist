@@ -82,6 +82,21 @@ def _discord_response_confirms_storage(response: httpx2.Response) -> bool:
     return isinstance(body, dict) and bool(body.get("id"))
 
 
+def _with_single_wait_param(url: str) -> str:
+    """Compose the final webhook query: keep other pairs, force exactly one wait=true.
+
+    httpx2's ``params`` argument replaces the URL's existing query instead of
+    merging, so ``params={"wait": "true"}`` would drop a configured ``thread_id``
+    and break Discord thread targeting (forum and media webhooks). Every other
+    pair keeps its original encoding and position; any existing wait value is
+    replaced by a single ``wait=true``.
+    """
+    parsed = urlsplit(url)
+    kept = [part for part in parsed.query.split("&") if part and part.split("=", 1)[0] != "wait"]
+    query = "&".join([*kept, "wait=true"])
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", query, ""))
+
+
 def _invalid_webpush_subscription_error() -> NotificationDeliveryError:
     return NotificationDeliveryError(
         "webpush_subscription_invalid",
@@ -356,10 +371,11 @@ async def deliver_notification(
                 discord_payload["content"] = f"<@{mention_user_id}> {content}"
                 discord_payload["allowed_mentions"] = {"users": [mention_user_id]}
             response = await client.post(
-                pinned_url,
+                _with_single_wait_param(pinned_url),
                 # wait=true makes Discord store the message before answering and return
                 # the stored message object, so a successful response confirms storage.
-                params={"wait": "true"},
+                # The query is composed directly because httpx2 params replace the
+                # URL's existing query (a configured thread_id would be lost).
                 json=discord_payload,
                 headers={"Host": host_header},
                 follow_redirects=False,

@@ -220,6 +220,49 @@ async def test_discord_without_mention_keeps_the_existing_wire_shape():
 
 
 @pytest.mark.parametrize(
+    ("base_url", "expected_query"),
+    [
+        (
+            "https://8.8.8.8/hook?thread_id=999&wait=false",
+            "thread_id=999&wait=true",
+        ),
+        ("https://8.8.8.8/hook?thread_id=999", "thread_id=999&wait=true"),
+        ("https://8.8.8.8/hook", "wait=true"),
+    ],
+    ids=["thread-id-and-wait-false", "thread-id-only", "plain-url"],
+)
+async def test_discord_wait_true_keeps_other_query_pairs_and_replaces_only_wait(
+    base_url: str,
+    expected_query: str,
+) -> None:
+    """httpx2 params replace the URL query, so the final URL must keep thread_id.
+
+    A configured ``thread_id`` targets the Discord thread the webhook belongs to;
+    dropping it misroutes the payment-deadline ping and can fail forum and media
+    webhooks. The wait rewrite must leave every other pair untouched.
+    """
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        # wait=true: Discord returns the stored message object before answering.
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
+
+    config = {"url": base_url}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": "레일웨잇 알림입니다."}, client
+        )
+
+    assert len(requests) == 1
+    final_url = requests[0].url
+    assert str(final_url) == f"https://8.8.8.8/hook?{expected_query}"
+    assert final_url.params["wait"] == "true"
+    if "thread_id" in expected_query:
+        assert final_url.params["thread_id"] == "999"
+
+
+@pytest.mark.parametrize(
     "mention_user_id",
     [
         "everyone",

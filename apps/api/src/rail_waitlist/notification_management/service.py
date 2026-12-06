@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..domain import NotificationKind
 from ..notifications import (
     NotificationDeliveryError,
+    is_discord_mention_user_id,
     normalize_webpush_subscription,
     validate_webhook_url_syntax,
 )
@@ -84,6 +85,19 @@ def validate_notification_config(data: NotificationChannelCreate) -> dict[str, o
             validate_webhook_url_syntax(normalized["url"])
         except ValueError as error:
             raise NotificationConfigError(str(error)) from None
+    if data.kind is NotificationKind.DISCORD_WEBHOOK and "mention_user_id" in normalized:
+        # Optional single-user ping target for the payment-deadline window. An absent or
+        # blank value means "no mention"; any other value must be a Discord snowflake so
+        # a stored config can never widen delivery into an unbounded mention.
+        mention = normalized["mention_user_id"]
+        if isinstance(mention, str):
+            mention = mention.strip()
+            if not mention:
+                del normalized["mention_user_id"]
+            else:
+                normalized["mention_user_id"] = mention
+        if "mention_user_id" in normalized and not is_discord_mention_user_id(mention):
+            raise NotificationConfigError("invalid discord mention user id")
     if data.kind is NotificationKind.WEB_PUSH:
         try:
             subscription = normalize_webpush_subscription(normalized)

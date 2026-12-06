@@ -4,6 +4,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import re
 import socket
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -48,6 +49,15 @@ WEBPUSH_HIGH_URGENCY_STATUSES = frozenset(
         "auth_required",
     }
 )
+
+# Discord user ids are snowflakes: 17-20 decimal digits. A mention is only honored for
+# an id in this shape so a stored config can never widen the ping beyond one user.
+DISCORD_MENTION_USER_ID_PATTERN = re.compile(r"\A\d{17,20}\Z")
+
+
+def is_discord_mention_user_id(value: object) -> bool:
+    """True when a config value is a Discord snowflake usable as a webhook mention."""
+    return isinstance(value, str) and DISCORD_MENTION_USER_ID_PATTERN.match(value) is not None
 
 
 def _invalid_webpush_subscription_error() -> NotificationDeliveryError:
@@ -313,9 +323,19 @@ async def deliver_notification(
             )
         elif kind == NotificationKind.DISCORD_WEBHOOK:
             pinned_url, host_header, sni_hostname = await validated_webhook_target(config["url"])
+            content = message.get("message", "알림 테스트")
+            discord_payload: dict[str, Any] = {"content": content}
+            mention_user_id = config.get("mention_user_id")
+            if is_discord_mention_user_id(mention_user_id):
+                # A configured mention turns delivery into a pinging notification for the
+                # payment-deadline window. allowed_mentions keeps the generated content
+                # from expanding into other pings; an invalid stored id degrades to a
+                # plain message instead of failing the whole delivery.
+                discord_payload["content"] = f"<@{mention_user_id}> {content}"
+                discord_payload["allowed_mentions"] = {"users": [mention_user_id]}
             response = await client.post(
                 pinned_url,
-                json={"content": message.get("message", "알림 테스트")},
+                json=discord_payload,
                 headers={"Host": host_header},
                 follow_redirects=False,
                 extensions={"sni_hostname": sni_hostname},

@@ -176,6 +176,63 @@ async def test_chat_channels_preserve_the_detailed_korean_message(kind, config, 
     assert json.loads(requests[0].content)[expected_field] == message
 
 
+async def test_discord_mention_prepends_the_user_and_restricts_allowed_mentions():
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(204)
+
+    message = "SRT · SRT-305 · 결제 기한 10분 — 지금 결제해 주세요."
+    config = {"url": "https://8.8.8.8/hook", "mention_user_id": "123456789012345678"}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    payload = json.loads(requests[0].content)
+    assert payload["content"] == f"<@123456789012345678> {message}"
+    assert payload["allowed_mentions"] == {"users": ["123456789012345678"]}
+
+
+async def test_discord_without_mention_keeps_the_existing_wire_shape():
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(204)
+
+    message = "레일웨잇 알림입니다."
+    config = {"url": "https://8.8.8.8/hook"}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    assert json.loads(requests[0].content) == {"content": message}
+
+
+async def test_discord_invalid_stored_mention_degrades_to_plain_message():
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(204)
+
+    message = "레일웨잇 알림입니다."
+    config = {"url": "https://8.8.8.8/hook", "mention_user_id": "everyone"}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    payload = json.loads(requests[0].content)
+    assert payload == {"content": message}
+
+
 async def test_web_push_uses_high_urgency_only_for_time_sensitive_payloads(monkeypatch):
     from rail_waitlist.config import get_settings
 

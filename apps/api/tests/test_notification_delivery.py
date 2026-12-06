@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -13,7 +13,10 @@ from rail_waitlist import worker as worker_module
 from rail_waitlist.domain import NotificationKind, OutboxStatus
 from rail_waitlist.models import NotificationChannel, OutboxEvent
 from rail_waitlist.notification_management import delivery as delivery_module
-from rail_waitlist.notifications import NotificationDeliveryError
+from rail_waitlist.notifications import (
+    WEBPUSH_VAPID_AUTH_FAILED_CATEGORY,
+    NotificationDeliveryError,
+)
 from rail_waitlist.security import secret_box
 
 
@@ -232,11 +235,794 @@ async def test_expired_web_push_disables_only_that_device(
         active_event = await session.get(OutboxEvent, active_event_id)
 
     assert expired is not None and expired.enabled is False
+    assert expired.disabled_reason == "webpush_subscription_expired"
+    assert expired.consecutive_failures == 0
     assert active is not None and active.enabled is True
+    assert active.disabled_reason is None
     assert expired_event is not None and expired_event.status is OutboxStatus.FAILED
     assert active_event is not None and active_event.status is OutboxStatus.SENT
     assert counter.results == ["failed", "sent"]
     assert gauge.values == [0]
+
+
+async def _create_channel(factory, name: str, device: str) -> str:
+    async with factory() as session:
+        channel = NotificationChannel(
+            kind=NotificationKind.WEB_PUSH,
+            name=name,
+            config_ciphertext=secret_box.encrypt_dict({"device": device}),
+        )
+        session.add(channel)
+        await session.flush()
+        await session.commit()
+        return channel.id
+
+
+async def _send_one_event(factory, channel_id: str, dedupe_key: str, created_at: datetime) -> str:
+    async with factory() as session:
+        event = _event(channel_id, dedupe_key, message=dedupe_key, created_at=created_at)
+        session.add(event)
+        await session.commit()
+        return event.id
+
+
+async def test_vapid_auth_failures_auto_disable_channel_after_limit(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """① 401/403이 연속 한도에 도달하면 그 채널만 자동 비활성화되고 사유가 남는다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "stale phone", "stale")
+
+    async def fail_with_vapid_auth(_kind, _config, _payload) -> None:
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_with_vapid_auth)
+
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+    event_ids: list[str] = []
+    for round_index in range(limit):
+        event_ids.append(
+            await _send_one_event(
+                factory,
+                channel_id,
+                f"vapid-round-{round_index}",
+                now - timedelta(seconds=limit - round_index),
+            )
+        )
+        await delivery_module.deliver_pending_notifications()
+        if round_index == limit - 2:
+            async with factory() as session:
+                channel = await session.get(NotificationChannel, channel_id)
+                assert channel is not None
+                # 한 번의 한도 미만에서는 일시 오류로 유지한다(키 오인 시 대량 정리 방지).
+                assert channel.enabled is True
+                assert channel.consecutive_failures == limit - 1
+                assert channel.disabled_reason is None
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        events = [await session.get(OutboxEvent, event_id) for event_id in event_ids]
+        assert channel is not None
+        assert channel.enabled is False
+        assert channel.consecutive_failures == limit
+        assert channel.disabled_reason == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert events[limit - 1] is not None
+        assert events[limit - 1].status is OutboxStatus.FAILED
+        assert events[limit - 1].last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        for event in events[: limit - 1]:
+            assert event is not None
+            # 한도 미만 라운드의 이벤트는 백오프 대기 중인 채로 남아 이후 종결된다.
+            assert event.status is OutboxStatus.PENDING
+            assert event.attempts == 1
+    # 게이지는 종결된 이벤트만 기록한다: 한도 미만 라운드는 백오프 PENDING 유지.
+    assert counter.results == ["failed"]
+    assert gauge.values[-1] == limit - 1
+
+
+async def test_successful_send_resets_consecutive_failure_streak(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """② 중간에 성공하면 카운터가 0으로 리셋되고 한도 누적이 처음부터 다시 시작된다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "flaky phone", "flaky")
+
+    async def flaky_deliver(_kind, _config, payload) -> None:
+        if payload["message"] == "recovered":
+            return
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", flaky_deliver)
+
+    for round_index in range(5):
+        await _send_one_event(
+            factory,
+            channel_id,
+            f"stale-round-{round_index}",
+            now - timedelta(seconds=10 - round_index),
+        )
+        await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 5
+
+    await _send_one_event(factory, channel_id, "recovered", now - timedelta(seconds=4))
+    await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+
+    for round_index in range(9):
+        await _send_one_event(
+            factory,
+            channel_id,
+            f"stale-round-2-{round_index}",
+            now - timedelta(seconds=3 - round_index * 0.001),
+        )
+        await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        # 리셋 후에는 한도까지 다시 채워야 정리된다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 9
+    # 종결된 이벤트는 성공 1건뿐이고, 나머지 14건은 백오프 PENDING으로 남는다.
+    assert counter.results == ["sent"]
+    assert gauge.values[-1] == 14
+
+
+async def test_auto_disabled_channel_gets_no_new_delivery_attempts(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """③ 자동 비활성화된 채널의 신규 알림은 재시도 없이 즉시 종결된다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "retired phone", "retired")
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.enabled = False
+        channel.consecutive_failures = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+        channel.disabled_reason = WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        await session.commit()
+
+    event_id = await _send_one_event(factory, channel_id, "after-auto-disable", now)
+
+    async def fail_if_called(*_args) -> None:
+        raise AssertionError("auto-disabled channels must not invoke delivery")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_if_called)
+    assert await delivery_module.deliver_pending_notifications() == 0
+
+    async with factory() as session:
+        event = await session.get(OutboxEvent, event_id)
+        assert event is not None
+        assert event.status is OutboxStatus.FAILED
+        assert event.attempts == 0
+        assert event.last_error == "channel_missing_or_disabled"
+        assert event.processed_at is not None
+    assert counter.results == ["failed"]
+    assert gauge.values == [0]
+
+
+async def test_mixed_batch_preserves_success_and_reactivates_channel(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """④ 같은 배치에 한도를 채우는 401과 성공이 섞이면 성공 결과를 보존하고 스트릭을 리셋한다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "mixed batch phone", "mixed")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    # 한도 직전(9회) 상태에서 시작한다.
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        await session.commit()
+
+    async def mixed_deliver(_kind, _config, payload) -> None:
+        if payload["message"] == "success-copy":
+            return
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", mixed_deliver)
+
+    # 한 배치 안에 401(먼저 생성)과 성공(나중 생성)을 함께 넣는다.
+    fail_event_id = await _send_one_event(
+        factory, channel_id, "fail-copy", now - timedelta(seconds=10)
+    )
+    success_event_id = await _send_one_event(
+        factory, channel_id, "success-copy", now - timedelta(seconds=5)
+    )
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        fail_event = await session.get(OutboxEvent, fail_event_id)
+        success_event = await session.get(OutboxEvent, success_event_id)
+        assert channel is not None
+        # 성공이 스트릭을 끊고 임계로 인한 자동 비활성을 되돌린다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+        # 실제로 호출된 성공 발송은 결과를 보존한다(미시도 실패로 덮어쓰지 않는다).
+        assert success_event is not None
+        assert success_event.status is OutboxStatus.SENT
+        assert success_event.attempts == 1
+        assert success_event.last_error is None
+        # 한도를 채운 401은 시도 횟수를 보존한 채 FAILED로 종결된다.
+        assert fail_event is not None
+        assert fail_event.status is OutboxStatus.FAILED
+        assert fail_event.attempts == 1
+        assert fail_event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+
+    # 성공 1건만 전달되고, 집계 순서는 실패→성공이다.
+    assert delivered == 1
+    assert counter.results == ["failed", "sent"]
+    assert gauge.values[-1] == 0
+
+
+async def test_threshold_then_expired_then_success_keeps_permanent_disable(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 임계 자동 비활성 뒤 도착한 404 영구 실패가 사유를 승격하고, 뒤이은 성공은 결과를
+    보존하되 비활성을 되살리지 않는다(다음 배치 전송 0건)."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "threshold expired phone", "threshold-expired")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    # 한도 직전(9회) 상태에서 시작한다.
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        await session.commit()
+
+    async def threshold_expired_then_success(_kind, _config, payload) -> None:
+        message = payload["message"]
+        if message == "success-copy":
+            return
+        if message == "expired-copy":
+            raise NotificationDeliveryError(
+                "webpush_subscription_expired", permanent=True, disable_channel=True
+            )
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", threshold_expired_then_success)
+
+    # 한 배치 안의 순서: 401(임계 도달) → 404(영구) → 성공
+    auth_event_id = await _send_one_event(
+        factory, channel_id, "auth-copy", now - timedelta(seconds=12)
+    )
+    expired_event_id = await _send_one_event(
+        factory, channel_id, "expired-copy", now - timedelta(seconds=8)
+    )
+    success_event_id = await _send_one_event(
+        factory, channel_id, "success-copy", now - timedelta(seconds=4)
+    )
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        auth_event = await session.get(OutboxEvent, auth_event_id)
+        expired_event = await session.get(OutboxEvent, expired_event_id)
+        success_event = await session.get(OutboxEvent, success_event_id)
+        assert channel is not None
+        # 영구 실패 사유가 임계 사유를 승격하고 비활성이 보존된다(성공이 되살리지 않는다).
+        assert channel.enabled is False
+        assert channel.disabled_reason == "webpush_subscription_expired"
+        # 실제로 호출된 세 발송의 결과와 시도 횟수를 보존한다.
+        assert auth_event is not None
+        assert auth_event.status is OutboxStatus.FAILED
+        assert auth_event.attempts == 1
+        assert auth_event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert expired_event is not None
+        assert expired_event.status is OutboxStatus.FAILED
+        assert expired_event.attempts == 1
+        assert expired_event.last_error == "webpush_subscription_expired"
+        assert success_event is not None
+        assert success_event.status is OutboxStatus.SENT
+        assert success_event.attempts == 1
+        assert success_event.last_error is None
+    assert delivered == 1
+    assert counter.results == ["failed", "failed", "sent"]
+
+    # 다음 배치: 영구 비활성 채널의 신규 알림은 재시도 없이 즉시 종결된다(전송 미호출).
+    follow_up_id = await _send_one_event(factory, channel_id, "follow-up", now)
+
+    async def fail_if_called(*_args) -> None:
+        raise AssertionError("permanently disabled channel must not invoke delivery")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_if_called)
+    assert await delivery_module.deliver_pending_notifications() == 0
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        follow_up = await session.get(OutboxEvent, follow_up_id)
+        assert channel is not None
+        assert channel.enabled is False
+        assert channel.disabled_reason == "webpush_subscription_expired"
+        assert follow_up is not None
+        assert follow_up.status is OutboxStatus.FAILED
+        assert follow_up.attempts == 0
+        assert follow_up.last_error == "channel_missing_or_disabled"
+    assert counter.results[-1] == "failed"
+    assert gauge.values[-1] == 0
+
+
+async def test_threshold_then_rejected_then_success_keeps_permanent_disable(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 임계 자동 비활성 뒤 도착한 400 거부 실패가 사유를 승격하고, 뒤이은 성공은
+    결과를 보존하되 비활성을 되살리지 않는다(404 경로와 대칭)."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "threshold rejected phone", "threshold-rejected")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    # 한도 직전(9회) 상태에서 시작한다.
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        await session.commit()
+
+    async def threshold_rejected_then_success(_kind, _config, payload) -> None:
+        message = payload["message"]
+        if message == "success-copy":
+            return
+        if message == "rejected-copy":
+            raise NotificationDeliveryError(
+                "webpush_subscription_rejected", permanent=True, disable_channel=True
+            )
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", threshold_rejected_then_success)
+
+    # 한 배치 안의 순서: 401(임계 도달) → 400(영구 거부) → 성공
+    auth_event_id = await _send_one_event(
+        factory, channel_id, "auth-copy", now - timedelta(seconds=12)
+    )
+    rejected_event_id = await _send_one_event(
+        factory, channel_id, "rejected-copy", now - timedelta(seconds=8)
+    )
+    success_event_id = await _send_one_event(
+        factory, channel_id, "success-copy", now - timedelta(seconds=4)
+    )
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        auth_event = await session.get(OutboxEvent, auth_event_id)
+        rejected_event = await session.get(OutboxEvent, rejected_event_id)
+        success_event = await session.get(OutboxEvent, success_event_id)
+        assert channel is not None
+        # 영구 실패 사유가 임계 사유를 승격하고 비활성이 보존된다(성공이 되살리지 않는다).
+        assert channel.enabled is False
+        assert channel.disabled_reason == "webpush_subscription_rejected"
+        # 실제로 호출된 세 발송의 결과와 시도 횟수를 보존한다.
+        assert auth_event is not None
+        assert auth_event.status is OutboxStatus.FAILED
+        assert auth_event.attempts == 1
+        assert auth_event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert rejected_event is not None
+        assert rejected_event.status is OutboxStatus.FAILED
+        assert rejected_event.attempts == 1
+        assert rejected_event.last_error == "webpush_subscription_rejected"
+        assert success_event is not None
+        assert success_event.status is OutboxStatus.SENT
+        assert success_event.attempts == 1
+        assert success_event.last_error is None
+    assert delivered == 1
+    assert counter.results == ["failed", "failed", "sent"]
+
+    # 다음 배치: 영구 비활성 채널의 신규 알림은 재시도 없이 즉시 종결된다(전송 미호출).
+    follow_up_id = await _send_one_event(factory, channel_id, "follow-up", now)
+
+    async def fail_if_called(*_args) -> None:
+        raise AssertionError("permanently disabled channel must not invoke delivery")
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_if_called)
+    assert await delivery_module.deliver_pending_notifications() == 0
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        follow_up = await session.get(OutboxEvent, follow_up_id)
+        assert channel is not None
+        assert channel.enabled is False
+        assert channel.disabled_reason == "webpush_subscription_rejected"
+        assert follow_up is not None
+        assert follow_up.status is OutboxStatus.FAILED
+        assert follow_up.attempts == 0
+        assert follow_up.last_error == "channel_missing_or_disabled"
+    assert counter.results[-1] == "failed"
+    assert gauge.values[-1] == 0
+
+
+async def test_success_reset_runs_before_later_failure_counts_streak(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 성공 리셋이 뒤이은 실패 집계에 먼저 적용된다 — 역순이면 한도에 도달해 비활성화된다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "order phone", "order")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    # 한도 직전(9회) 상태에서 시작한다.
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        await session.commit()
+
+    async def mixed_deliver(_kind, _config, payload) -> None:
+        if payload["message"] == "success-copy":
+            return
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", mixed_deliver)
+
+    # 성공을 먼저, 실패를 나중에 생성한다: 리셋이 실패 집계보다 먼저 적용돼야 한다.
+    success_event_id = await _send_one_event(
+        factory, channel_id, "success-copy", now - timedelta(seconds=10)
+    )
+    fail_event_id = await _send_one_event(
+        factory, channel_id, "fail-copy", now - timedelta(seconds=5)
+    )
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        success_event = await session.get(OutboxEvent, success_event_id)
+        fail_event = await session.get(OutboxEvent, fail_event_id)
+        assert channel is not None
+        # 성공 리셋 후 실패 1회만 집계된다(순서가 뒤집혔다면 스트릭이 10이 되어 비활성화된다).
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 1
+        assert channel.disabled_reason is None
+        assert success_event is not None
+        assert success_event.status is OutboxStatus.SENT
+        assert success_event.attempts == 1
+        assert fail_event is not None
+        # 한도 미만 실패는 백오프 PENDING으로 남아 이후 재시도된다.
+        assert fail_event.status is OutboxStatus.PENDING
+        assert fail_event.attempts == 1
+        assert fail_event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert _as_utc(fail_event.available_at) > now
+    assert delivered == 1
+    assert counter.results == ["sent"]
+    assert gauge.values[-1] == 1
+
+
+async def test_expired_channel_keeps_later_success_and_stops_retries(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 404 즉각 비활성화 후 도착한 성공·실패 결과를 보존하고 추가 재시도를 멈춘다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "expired batch phone", "expired-batch")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        await session.commit()
+
+    async def expired_then_success_then_auth(_kind, _config, payload) -> None:
+        message = payload["message"]
+        if message == "success-copy":
+            return
+        if message == "expired-copy":
+            raise NotificationDeliveryError(
+                "webpush_subscription_expired", permanent=True, disable_channel=True
+            )
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", expired_then_success_then_auth)
+
+    expired_event_id = await _send_one_event(
+        factory, channel_id, "expired-copy", now - timedelta(seconds=10)
+    )
+    success_event_id = await _send_one_event(
+        factory, channel_id, "success-copy", now - timedelta(seconds=7)
+    )
+    auth_event_id = await _send_one_event(
+        factory, channel_id, "auth-copy", now - timedelta(seconds=4)
+    )
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        expired_event = await session.get(OutboxEvent, expired_event_id)
+        success_event = await session.get(OutboxEvent, success_event_id)
+        auth_event = await session.get(OutboxEvent, auth_event_id)
+        assert channel is not None
+        # 404의 즉각 비활성화는 그대로 유지된다(경합 성공이 되살리지 않는다).
+        assert channel.enabled is False
+        assert channel.disabled_reason == "webpush_subscription_expired"
+        # 성공 리셋은 적용되되 비활성 상태는 유지된다.
+        assert channel.consecutive_failures == 0
+        # 실제로 호출된 세 발송의 결과와 시도 횟수를 보존한다.
+        assert expired_event is not None
+        assert expired_event.status is OutboxStatus.FAILED
+        assert expired_event.attempts == 1
+        assert expired_event.last_error == "webpush_subscription_expired"
+        assert success_event is not None
+        assert success_event.status is OutboxStatus.SENT
+        assert success_event.attempts == 1
+        assert success_event.last_error is None
+        # 비활성화된 채널의 뒤이은 401은 재시도 없이 즉시 종결된다(스트릭 미누적).
+        assert auth_event is not None
+        assert auth_event.status is OutboxStatus.FAILED
+        assert auth_event.attempts == 1
+        assert auth_event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+    assert delivered == 1
+    assert counter.results == ["failed", "sent", "failed"]
+    assert gauge.values[-1] == 0
+
+
+async def test_late_failure_does_not_touch_replaced_subscription(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 재등록 뒤 도착한 구독의 실패 결과는 새 구독의 스트릭·상태를 건드리지 않는다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "replaced phone", "old")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        channel.web_push_device_key = "device-old"
+        await session.commit()
+
+    async def replace_subscription_then_fail(_kind, _config, _payload) -> None:
+        # 발송 중 새 구독으로의 재등록이 별도 세션에서 커밋된다.
+        async with factory() as session:
+            channel = await session.get(NotificationChannel, channel_id)
+            assert channel is not None
+            channel.config_ciphertext = secret_box.encrypt_dict({"device": "fresh"})
+            channel.web_push_device_key = "device-fresh"
+            channel.consecutive_failures = 0
+            channel.disabled_reason = None
+            channel.enabled = True
+            await session.commit()
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", replace_subscription_then_fail)
+    event_id = await _send_one_event(factory, channel_id, "late-failure", now)
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        event = await session.get(OutboxEvent, event_id)
+        assert channel is not None
+        # 낡은 구독의 실패가 새 구독을 비활성화하거나 스트릭을 올리지 않는다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+        assert secret_box.decrypt_dict(channel.config_ciphertext) == {"device": "fresh"}
+        assert channel.web_push_device_key == "device-fresh"
+        # 이벤트는 새 구독으로 재시도되도록 백오프 대기한다.
+        assert event is not None
+        assert event.status is OutboxStatus.PENDING
+        assert event.attempts == 1
+        assert event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert _as_utc(event.available_at) > now
+    assert delivered == 0
+    assert counter.results == []
+    assert gauge.values[-1] == 1
+
+
+async def test_late_success_does_not_revive_admin_disabled_channel(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 관리자 비활성 이후 도착한 성공 결과는 채널을 되살리지 않는다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "admin disabled phone", "admin-disabled")
+
+    async def admin_disables_then_succeeds(_kind, _config, _payload) -> None:
+        # 발송 중 관리자가 채널을 비활성화한다(사유 없음=수동 비활성).
+        async with factory() as session:
+            channel = await session.get(NotificationChannel, channel_id)
+            assert channel is not None
+            channel.enabled = False
+            await session.commit()
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", admin_disables_then_succeeds)
+    event_id = await _send_one_event(factory, channel_id, "late-success", now)
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        event = await session.get(OutboxEvent, event_id)
+        assert channel is not None
+        # 관리자 비활성 의도는 보존된다(경합 성공이 되살리지 않는다).
+        assert channel.enabled is False
+        assert channel.disabled_reason is None
+        # 실제로 발송된 성공 결과는 보존된다.
+        assert event is not None
+        assert event.status is OutboxStatus.SENT
+        assert event.attempts == 1
+        assert event.last_error is None
+        assert event.processed_at is not None
+    assert delivered == 1
+    assert counter.results == ["sent"]
+    assert gauge.values[-1] == 0
+
+
+async def test_late_expired_failure_does_not_touch_replaced_subscription(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 재등록 뒤 도착한 만료(404) 실패는 새 구독의 스트릭·상태를 건드리지 않는다."""
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "expired replaced phone", "old-expired")
+
+    async def replace_subscription_then_expire(_kind, _config, _payload) -> None:
+        # 발송 중 새 구독으로의 재등록이 별도 세션에서 커밋된다.
+        async with factory() as session:
+            channel = await session.get(NotificationChannel, channel_id)
+            assert channel is not None
+            channel.config_ciphertext = secret_box.encrypt_dict({"device": "fresh"})
+            channel.web_push_device_key = "device-fresh"
+            channel.consecutive_failures = 0
+            channel.disabled_reason = None
+            channel.enabled = True
+            await session.commit()
+        raise NotificationDeliveryError(
+            "webpush_subscription_expired", permanent=True, disable_channel=True
+        )
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", replace_subscription_then_expire)
+    event_id = await _send_one_event(factory, channel_id, "late-expired", now)
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        event = await session.get(OutboxEvent, event_id)
+        assert channel is not None
+        # 낡은 구독의 만료 실패가 새 구독을 비활성화하거나 스트릭을 올리지 않는다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+        assert secret_box.decrypt_dict(channel.config_ciphertext) == {"device": "fresh"}
+        assert channel.web_push_device_key == "device-fresh"
+        # 만료는 영구 실패라 이벤트만 종료된다(새 구독으로 재시도하지 않는다).
+        assert event is not None
+        assert event.status is OutboxStatus.FAILED
+        assert event.attempts == 1
+        assert event.last_error == "webpush_subscription_expired"
+        assert event.processed_at is not None
+    assert delivered == 0
+    assert counter.results == ["failed"]
+    assert gauge.values[-1] == 0
+
+
+async def test_reregister_between_read_and_write_keeps_new_subscription(
+    app, db_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """⚑ 리드 판정(#553): 비교 조회 일치 후~상태 쓰기 전 재등록이 커밋되는 창을 막는다.
+
+    헬퍼의 비교 조회는 행을 잠그지 않는다. 이 창에 재등록(별도 세션 커밋)이
+    끝나면 PK만 쓰는 절대값 UPDATE가 새 구독 식별자 위에 구 구독의
+    enabled=false·스트릭·영구 사유를 그대로 찍는다. 조건부 갱신(식별자 컬럼
+    기준)이 이를 no-op으로 만들어야 한다. 이벤트 결과 기록은 보존한다.
+    """
+
+    counter, gauge = _configure_owner(app, monkeypatch)
+    now = datetime.now(UTC)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    channel_id = await _create_channel(factory, "window phone", "window-old")
+    limit = delivery_module.WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        assert channel is not None
+        channel.consecutive_failures = limit - 1
+        channel.web_push_device_key = "window-old"
+        await session.commit()
+
+    fresh_config = secret_box.encrypt_dict({"device": "window-fresh"})
+
+    async def fail_with_vapid_auth(_kind, _config, _payload) -> None:
+        raise NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
+
+    monkeypatch.setattr(delivery_module, "deliver_notification", fail_with_vapid_auth)
+
+    original_helper = delivery_module._channel_row_moved_during_send
+
+    async def helper_then_reregister(session, channel_obj):
+        moved = await original_helper(session, channel_obj)
+        if not moved:
+            # 비교 조회가 일치한 직후의 창: 재등록 세션이 커밋한 결과를 같은
+            # 트랜잭션 경계에 반영한다(별도 세션 커밋과 동일한 효과).
+            await session.execute(
+                text(
+                    "UPDATE notification_channels"
+                    " SET config_ciphertext = :cfg,"
+                    " web_push_device_key = :device_key,"
+                    " enabled = 1, consecutive_failures = 0, disabled_reason = NULL"
+                    " WHERE id = :cid"
+                ),
+                {
+                    "cfg": fresh_config,
+                    "device_key": "window-fresh",
+                    "cid": channel_obj.id,
+                },
+            )
+        return moved
+
+    monkeypatch.setattr(delivery_module, "_channel_row_moved_during_send", helper_then_reregister)
+
+    event_id = await _send_one_event(factory, channel_id, "window", now)
+
+    delivered = await delivery_module.deliver_pending_notifications()
+
+    async with factory() as session:
+        channel = await session.get(NotificationChannel, channel_id)
+        event = await session.get(OutboxEvent, event_id)
+        assert channel is not None
+        # 새 구독이 구 구독의 임계 결과로 비활성화되거나 스트릭·사유가 바뀌지 않는다.
+        assert channel.enabled is True
+        assert channel.consecutive_failures == 0
+        assert channel.disabled_reason is None
+        assert secret_box.decrypt_dict(channel.config_ciphertext) == {"device": "window-fresh"}
+        assert channel.web_push_device_key == "window-fresh"
+        # 이벤트는 새 구독으로 재시도되도록 백오프 대기한다(결과 기록은 보존).
+        assert event is not None
+        assert event.status is OutboxStatus.PENDING
+        assert event.attempts == 1
+        assert event.last_error == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+        assert _as_utc(event.available_at) > now
+    assert delivered == 0
+    assert counter.results == []
+    assert gauge.values[-1] == 1
 
 
 @pytest.mark.parametrize(

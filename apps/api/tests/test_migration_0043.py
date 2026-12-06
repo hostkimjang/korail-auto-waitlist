@@ -36,7 +36,7 @@ def test_migration_0043_adds_the_durable_pending_fence(tmp_path: Path, monkeypat
     config = Config(str(API_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(API_ROOT / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_current_head() == "0043_protection_halt_fence"
+    assert scripts.get_current_head() == "0044_webpush_consecutive_cleanup"
     assert scripts.get_revision("0043_protection_halt_fence").down_revision == (  # type: ignore[union-attr]
         "0042_protection_halt"
     )

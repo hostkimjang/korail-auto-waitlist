@@ -1897,3 +1897,59 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
 - [ ] 운영 확인: 재등록된 `compose.release.yml`에 `.env`·시크릿 값이 베이크돼 있으므로 `.env`
   값을 바꾸면 그 파일을 `docker compose config`로 재렌더하고 `bundle_hashes` 해시를 함께
   갱신한다
+
+## 웹푸시 연속 실패 단계적 자동 정리 (t_25aaa462, 2026-12-06)
+
+- [x] 마이그레이션 `0044_webpush_consecutive_cleanup`(`0043_protection_halt_fence` 다음 헤드):
+  `notification_channels`에 `consecutive_failures`(NOT NULL, 앱 소유 기본값)·`disabled_reason`
+  (NULL=관리자 수동 비활성) 컬럼 추가. 서버 기본값은 추가 시 `0`으로 주고 두 번째 배치 블록에서
+  제거하며, 기존 행은 0을 보존한다. upgrade/downgrade 왕복·레거시 행 보존·스키마 컬럼 집합
+  단정 테스트(`tests/test_migration_0044.py`), 헤드 단정 16개 파일 갱신, 리비전 길이 관례
+  (`<= 32`) 확인
+- [x] 발송 루프 단계적 정리: 401/403(`webpush_vapid_auth_failed`)은 한 번의 실패로 비활성화하지
+  않고, 채널별 연속 실패가 10회(`WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT`)에 도달하면 자동
+  비활성화+사유 기록+이벤트 즉시 FAILED. 성공 시 카운터 리셋, 새 구독 재등록·관리자 재활성화·
+  중복 채널 병합 시에도 카운터 초기화. 404/410·400 즉각 비활성화(사유 기록)는 불변
+- [x] 같은 배치 발송 결과 보존: 발송 여부를 사전 sendable 스냅샷으로 인덱스별 적용
+  (`results_by_index`) — 같은 배치에서 임계 도달로 채널이 비활성화되어도 이미 성공한 발송이
+  미시도 실패(`channel_missing_or_disabled`)로 덮어써지지 않는다. 성공 시 재활성화는 자동
+  비활성 사유(`webpush_vapid_auth_failed`)만 되돌리고 404/410·400·관리자 비활성은 보존한다.
+  재등록 뒤 도착한 낡은 결과는 `_channel_row_moved_during_send`가 감지해 새 구독의 스트릭·
+  상태에 영향을 주지 않는다
+  (`tests/test_notification_delivery.py` 회귀 12건: 한도 도달 자동 비활성화, 중간 성공 리셋,
+  비활성화 후 재시도 0건, 같은 배치 성공+401 보존·재활성화, 성공 리셋의 실패 집계 선행,
+  만료 채널 뒤이은 성공 보존, 재등록 뒤 낡은 실패(401) 무영향, 어드민 비활성 경쟁 성공 보존,
+  재등록 뒤 낡은 만료(404) 무영향, 임계 뒤 영구 실패(404) 사유 승격, 임계 뒤 영구 실패(400)
+  사유 승격, 조회~쓰기 창 안 재등록이 새 구독 보존)
+- [x] 임계 도달 뒤 영구 실패의 사유 승격: 같은 배치에서 임계 자동 비활성 뒤 404/410·400 영구
+  실패가 도착하면 `disabled_reason`을 영구 카테고리로 승격하고 비활성을 유지한다 — 뒤이은
+  성공은 SENT/attempts=1을 보존하되 되살리지 않고, 다음 배치에서 전송 0건
+  (`channel_missing_or_disabled`). 영구 실패 분기(`error.disable_channel`)가 비활성 재확인
+  (`not channel.enabled`) 앞에 와야 배치 내 선후와 무관하게 승격된다
+- [x] 별도 세션 경합 창 직렬화(#553): 비교 조회(`_channel_row_moved_during_send`, 행 잠금 없음)가
+  일치한 뒤~채널 상태 쓰기 전에 재등록이 커밋되면 PK만 쓰는 절대값 UPDATE가 구 구독의
+  `enabled=false`·스트릭·사유를 새 구독 식별자 위에 그대로 찍는다(격리 PostgreSQL 16 두 세션
+  재현). 채널 상태 쓰기 전부(임계 비활성·영구 사유 승격·성공 리셋/재활성화)를 조건부 갱신
+  `_apply_channel_state`(WHERE 식별자 컬럼 쌍 `web_push_device_key`+`config_ciphertext`)로
+  직렬화해 창 안에서 0행 no-op으로 만들고, 이벤트 결과 기록(attempts·last_error·SENT/FAILED)은
+  무관하게 보존한다. 결정적 검증: `tests/test_reread_race.py`(리드 #542 재현, 회귀로 커밋) +
+  `test_reregister_between_read_and_write_keeps_new_subscription`(SQLite 창 회귀) + 격리 PG
+  두 세션 시나리오(조건부 갱신 0행 vs 구 코드 PK-only 1행, 임시 DB)
+- [x] 어드민 계약: 채널 조회 응답에 `consecutive_failures`·`disabled_reason` 노출
+  (`NotificationChannelRead`), 모델 컬럼 화이트리스트·기본값 단정 갱신
+  (`tests/test_notification_channel_model_contract.py`)
+- [x] 문서 동기화: `docs/OPERATIONS.md` 알림 채널 섹션에 "401/403 단계적 정리 기준" 문단 추가
+- [x] `0044` 격리 PostgreSQL 검증: 전용 DB(`rail_waitlist_acceptance_*`)에서 전체 체인
+  0040→0043 업그레이드 후 두 컬럼 부재 확인 → 0044 업그레이드 후 `consecutive_failures`
+  (NOT NULL·서버 기본값 없음)·`disabled_reason` NULL 가능 확인 → 0043 복귀 후 컬럼 제거·
+  `alembic current`=0043 확인 (테스트 이미지 컨테이너에서 실행, 검증 후 DB 드롭)
+- [x] 배포 순서: migration 서비스가 `alembic upgrade head`로 먼저 실행되고 api·worker가
+  `service_completed_successfully`로 뒤따른다(compose `depends_on`) — OPERATIONS의 "기동 시
+  자동 적용" 문구와 업데이트 절차(전체 서비스를 같은 revision으로 재생성)와 정합
+- [x] 구버전 쓰기 호환성(왕복 항목과 분리): 0044 창(컬럼 추가 후 서버 기본값 제거 상태)에서
+  구버전 코드의 채널 INSERT는 `consecutive_failures`의 NOT NULL·서버 기본값 부재로 실패한다 —
+  마이그레이션과 코드 갱신을 한 번의 배포로 끝내고, 복귀 시에는 이전 리비전 전체 서비스를
+  재생성해야 한다(마이그레이션만 0043으로 되돌리고 신버전 코드를 유지하는 부분 복귀 불가)
+- [ ] 배포 후 실 운영 확인: 기존에 401/403이 반복되던 실패 구독이 연속 10회 후 자동
+  비활성화되고 `disabled_reason`=`webpush_vapid_auth_failed`로 남는지 운영 로그에서 확인
+  (t_25aaa462 시점 미관측 — 운영 확인 항목으로 유지)

@@ -32,6 +32,8 @@ class NotificationChannelRead(ApiModel):
     kind: NotificationKind
     name: str
     enabled: bool
+    consecutive_failures: int
+    disabled_reason: str | None = None
     configured: bool = True
     device_key: str | None = None
     active_device_count: int | None = None

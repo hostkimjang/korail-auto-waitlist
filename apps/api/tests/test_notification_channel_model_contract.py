@@ -138,6 +138,8 @@ def test_notification_channel_preserves_mapper_columns_and_metadata() -> None:
         ("config_ciphertext", "TEXT", False, False, None, None, False, False, False),
         ("web_push_device_key", "VARCHAR(43)", True, False, None, None, False, False, False),
         ("enabled", "BOOLEAN", False, False, None, None, True, False, False),
+        ("consecutive_failures", "INTEGER", False, False, None, None, True, False, False),
+        ("disabled_reason", "VARCHAR(80)", True, False, None, None, False, False, False),
         ("created_at", "DATETIME", False, False, None, None, True, False, False),
         ("updated_at", "DATETIME", False, False, None, None, True, False, True),
     ]
@@ -187,6 +189,9 @@ def test_notification_channel_preserves_python_defaults_and_onupdate() -> None:
 
     assert str(UUID(id_value)) == id_value
     assert table.c.enabled.default.arg is True
+    assert table.c.consecutive_failures.default.arg == 0
+    assert table.c.disabled_reason.nullable is True
+    assert table.c.disabled_reason.default is None
     for value in (created_at, updated_at, updated_onupdate):
         assert value.tzinfo is not None
         assert value.utcoffset() == timedelta(0)

@@ -28,6 +28,7 @@ class NotificationDeliveryError(RuntimeError):
         disable_channel: bool = False,
     ) -> None:
         super().__init__(category)
+        self.category = category
         self.permanent = permanent
         self.disable_channel = disable_channel
 
@@ -40,6 +41,9 @@ BLOCKED_HOSTNAMES = {
 
 WEBPUSH_EXPIRED_STATUS_CODES = {404, 410}
 WEBPUSH_VAPID_AUTH_STATUS_CODES = {401, 403}
+# The delivery loop keys its consecutive-failure cleanup counter off this exact
+# category; keep the classifier and the loop in sync through this constant.
+WEBPUSH_VAPID_AUTH_FAILED_CATEGORY = "webpush_vapid_auth_failed"
 WEBPUSH_HIGH_URGENCY_STATUSES = frozenset(
     {
         "official_waitlist",
@@ -233,7 +237,7 @@ def _classify_webpush_provider_error(error: WebPushException) -> NotificationDel
             disable_channel=True,
         )
     if status_code in WEBPUSH_VAPID_AUTH_STATUS_CODES:
-        return NotificationDeliveryError("webpush_vapid_auth_failed")
+        return NotificationDeliveryError(WEBPUSH_VAPID_AUTH_FAILED_CATEGORY)
     if status_code == 400:
         return NotificationDeliveryError(
             "webpush_subscription_rejected",

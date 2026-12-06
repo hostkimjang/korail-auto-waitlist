@@ -45,6 +45,7 @@ _CURRENT_SCOPE: ContextVar[_PacingScope | None] = ContextVar(
 @dataclass
 class LoginSubmissionObservation:
     background_submission_started: bool = False
+    submission_dispatched: bool = False
 
 
 _OBSERVATION: ContextVar[LoginSubmissionObservation | None] = ContextVar(
@@ -104,6 +105,13 @@ async def record_login_submission() -> None:
     scope = _CURRENT_SCOPE.get()
     if scope is not None:
         await scope.pacer.record_login_submission()
+
+
+def note_login_dispatch() -> None:
+    """Mark the click boundary; a click that raises can still have sent the form."""
+    observation = _OBSERVATION.get()
+    if observation is not None:
+        observation.submission_dispatched = True
 
 
 def note_observed_submission() -> None:

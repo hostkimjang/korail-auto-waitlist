@@ -36,6 +36,8 @@ def build_login_verify_request(credentials: ProviderCredentials) -> KorailLoginV
 
 def project_login_verification_result(
     result: KorailLoginVerifyResult,
+    *,
+    prewarm: bool = False,
 ) -> ProviderLoginVerification:
     """Map one validated sidecar result onto the provider-neutral outcome."""
     return ProviderLoginVerification(
@@ -44,6 +46,15 @@ def project_login_verification_result(
         retry_after_seconds=result.retry_after_seconds,
         cooldown_reason=result.cooldown_reason,
         background_submission_blocked=result.background_submission_blocked is True,
+        submission_state=(
+            "dispatched"
+            if result.submission_dispatched is True
+            else "not_dispatched"
+            if result.submission_dispatched is False
+            else "unknown"
+            if prewarm
+            else None
+        ),
     )
 
 

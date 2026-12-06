@@ -166,8 +166,8 @@ def create_app(
         protection_seconds=settings.seat_status_protection_cooldown_seconds,
     )
     # Option B (t_b74b7077): the demand-less idle-login budget persists in the same
-    # internal Redis as the protection ladder so the per-credential-version spend
-    # survives restarts. Borrows the client; seat_status_redis owns its lifecycle.
+    # internal Redis as the protection ladder so the account/version claim survives
+    # restarts. Borrows the client; seat_status_redis owns its lifecycle.
     idle_login_budget_store = RedisIdleLoginBudgetStore(app.state.seat_status_redis)
     app.state.timetable_snapshot_cache = TimetableSnapshotCache()
     app.state.timetable_snapshot_session_factory = session_factory

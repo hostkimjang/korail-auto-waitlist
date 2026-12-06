@@ -36,6 +36,7 @@ class ProviderLoginVerification:
     retry_after_seconds: int | None = None
     cooldown_reason: _ProviderCooldownReasonValue | None = None
     background_submission_blocked: bool = False
+    submission_state: _typing.Literal["not_dispatched", "dispatched", "unknown"] | None = None
 
     def __post_init__(self) -> None:
         if self.background_submission_blocked and (

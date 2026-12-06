@@ -655,11 +655,7 @@ async def _prewarm_account(
     registry: ProviderRuntimePrewarmRegistry,
     account_runtime: _EnabledAccountRuntime,
 ) -> tuple[RailProviderAuthStatus, bool, bool]:
-    """Run one bounded login; return (outcome, background submission blocked,
-    remote submission confirmed). The last fact separates the stored status
-    from the submission budget: a confirmed remote submission spends the
-    Option B idle-login budget even when the stored status folds to
-    ``failed`` (review fix ①)."""
+    """Return (stored outcome, background protection, keep idle budget claim)."""
 
     provider = account_runtime.provider
     credentials = account_runtime.credentials
@@ -675,7 +671,7 @@ async def _prewarm_account(
         )
         registry.outcomes[provider] = "failed"
         LOGGER.warning("Provider runtime prewarm failed provider=%s", provider.value)
-        return "failed", False, False
+        return "failed", False, True
 
     if verification.failure_kind == "provider_cooldown":
         if verification.cooldown_reason is None or verification.retry_after_seconds is None:
@@ -683,7 +679,7 @@ async def _prewarm_account(
         raise _ProviderCooldownDeferred(
             verification.cooldown_reason, verification.retry_after_seconds
         )
-    remote_submission_confirmed = _idle_login_budget_consumes(verification)
+    keep_idle_budget_claim = _idle_login_budget_consumes(verification)
     outcome = _account_status(verification.outcome)
     registry.record_submission_failure(
         provider,
@@ -738,7 +734,7 @@ async def _prewarm_account(
         provider.value,
         verification.outcome.value,
     )
-    return outcome, verification.background_submission_blocked, remote_submission_confirmed
+    return outcome, verification.background_submission_blocked, keep_idle_budget_claim
 
 
 async def _restore_authenticated_account(
@@ -1117,8 +1113,8 @@ async def recover_provider_sessions_once(
             # credential-submission login for cold sessions, and SRT never sets it.
             # The one exception is Option B (t_b74b7077): a cold not_checked account
             # admitted by the demand-less idle-login budget above reaches begin_prewarm
-            # here, one bounded submission per credential version. begin_prewarm below
-            # still enforces the existing failure backoff.
+            # here, one bounded submission per account row and credential version.
+            # begin_prewarm below still enforces the existing failure backoff.
             if not idle_budget_admitted and (
                 keepalive_probe_age is None or provider is not Provider.KORAIL or halted
             ):
@@ -1139,18 +1135,6 @@ async def recover_provider_sessions_once(
         # runtime-status login_gate carry the same id, so one blocked probe is traceable
         # from the due moment through the gate to the next-admission estimate.
         attempt_provider_call_id = _new_log_id()
-        if idle_budget_admitted:
-            # Option B (t_b74b7077): this is the bounded demand-less submission. One
-            # line per admitted attempt keeps the 2026-12-06 silence window observable;
-            # the budget itself is spent only on a confirmed remote submission in the
-            # finally block.
-            LOGGER.info(
-                "Provider runtime idle login admitted provider=%s credential_version=%d "
-                "provider_call_id=%s",
-                provider.value,
-                credential_version,
-                attempt_provider_call_id,
-            )
         if keepalive_probe_age is not None:
             # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
             # in-flight attempt does not repeat this line on every tick. The demand
@@ -1167,13 +1151,27 @@ async def recover_provider_sessions_once(
         outcome: RailProviderAuthStatus | None = None
         deferred = False
         background_submission_blocked = False
-        remote_submission_confirmed = False
+        idle_budget_store = registry.idle_login_budget if idle_budget_admitted else None
+        idle_budget_claimed = False
+        keep_idle_budget_claim = True  # Cancellation or an unknown result cannot refund.
         try:
-            (
-                outcome,
-                background_submission_blocked,
-                remote_submission_confirmed,
-            ) = await _prewarm_account(
+            if idle_budget_admitted:
+                if idle_budget_store is None or not await idle_budget_store.reserve_budget(
+                    provider,
+                    account_runtime.account_id,
+                    credential_version,
+                    attempt_provider_call_id,
+                ):
+                    continue
+                idle_budget_claimed = True
+                LOGGER.info(
+                    "Provider runtime idle login admitted provider=%s credential_version=%d "
+                    "provider_call_id=%s",
+                    provider.value,
+                    credential_version,
+                    attempt_provider_call_id,
+                )
+            outcome, background_submission_blocked, keep_idle_budget_claim = await _prewarm_account(
                 session_factory,
                 verifier,
                 registry,
@@ -1191,6 +1189,7 @@ async def recover_provider_sessions_once(
                     account_runtime.auth_status,
                 )
         except _ProviderCooldownDeferred as error:
+            keep_idle_budget_claim = False
             deferred = True
             registry.defer_prewarm(
                 provider,
@@ -1227,23 +1226,6 @@ async def recover_provider_sessions_once(
                 # adapter outage never reached the credential check, so it must not
                 # exhaust recovery before the adapter is reachable again.
                 registry.mark_auth_revision_attempted(revision)
-            idle_budget_store = registry.idle_login_budget
-            if (
-                idle_budget_admitted
-                and idle_budget_store is not None
-                and remote_submission_confirmed
-            ):
-                # Option B (t_b74b7077): the demand-less budget is spent only on a
-                # confirmed remote submission — the two verdicts plus a submission
-                # whose response never came back (the operator already received the
-                # form). A defer, a protection verdict (423) or a pre-submission
-                # local failure leaves the budget intact, so the account keeps its
-                # one bounded idle login per account connection. The Redis store
-                # also remembers the spend in-process, so a lost marker write still
-                # blocks a repeat within this process (review fix ①).
-                await idle_budget_store.mark_budget_spent(
-                    provider, account_runtime.account_id, credential_version
-                )
             if outcome == "provider_blocked" and (
                 not recovery_attempt or background_submission_blocked
             ):
@@ -1256,6 +1238,13 @@ async def recover_provider_sessions_once(
                 registry.protection_halt_pending[provider] = revision
                 if await _persist_protection_halt(session_factory, account_runtime, revision):
                     registry.protection_halt_pending.pop(provider, None)
+            if idle_budget_claimed and idle_budget_store is not None and not keep_idle_budget_claim:
+                await idle_budget_store.refund_budget(
+                    provider,
+                    account_runtime.account_id,
+                    credential_version,
+                    attempt_provider_call_id,
+                )
     return attempted
 
 

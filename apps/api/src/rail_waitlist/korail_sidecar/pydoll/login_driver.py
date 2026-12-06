@@ -932,6 +932,7 @@ class PydollLoginDomDriver:
         try:
             submission.arm()
             await _pacing.record_login_submission()
+            _pacing.note_login_dispatch()
             if credential_input is None:
                 await self._port._login_step("login_submit", submit.click(humanize=True))
             else:

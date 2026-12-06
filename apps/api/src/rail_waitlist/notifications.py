@@ -4,6 +4,7 @@ import asyncio
 import base64
 import ipaddress
 import json
+import re
 import socket
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -48,6 +49,52 @@ WEBPUSH_HIGH_URGENCY_STATUSES = frozenset(
         "auth_required",
     }
 )
+
+# Discord user ids are snowflakes: 17-20 ASCII decimal digits that must also fit a
+# uint64. `\d` would also match fullwidth digits that Discord rejects, so the pattern
+# is ASCII-only and the parsed value is range-checked; a mention is only honored for
+# an id in this shape so a stored config can never widen the ping beyond one user.
+DISCORD_MENTION_USER_ID_PATTERN = re.compile(r"\A[0-9]{17,20}\Z")
+DISCORD_MENTION_USER_ID_MAX = 2**64 - 1
+
+
+def is_discord_mention_user_id(value: object) -> bool:
+    """True when a config value is a Discord snowflake usable as a webhook mention."""
+    if not isinstance(value, str) or DISCORD_MENTION_USER_ID_PATTERN.match(value) is None:
+        return False
+    return int(value) <= DISCORD_MENTION_USER_ID_MAX
+
+
+def _discord_response_confirms_storage(response: httpx2.Response) -> bool:
+    """True when a Discord webhook response reports the stored message.
+
+    ``wait=false`` can answer 204 even when the message was not stored; ``wait=true``
+    returns the persisted message object. A 2xx without that body is treated as
+    unconfirmed so delivery fails loudly instead of recording a silent success that
+    the other-channel fallback should cover.
+    """
+    if response.status_code == 204 or not response.content:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and bool(body.get("id"))
+
+
+def _with_single_wait_param(url: str) -> str:
+    """Compose the final webhook query: keep other pairs, force exactly one wait=true.
+
+    httpx2's ``params`` argument replaces the URL's existing query instead of
+    merging, so ``params={"wait": "true"}`` would drop a configured ``thread_id``
+    and break Discord thread targeting (forum and media webhooks). Every other
+    pair keeps its original encoding and position; any existing wait value is
+    replaced by a single ``wait=true``.
+    """
+    parsed = urlsplit(url)
+    kept = [part for part in parsed.query.split("&") if part and part.split("=", 1)[0] != "wait"]
+    query = "&".join([*kept, "wait=true"])
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", query, ""))
 
 
 def _invalid_webpush_subscription_error() -> NotificationDeliveryError:
@@ -313,9 +360,23 @@ async def deliver_notification(
             )
         elif kind == NotificationKind.DISCORD_WEBHOOK:
             pinned_url, host_header, sni_hostname = await validated_webhook_target(config["url"])
+            content = message.get("message", "알림 테스트")
+            discord_payload: dict[str, Any] = {"content": content}
+            mention_user_id = config.get("mention_user_id")
+            if is_discord_mention_user_id(mention_user_id):
+                # A configured mention turns delivery into a pinging notification for the
+                # payment-deadline window. allowed_mentions keeps the generated content
+                # from expanding into other pings; an invalid stored id degrades to a
+                # plain message instead of failing the whole delivery.
+                discord_payload["content"] = f"<@{mention_user_id}> {content}"
+                discord_payload["allowed_mentions"] = {"users": [mention_user_id]}
             response = await client.post(
-                pinned_url,
-                json={"content": message.get("message", "알림 테스트")},
+                _with_single_wait_param(pinned_url),
+                # wait=true makes Discord store the message before answering and return
+                # the stored message object, so a successful response confirms storage.
+                # The query is composed directly because httpx2 params replace the
+                # URL's existing query (a configured thread_id would be lost).
+                json=discord_payload,
                 headers={"Host": host_header},
                 follow_redirects=False,
                 extensions={"sni_hostname": sni_hostname},
@@ -335,6 +396,13 @@ async def deliver_notification(
         if response.is_redirect:
             raise NotificationDeliveryError("webhook_redirect_blocked")
         response.raise_for_status()
+        if kind == NotificationKind.DISCORD_WEBHOOK and not _discord_response_confirms_storage(
+            response
+        ):
+            # Without the stored message body the message may never have been stored;
+            # fail loudly so the outbox retries and the other-channel fallback can
+            # carry the time-critical copy.
+            raise NotificationDeliveryError("discord_message_not_persisted")
     except NotificationDeliveryError:
         raise
     except (httpx2.HTTPError, KeyError, ValueError) as error:

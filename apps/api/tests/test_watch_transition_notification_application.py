@@ -199,6 +199,8 @@ async def test_watch_transition_notification_message_matrix(
         assert event.payload["attempt_finished_at"] is None
         assert event.payload["workflow_stage"] is None
         assert event.payload["retry_condition"] is None
+        # Cross-channel fallback grouping needs the transition identity on the payload.
+        assert event.payload["transition_token"] == transition_token
 
 
 async def test_observation_candidate_wins_without_leaking_an_unrelated_attempt(db_engine) -> None:

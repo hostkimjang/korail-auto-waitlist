@@ -7,6 +7,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select
@@ -29,6 +30,7 @@ from rail_waitlist.notification_management.schemas import QueuedResponse as Feat
 from rail_waitlist.notification_management.service import (
     TEST_NOTIFICATION_MESSAGE,
     TEST_NOTIFICATION_TITLE,
+    NotificationConfigError,
     create_notification_channel,
     queue_test_notification,
     update_notification_channel,
@@ -165,6 +167,88 @@ async def test_notification_management_service_preserves_encryption_and_outbox_c
     }
     assert events[0].dedupe_key == f"notification:{channel.id}:test:{requested_at.isoformat()}"
     assert events[0].status is OutboxStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    "mention_user_id",
+    [
+        "everyone",
+        "1234567890123456",
+        "123456789012345678901",
+        "１２３４５６７８９０１２３４５６７８",
+        "99999999999999999999",
+    ],
+    ids=["word", "16-digits", "21-digits", "fullwidth", "uint64-overflow"],
+)
+async def test_discord_mention_user_id_must_be_a_snowflake(db_engine, mention_user_id: str) -> None:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        with pytest.raises(NotificationConfigError, match="mention"):
+            await create_notification_channel(
+                session,
+                FeatureNotificationChannelCreate(
+                    kind=NotificationKind.DISCORD_WEBHOOK,
+                    name="멘션 채널",
+                    config={"url": "https://8.8.8.8/hook", "mention_user_id": mention_user_id},
+                ),
+            )
+
+
+async def test_discord_mention_user_id_accepts_the_uint64_maximum(db_engine) -> None:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        channel = await create_notification_channel(
+            session,
+            FeatureNotificationChannelCreate(
+                kind=NotificationKind.DISCORD_WEBHOOK,
+                name="멘션 채널",
+                config={
+                    "url": "https://8.8.8.8/hook",
+                    "mention_user_id": "18446744073709551615",
+                },
+            ),
+        )
+        stored = secret_box.decrypt_dict(channel.config_ciphertext)
+
+    assert stored == {
+        "url": "https://8.8.8.8/hook",
+        "mention_user_id": "18446744073709551615",
+    }
+
+
+async def test_discord_mention_user_id_is_normalized_on_create(db_engine) -> None:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        channel = await create_notification_channel(
+            session,
+            FeatureNotificationChannelCreate(
+                kind=NotificationKind.DISCORD_WEBHOOK,
+                name="멘션 채널",
+                config={
+                    "url": "https://8.8.8.8/hook",
+                    "mention_user_id": "  123456789012345678  ",
+                },
+            ),
+        )
+        stored = secret_box.decrypt_dict(channel.config_ciphertext)
+
+    assert stored == {"url": "https://8.8.8.8/hook", "mention_user_id": "123456789012345678"}
+
+
+async def test_discord_blank_mention_user_id_is_dropped_on_create(db_engine) -> None:
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session:
+        channel = await create_notification_channel(
+            session,
+            FeatureNotificationChannelCreate(
+                kind=NotificationKind.DISCORD_WEBHOOK,
+                name="멘션 없는 채널",
+                config={"url": "https://8.8.8.8/hook", "mention_user_id": "   "},
+            ),
+        )
+        stored = secret_box.decrypt_dict(channel.config_ciphertext)
+
+    assert stored == {"url": "https://8.8.8.8/hook"}
 
 
 async def test_web_push_channels_are_device_scoped_and_idempotent(client) -> None:

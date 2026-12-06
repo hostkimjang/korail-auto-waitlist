@@ -163,7 +163,8 @@ async def test_chat_channels_preserve_the_detailed_korean_message(kind, config, 
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx2.Response(204)
+        # Discord wait=true reports the stored message; telegram ignores the body.
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
 
     message = (
         "SRT · SRT-305 · 2026년 8월 5일 (수) · 수서 12:30 → 부산 14:55 · 일반실 · 2명\n"
@@ -174,6 +175,164 @@ async def test_chat_channels_preserve_the_detailed_korean_message(kind, config, 
 
     assert len(requests) == 1
     assert json.loads(requests[0].content)[expected_field] == message
+
+
+async def test_discord_mention_prepends_the_user_and_restricts_allowed_mentions():
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        # wait=true: Discord returns the stored message object before answering.
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
+
+    message = "SRT · SRT-305 · 결제 기한 10분 — 지금 결제해 주세요."
+    config = {"url": "https://8.8.8.8/hook", "mention_user_id": "123456789012345678"}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    assert requests[0].url.params["wait"] == "true"
+    payload = json.loads(requests[0].content)
+    assert payload["content"] == f"<@123456789012345678> {message}"
+    assert payload["allowed_mentions"] == {"users": ["123456789012345678"]}
+
+
+async def test_discord_without_mention_keeps_the_existing_wire_shape():
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        # wait=true: Discord returns the stored message object before answering.
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
+
+    message = "레일웨잇 알림입니다."
+    config = {"url": "https://8.8.8.8/hook"}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    assert requests[0].url.params["wait"] == "true"
+    assert json.loads(requests[0].content) == {"content": message}
+
+
+@pytest.mark.parametrize(
+    ("base_url", "expected_query"),
+    [
+        (
+            "https://8.8.8.8/hook?thread_id=999&wait=false",
+            "thread_id=999&wait=true",
+        ),
+        ("https://8.8.8.8/hook?thread_id=999", "thread_id=999&wait=true"),
+        ("https://8.8.8.8/hook", "wait=true"),
+    ],
+    ids=["thread-id-and-wait-false", "thread-id-only", "plain-url"],
+)
+async def test_discord_wait_true_keeps_other_query_pairs_and_replaces_only_wait(
+    base_url: str,
+    expected_query: str,
+) -> None:
+    """httpx2 params replace the URL query, so the final URL must keep thread_id.
+
+    A configured ``thread_id`` targets the Discord thread the webhook belongs to;
+    dropping it misroutes the payment-deadline ping and can fail forum and media
+    webhooks. The wait rewrite must leave every other pair untouched.
+    """
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        # wait=true: Discord returns the stored message object before answering.
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
+
+    config = {"url": base_url}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": "레일웨잇 알림입니다."}, client
+        )
+
+    assert len(requests) == 1
+    final_url = requests[0].url
+    assert str(final_url) == f"https://8.8.8.8/hook?{expected_query}"
+    assert final_url.params["wait"] == "true"
+    if "thread_id" in expected_query:
+        assert final_url.params["thread_id"] == "999"
+
+
+@pytest.mark.parametrize(
+    "mention_user_id",
+    [
+        "everyone",
+        "1234567890123456",
+        "123456789012345678901",
+        "１２３４５６７８９０１２３４５６７８",
+        "99999999999999999999",
+    ],
+    ids=["word", "16-digits", "21-digits", "fullwidth", "uint64-overflow"],
+)
+async def test_discord_invalid_stored_mention_degrades_to_plain_message(
+    mention_user_id: str,
+) -> None:
+    requests: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={"id": "1234567890123456789"})
+
+    message = "레일웨잇 알림입니다."
+    config = {"url": "https://8.8.8.8/hook", "mention_user_id": mention_user_id}
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        await deliver_notification(
+            NotificationKind.DISCORD_WEBHOOK, config, {"message": message}, client
+        )
+
+    assert len(requests) == 1
+    payload = json.loads(requests[0].content)
+    assert payload == {"content": message}
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(204),
+        httpx2.Response(200, json={}),
+        httpx2.Response(200, json={"id": None}),
+    ],
+    ids=["204", "200-empty-body", "200-without-id"],
+)
+async def test_discord_unstored_message_fails_instead_of_recording_silent_success(
+    response: httpx2.Response,
+) -> None:
+    """A 2xx without the stored message body must not be recorded as delivered."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return response
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        with pytest.raises(NotificationDeliveryError, match="discord_message_not_persisted"):
+            await deliver_notification(
+                NotificationKind.DISCORD_WEBHOOK,
+                {"url": "https://8.8.8.8/hook"},
+                {"message": "레일웨잇 알림입니다."},
+                client,
+            )
+
+
+async def test_discord_http_error_is_wrapped_as_delivery_error() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, text="server error")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        with pytest.raises(NotificationDeliveryError, match="HTTPStatusError"):
+            await deliver_notification(
+                NotificationKind.DISCORD_WEBHOOK,
+                {"url": "https://8.8.8.8/hook"},
+                {"message": "레일웨잇 알림입니다."},
+                client,
+            )
 
 
 async def test_web_push_uses_high_urgency_only_for_time_sensitive_payloads(monkeypatch):

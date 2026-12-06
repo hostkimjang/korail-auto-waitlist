@@ -314,6 +314,10 @@ async def add_watch_notifications(
                 "channel_id": channel_id,
                 "watch_id": watch.id,
                 "status": target.value,
+                # Groups this notification with the other channels' copies of the same
+                # transition for the delivery fallback without re-deriving it from the
+                # hashed outbox dedupe key.
+                "transition_token": transition_token,
                 "message": message,
                 "provider": watch.provider.value,
                 "candidate_id": candidate.id if candidate is not None else None,

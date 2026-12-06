@@ -1902,12 +1902,27 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
   않고, 채널별 연속 실패가 10회(`WEBPUSH_VAPID_AUTO_DISABLE_FAILURE_LIMIT`)에 도달하면 자동
   비활성화+사유 기록+이벤트 즉시 FAILED. 성공 시 카운터 리셋, 새 구독 재등록·관리자 재활성화·
   중복 채널 병합 시에도 카운터 초기화. 404/410·400 즉각 비활성화(사유 기록)는 불변
-  (`tests/test_notification_delivery.py` 회귀 3건: 한도 도달 자동 비활성화, 중간 성공 리셋,
-  비활성화 후 신규 알림 재시도 0건)
+- [x] 같은 배치 발송 결과 보존: 발송 여부를 사전 sendable 스냅샷으로 인덱스별 적용
+  (`results_by_index`) — 같은 배치에서 임계 도달로 채널이 비활성화되어도 이미 성공한 발송이
+  미시도 실패(`channel_missing_or_disabled`)로 덮어써지지 않는다. 성공 시 재활성화는 자동
+  비활성 사유(`webpush_vapid_auth_failed`)만 되돌리고 404/410·400·관리자 비활성은 보존한다.
+  재등록 뒤 도착한 낡은 결과는 `_channel_row_moved_during_send`가 감지해 새 구독의 스트릭·
+  상태에 영향을 주지 않는다
+  (`tests/test_notification_delivery.py` 회귀 9건: 한도 도달 자동 비활성화, 중간 성공 리셋,
+  비활성화 후 재시도 0건, 같은 배치 성공+401 보존·재활성화, 성공 리셋의 실패 집계 선행,
+  만료 채널 뒤이은 성공 보존, 재등록 뒤 낡은 실패(401) 무영향, 어드민 비활성 경쟁 성공 보존,
+  재등록 뒤 낡은 만료(404) 무영향)
 - [x] 어드민 계약: 채널 조회 응답에 `consecutive_failures`·`disabled_reason` 노출
   (`NotificationChannelRead`), 모델 컬럼 화이트리스트·기본값 단정 갱신
   (`tests/test_notification_channel_model_contract.py`)
 - [x] 문서 동기화: `docs/OPERATIONS.md` 알림 채널 섹션에 "401/403 단계적 정리 기준" 문단 추가
+- [x] `0044` 격리 PostgreSQL 검증: 전용 DB(`rail_waitlist_acceptance_*`)에서 전체 체인
+  0040→0043 업그레이드 후 두 컬럼 부재 확인 → 0044 업그레이드 후 `consecutive_failures`
+  (NOT NULL·서버 기본값 없음)·`disabled_reason` NULL 가능 확인 → 0043 복귀 후 컬럼 제거·
+  `alembic current`=0043 확인 (테스트 이미지 컨테이너에서 실행, 검증 후 DB 드롭)
+- [x] 배포 순서: migration 서비스가 `alembic upgrade head`로 먼저 실행되고 api·worker가
+  `service_completed_successfully`로 뒤따른다(compose `depends_on`) — OPERATIONS의 "기동 시
+  자동 적용" 문구와 업데이트 절차(전체 서비스를 같은 revision으로 재생성)와 정합
 - [ ] 배포 후 실 운영 확인: 기존에 401/403이 반복되던 실패 구독이 연속 10회 후 자동
   비활성화되고 `disabled_reason`=`webpush_vapid_auth_failed`로 남는지 운영 로그에서 확인
   (t_25aaa462 시점 미관측 — 운영 확인 항목으로 유지)

@@ -207,6 +207,40 @@ async def _attempt_channel_send(
     return None
 
 
+async def _channel_row_moved_during_send(
+    session: AsyncSession, channel: NotificationChannel
+) -> bool:
+    """Whether the channel row moved outside this batch while the send was in flight.
+
+    Re-registration/replacement swaps the subscription in a separate session and an
+    admin can disable the channel concurrently, so a result applied after the send may
+    describe an older subscription. Snapshot the in-memory values (they already carry
+    this batch's own writes once flushed), read the row back, and compare: any
+    difference means someone else moved it and the late result must not touch the
+    current subscription's streak or state.
+    """
+    before = (
+        channel.enabled,
+        channel.consecutive_failures,
+        channel.disabled_reason,
+        channel.config_ciphertext,
+        channel.web_push_device_key,
+    )
+    await session.flush()
+    row = (
+        await session.execute(
+            select(
+                NotificationChannel.enabled,
+                NotificationChannel.consecutive_failures,
+                NotificationChannel.disabled_reason,
+                NotificationChannel.config_ciphertext,
+                NotificationChannel.web_push_device_key,
+            ).where(NotificationChannel.id == channel.id)
+        )
+    ).first()
+    return row is None or tuple(row) != before
+
+
 async def deliver_pending_notifications() -> int:
     """Deliver one locked notification outbox batch, sending channels independently."""
 
@@ -229,7 +263,11 @@ async def deliver_pending_notifications() -> int:
         delivered = 0
 
         for index, (event, channel) in enumerate(attempts):
-            if channel is None or not channel.enabled:
+            if index not in results_by_index:
+                # Not sent: the channel was missing or already disabled when this batch was
+                # locked. Judge "was it sent?" by the pre-send sendable snapshot, not by
+                # re-reading the mutable enabled flag: an earlier event in this batch may
+                # have disabled the channel after this send already returned a result.
                 event.status = OutboxStatus.FAILED
                 event.processed_at = now
                 event.last_error = "channel_missing_or_disabled"
@@ -238,6 +276,7 @@ async def deliver_pending_notifications() -> int:
                     session, event=event, failed_channel_id=event.aggregate_id, now=now
                 )
                 continue
+            assert channel is not None  # sendable snapshot guarantees a live channel here
             event.attempts += 1
             result = results_by_index[index]
             if isinstance(result, NotificationDeliveryError):
@@ -254,15 +293,39 @@ async def deliver_pending_notifications() -> int:
                 event.last_error = None
                 delivered += 1
                 OUTBOX_DELIVERIES.labels("sent").inc()
-                if channel.consecutive_failures:
-                    # A delivered copy proves the subscription is healthy again; the
-                    # consecutive-failure streak restarts from zero.
-                    channel.consecutive_failures = 0
+                # A delivered copy is the strongest proof the subscription is healthy:
+                # keep the result above even when the row moved on during the send, then
+                # reset the streak. An earlier event in this same batch that disabled the
+                # channel on the threshold is transient evidence and gets undone here,
+                # while a 404/410/400 disable (the subscription itself is gone) and an
+                # admin disable stay off — a raced success cannot resurrect them.
+                if not await _channel_row_moved_during_send(session, channel):
+                    if channel.consecutive_failures:
+                        channel.consecutive_failures = 0
+                    if (
+                        not channel.enabled
+                        and channel.disabled_reason == WEBPUSH_VAPID_AUTH_FAILED_CATEGORY
+                    ):
+                        channel.enabled = True
+                        channel.disabled_reason = None
             else:
                 # Never persist provider responses, URLs, tokens, or message bodies.
                 event.last_error = str(error)[:80]
                 channel_disabled = False
-                if error.disable_channel:
+                if await _channel_row_moved_during_send(session, channel):
+                    # The row moved outside this batch while the send was in flight
+                    # (re-registration/replacement swapped the subscription, or an admin
+                    # disabled it). The failure belongs to the old subscription: record
+                    # the event outcome only and leave the current subscription's streak
+                    # and state alone.
+                    pass
+                elif not channel.enabled:
+                    # An earlier event in this batch already turned the channel off (404
+                    # or the threshold). This send really happened, so keep its result
+                    # and stop retrying immediately instead of counting a streak on a
+                    # channel that is already retired.
+                    channel_disabled = True
+                elif error.disable_channel:
                     channel.enabled = False
                     channel.disabled_reason = error.category
                     channel_disabled = True

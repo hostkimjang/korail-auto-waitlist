@@ -184,7 +184,10 @@ async def test_official_session_probe_executes_json_mime_and_failure_boundaries(
             input=json.dumps({"script": script, "status": status, "mime": mime, "body": body}),
             text=True,
             capture_output=True,
-            timeout=5,
+            # 30s covers node cold start and transient CPU contention under
+            # full-suite load; the 5s cap flaked intermittently (card
+            # t_e60b0849, same cold-start class as card t_e5c1bb1e).
+            timeout=30,
             check=True,
         )
         result = json.loads(completed.stdout)

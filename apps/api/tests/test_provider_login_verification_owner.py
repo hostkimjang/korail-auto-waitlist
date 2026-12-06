@@ -122,6 +122,10 @@ CANONICAL_CONSUMERS = {
     },
     "rail_waitlist/main.py": {"ProviderLoginVerifier"},
     "rail_waitlist/provider_account_management/http.py": {"ProviderLoginVerificationOutcome"},
+    "rail_waitlist/provider_account_management/idle_login_budget.py": {
+        "ProviderLoginVerification",
+        "ProviderLoginVerificationOutcome",
+    },
     "rail_waitlist/provider_adapters/korail_browser_auth_policy.py": {
         "ProviderLoginVerification",
         "ProviderLoginVerificationOutcome",

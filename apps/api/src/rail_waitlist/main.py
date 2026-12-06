@@ -43,6 +43,7 @@ from .notification_management.http import router as notification_management_rout
 from .operation_summary.http import router as operation_summary_router
 from .outbox_management.models import OutboxEvent
 from .provider_account_management.http import router as provider_account_management_router
+from .provider_account_management.idle_login_budget import RedisIdleLoginBudgetStore
 from .provider_account_management.login_verification import ProviderLoginVerifier
 from .provider_account_management.runtime import (
     ProviderRuntimePrewarmRegistry,
@@ -164,6 +165,10 @@ def create_app(
         app.state.seat_status_redis,
         protection_seconds=settings.seat_status_protection_cooldown_seconds,
     )
+    # Option B (t_b74b7077): the demand-less idle-login budget persists in the same
+    # internal Redis as the protection ladder so the per-credential-version spend
+    # survives restarts. Borrows the client; seat_status_redis owns its lifecycle.
+    idle_login_budget_store = RedisIdleLoginBudgetStore(app.state.seat_status_redis)
     app.state.timetable_snapshot_cache = TimetableSnapshotCache()
     app.state.timetable_snapshot_session_factory = session_factory
     if settings.srt_provider_adapter_enabled:
@@ -209,7 +214,8 @@ def create_app(
     )
     app.state.provider_runtime_session_factory = session_factory
     app.state.provider_runtime_prewarm_registry = ProviderRuntimePrewarmRegistry(
-        korail_session_keepalive_seconds=settings.korail_session_keepalive_seconds
+        korail_session_keepalive_seconds=settings.korail_session_keepalive_seconds,
+        idle_login_budget=idle_login_budget_store,
     )
     app.add_middleware(
         CORSMiddleware,

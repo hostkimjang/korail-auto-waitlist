@@ -72,6 +72,7 @@ class KorailLoginVerifyResult(_InternalModel):
     retry_after_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
     cooldown_reason: ProviderCooldownReasonValue | None = None
     background_submission_blocked: Literal[True] | None = None
+    submission_dispatched: bool | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def validate_submission_failure(self) -> KorailLoginVerifyResult:

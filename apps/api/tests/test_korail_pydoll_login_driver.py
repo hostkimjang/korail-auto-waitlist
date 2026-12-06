@@ -3015,3 +3015,26 @@ async def test_pre_submit_dwell_is_random_and_precedes_the_submission_click(
     assert uniform_index < dwell_index < click_index
     # The submission observer only arms after the dwell: the first request the
     # provider can see is triggered by the click, never by the warm-up.
+
+
+@pytest.mark.parametrize("stage", ["before_click", "click", "search_return"])
+async def test_failed_prewarm_keeps_dispatch_fact_across_observer_cleanup(monkeypatch, stage):
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    if stage == "before_click":
+        tab.go_to.side_effect = BrowserSourceUnavailable("login_main_navigate")
+    elif stage == "click":
+        submit.side_effect = BrowserSourceUnavailable("login_submit")
+    else:
+        submit.side_effect = tab.request
+        monkeypatch.setattr(session, "_wait_for_login_authentication", AsyncMock(return_value=True))
+        monkeypatch.setattr(
+            session,
+            "_confirm_authenticated_search",
+            AsyncMock(side_effect=BrowserSourceUnavailable("login_return_search")),
+        )
+    with pacing_module.observe_login_submission() as attempt:
+        with pytest.raises(BrowserSourceUnavailable):
+            await session.ensure_authenticated(_credential())
+    assert tab.callbacks == {}
+    assert submit.await_count == (0 if stage == "before_click" else 1)
+    assert attempt.submission_dispatched is (stage != "before_click")

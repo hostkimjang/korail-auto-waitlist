@@ -231,7 +231,6 @@ class KorailBrowserSeatSource:
             if self._provider_cooldown is not None:
                 await self._provider_cooldown.check()
             request = self._build_login_verify_request(credentials)
-            result = await self._transport.prewarm_login(request)
         except _client_owner.ProviderCooldownDeferred as error:
             return self._project_login_verification_result(
                 KorailLoginVerifyResult(
@@ -243,11 +242,17 @@ class KorailBrowserSeatSource:
             )
         except (ValueError, ValidationError):
             return self._project_login_verification_failure("invalid_identifier")
+        except Exception:  # noqa: BLE001 -- known pre-request failure; no credential details.
+            return self._project_login_verification_failure("failed")
+        try:
+            result = await self._transport.prewarm_login(request)
         except _AdapterFailure as error:
-            return self._project_login_verification_failure(
-                "provider_blocked" if error.protection or error.rate_limited else "failed"
-            )
-        return self._project_login_verification_result(result)
+            if error.protection or error.rate_limited:
+                return self._project_login_verification_failure("provider_blocked")
+            # A timeout, a broken connection, a non-verdict HTTP response, or an invalid
+            # body says nothing about whether the sidecar already dispatched a login.
+            result = KorailLoginVerifyResult(outcome="failed")
+        return self._project_login_verification_result(result, prewarm=True)
 
     async def session_state(self) -> KorailSessionStateResult:
         if not self.enabled:

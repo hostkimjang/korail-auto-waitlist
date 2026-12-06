@@ -360,7 +360,8 @@ async def test_success_projection_remains_outside_the_transport_try(
 ) -> None:
     source = _source(_LoginTransport())
 
-    def reject_result(_result: KorailLoginVerifyResult) -> None:
+    def reject_result(_result: KorailLoginVerifyResult, *, prewarm: bool = False) -> None:
+        assert prewarm is True
         raise ValueError("fixture_projection_error")
 
     monkeypatch.setattr(source, "_project_login_verification_result", reject_result)

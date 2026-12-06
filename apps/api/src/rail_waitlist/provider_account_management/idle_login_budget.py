@@ -13,24 +13,18 @@ by the provider, the account row's stable identifier and the credential version:
 - demand observation: a marker written whenever a tick observes live demand for
   one provider account connection, expiring 24h after the last observation. An
   account connection with no demand observed in the last 24h never qualifies.
-- one budgeted submission per account connection: spent by every provider call
-  whose remote submission is confirmed — the two verdicts (``authenticated`` /
-  ``auth_required``) plus a submission whose response never came back
-  (``provider_submission_failed``: the operator already received the form, so
-  the one bounded attempt is gone even when the stored status folds to
-  ``failed``). A cooldown deferral, a protection verdict (HTTP 423) and a
-  pre-submission local failure consume nothing (design §6 option B,
-  condition 3).
+- one budgeted submission per account connection: claim durably before making
+  the sidecar request. Only confirmed non-submission, an explicit protection
+  verdict, or a cooldown deferral refunds it. A lost reply, cancellation, or a
+  crash leaves the claim intact.
 
 The row identifier never gets reused, so an unlink/relink generation starts
 with fresh markers: the previous generation's demand cannot qualify the new
 connection and its spend cannot block it. The version-only v1 keys mixed those
-histories; the v2 namespace leaves the orphaned v1 keys to expire.
+histories; the v2 namespace isolates them.
 
-Fail-closed: a read error denies admission; a write error is logged and
-swallowed (a lost observation only narrows eligibility). The Redis store also
-remembers spends in-process, so a failed spend write cannot re-admit the same
-account connection within the process even while Redis stays unreachable.
+Fail-closed: unacknowledged claims never permit dispatch. An unavailable refund
+can forfeit the option to retry, but it cannot permit an extra submission.
 """
 
 from __future__ import annotations
@@ -51,31 +45,31 @@ LOGGER = logging.getLogger(__name__)
 # (design §6 option B, condition 2: 24h 이내 수요 관찰 이력).
 IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS = 86_400
 
-# The spend key is per account connection. 30 days bounds an orphaned marker
-# while keeping the per-connection cap meaningful: a repeat demand-less
-# submission can only happen after the marker expires and demand is observed
-# again within 24h.
-IDLE_LOGIN_BUDGET_TTL_SECONDS = 2_592_000
-
-# The budget is spent by every call whose remote submission is confirmed: the
-# two provider verdicts plus a submission whose response never came back
-# (``provider_submission_failed``). "failed" without that kind covers local
-# failures before the submission, and "provider_blocked" is the 423 protection
-# window (design §6 option B, condition 3: defer/423 미차감).
-IDLE_LOGIN_BUDGET_CONSUMING_OUTCOMES: frozenset[ProviderLoginVerificationOutcome] = frozenset(
-    {
-        ProviderLoginVerificationOutcome.AUTHENTICATED,
-        ProviderLoginVerificationOutcome.AUTH_REQUIRED,
-    }
-)
+# A refund may remove only its own claim, never another runtime's spend.
+_REFUND_CLAIM = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 def idle_login_budget_consumes(verification: ProviderLoginVerification) -> bool:
-    """Return whether a verification spends the demand-less idle-login budget."""
-
-    if verification.outcome in IDLE_LOGIN_BUDGET_CONSUMING_OUTCOMES:
+    """Keep the claim unless the result safely permits an idle retry."""
+    if (
+        verification.outcome is ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
+        or verification.failure_kind == "provider_cooldown"
+    ):
+        return False
+    if verification.failure_kind == "provider_submission_failed":
         return True
-    return verification.failure_kind == "provider_submission_failed"
+    if verification.submission_state is not None:
+        return verification.submission_state != "not_dispatched"
+    # Legacy in-process verifiers can return a verdict without the wire metadata.
+    return verification.outcome in {
+        ProviderLoginVerificationOutcome.AUTHENTICATED,
+        ProviderLoginVerificationOutcome.AUTH_REQUIRED,
+    }
 
 
 def _demand_key(provider: Provider, account_id: str, credential_version: int) -> str:
@@ -107,8 +101,12 @@ class IdleLoginBudgetStore(Protocol):
         self, provider: Provider, account_id: str, credential_version: int
     ) -> bool: ...
 
-    async def mark_budget_spent(
-        self, provider: Provider, account_id: str, credential_version: int
+    async def reserve_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
+    ) -> bool: ...
+
+    async def refund_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
     ) -> None: ...
 
 
@@ -118,7 +116,7 @@ class MemoryIdleLoginBudgetStore:
     def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
         self._clock = clock
         self._demand_expires_at: dict[tuple[Provider, str, int], float] = {}
-        self._spent: set[tuple[Provider, str, int]] = set()
+        self._spent: dict[tuple[Provider, str, int], str] = {}
 
     async def record_demand_observed(
         self, provider: Provider, account_id: str, credential_version: int
@@ -144,27 +142,33 @@ class MemoryIdleLoginBudgetStore:
     ) -> bool:
         return (provider, account_id, credential_version) in self._spent
 
-    async def mark_budget_spent(
-        self, provider: Provider, account_id: str, credential_version: int
+    async def reserve_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
+    ) -> bool:
+        key = (provider, account_id, credential_version)
+        if key in self._spent:
+            return False
+        self._spent[key] = owner
+        return True
+
+    async def refund_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
     ) -> None:
-        self._spent.add((provider, account_id, credential_version))
+        key = (provider, account_id, credential_version)
+        if self._spent.get(key) == owner:
+            del self._spent[key]
 
 
 class RedisIdleLoginBudgetStore:
     """Persistent budget owner sharing the app's Redis connection.
 
     The store never owns the connection (the app closes ``seat_status_redis``
-    at shutdown), so there is no close method. Server-side TTL keeps the
-    observation window exact without trusting the app clock. A spend is also
-    remembered in-process before the write: a lost marker write cannot
-    re-admit the same account connection within the process even while Redis
-    stays unreachable (the cap survives the process lifetime; a restart
-    re-opens it only if the marker write was lost as well).
+    at shutdown), so there is no close method. The observation uses Redis TTL;
+    a claim does not expire while the credential version is still eligible.
     """
 
     def __init__(self, commands: _RedisCommands) -> None:
         self._commands = commands
-        self._spent_in_process: set[str] = set()
 
     async def record_demand_observed(
         self, provider: Provider, account_id: str, credential_version: int
@@ -208,8 +212,6 @@ class RedisIdleLoginBudgetStore:
         self, provider: Provider, account_id: str, credential_version: int
     ) -> bool:
         key = _budget_key(provider, account_id, credential_version)
-        if key in self._spent_in_process:
-            return True
         try:
             exists = await asyncio.wait_for(
                 self._commands.execute_command("EXISTS", key),
@@ -221,28 +223,40 @@ class RedisIdleLoginBudgetStore:
                 provider.value,
             )
             return True
-        return exists == 1
+        return type(exists) is not int or exists != 0
 
-    async def mark_budget_spent(
-        self, provider: Provider, account_id: str, credential_version: int
-    ) -> None:
-        key = _budget_key(provider, account_id, credential_version)
-        # Remember the spend before the write so a lost marker write cannot
-        # re-admit within this process even when Redis stays unreachable.
-        self._spent_in_process.add(key)
+    async def reserve_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
+    ) -> bool:
         try:
-            await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 self._commands.execute_command(
-                    "SET",
-                    key,
-                    "1",
-                    "EX",
-                    IDLE_LOGIN_BUDGET_TTL_SECONDS,
+                    "SET", _budget_key(provider, account_id, credential_version), owner, "NX"
                 ),
                 timeout=3,
             )
-        except Exception:  # noqa: BLE001 -- the spend already happened; never fail the tick.
+        except Exception:  # noqa: BLE001 -- an unacknowledged claim cannot dispatch.
             LOGGER.warning(
-                "Provider runtime idle login budget spend write failed provider=%s",
-                provider.value,
+                "Provider runtime idle login budget claim failed provider=%s", provider.value
+            )
+            return False
+        return result is True or result in ("OK", b"OK")
+
+    async def refund_budget(
+        self, provider: Provider, account_id: str, credential_version: int, owner: str
+    ) -> None:
+        try:
+            await asyncio.wait_for(
+                self._commands.execute_command(
+                    "EVAL",
+                    _REFUND_CLAIM,
+                    1,
+                    _budget_key(provider, account_id, credential_version),
+                    owner,
+                ),
+                timeout=3,
+            )
+        except Exception:  # noqa: BLE001 -- a lost refund leaves the budget closed.
+            LOGGER.warning(
+                "Provider runtime idle login budget refund failed provider=%s", provider.value
             )

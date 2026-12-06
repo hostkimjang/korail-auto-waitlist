@@ -2,18 +2,14 @@
 
 The store is the finite fact source the demand-less admission reads: a 24h
 demand-observation marker and a single spend per account connection. These
-tests pin the spend set (confirmed remote submissions only), the TTL
-behaviour, the per-account-connection scoping that keeps an unlink/relink
-generation free of the previous account's history, and the fail-closed read
-direction of the Redis adapter.
+tests pin conservative spend decisions, the observation TTL, unlink/relink
+isolation, atomic claim ownership, and fail-closed Redis errors.
 """
 
 from __future__ import annotations
 
 from rail_waitlist.domain import Provider
 from rail_waitlist.provider_account_management.idle_login_budget import (
-    IDLE_LOGIN_BUDGET_CONSUMING_OUTCOMES,
-    IDLE_LOGIN_BUDGET_TTL_SECONDS,
     IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS,
     MemoryIdleLoginBudgetStore,
     RedisIdleLoginBudgetStore,
@@ -45,7 +41,7 @@ class _FakeRedisCommands:
         raise AssertionError("the app owns the borrowed client; the store must not close it")
 
 
-async def test_only_confirmed_remote_submissions_spend_the_idle_login_budget() -> None:
+async def test_confirmed_or_uncertain_submissions_spend_the_idle_login_budget() -> None:
     assert (
         idle_login_budget_consumes(
             ProviderLoginVerification(ProviderLoginVerificationOutcome.AUTHENTICATED)
@@ -90,11 +86,16 @@ async def test_only_confirmed_remote_submissions_spend_the_idle_login_budget() -
     assert idle_login_budget_consumes(invalid) is False
     local_failure = ProviderLoginVerification(ProviderLoginVerificationOutcome.FAILED)
     assert idle_login_budget_consumes(local_failure) is False
-    assert IDLE_LOGIN_BUDGET_CONSUMING_OUTCOMES == frozenset(
-        {
-            ProviderLoginVerificationOutcome.AUTHENTICATED,
-            ProviderLoginVerificationOutcome.AUTH_REQUIRED,
-        }
+    for state in ("dispatched", "unknown"):
+        assert idle_login_budget_consumes(
+            ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED, submission_state=state
+            )
+        )
+    assert not idle_login_budget_consumes(
+        ProviderLoginVerification(
+            ProviderLoginVerificationOutcome.AUTH_REQUIRED, submission_state="not_dispatched"
+        )
     )
 
 
@@ -118,7 +119,7 @@ async def test_memory_store_demand_observation_expires_and_is_account_scoped() -
 async def test_memory_store_budget_is_single_use_per_account_connection() -> None:
     store = MemoryIdleLoginBudgetStore()
     assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is False
-    await store.mark_budget_spent(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is True
     assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
     assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 10) is False
     assert await store.budget_spent(Provider.KORAIL, "another-account-row", 9) is False
@@ -133,27 +134,24 @@ async def test_unlink_relink_generation_starts_with_fresh_markers() -> None:
     old_generation = "old-account-row"
     new_generation = "new-account-row"
     await store.record_demand_observed(Provider.KORAIL, old_generation, 1)
-    await store.mark_budget_spent(Provider.KORAIL, old_generation, 1)
+    assert await store.reserve_budget(Provider.KORAIL, old_generation, 1, "first") is True
     assert await store.demand_observed_recently(Provider.KORAIL, old_generation, 1) is True
     assert await store.budget_spent(Provider.KORAIL, old_generation, 1) is True
     assert await store.demand_observed_recently(Provider.KORAIL, new_generation, 1) is False
     assert await store.budget_spent(Provider.KORAIL, new_generation, 1) is False
 
 
-async def test_redis_store_remembers_a_spend_whose_marker_write_is_lost() -> None:
-    # Review fix ①: the marker SET fails, but the in-process memory keeps the
-    # spend so the next tick cannot re-submit the same account connection.
-    commands = _FakeRedisCommands(errors=[RuntimeError("spend write lost")])
+async def test_redis_store_denies_dispatch_if_claim_acknowledgement_is_lost() -> None:
+    commands = _FakeRedisCommands(errors=[RuntimeError("claim write uncertain")])
     store = RedisIdleLoginBudgetStore(commands)
-    await store.mark_budget_spent(Provider.KORAIL, ACCOUNT_ID, 9)
-    assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is False
 
 
-async def test_redis_store_writes_account_scoped_keys_with_server_ttls() -> None:
-    commands = _FakeRedisCommands()
+async def test_redis_store_writes_account_scoped_observation_and_non_expiring_claim() -> None:
+    commands = _FakeRedisCommands(results=[True, True])
     store = RedisIdleLoginBudgetStore(commands)
     await store.record_demand_observed(Provider.KORAIL, ACCOUNT_ID, 9)
-    await store.mark_budget_spent(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is True
     assert commands.calls == [
         (
             "SET",
@@ -165,13 +163,11 @@ async def test_redis_store_writes_account_scoped_keys_with_server_ttls() -> None
         (
             "SET",
             f"rail-waitlist:korail:idle-login-budget:v2:korail:{ACCOUNT_ID}:9",
-            "1",
-            "EX",
-            IDLE_LOGIN_BUDGET_TTL_SECONDS,
+            "first",
+            "NX",
         ),
     ]
     assert IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS == 86_400
-    assert IDLE_LOGIN_BUDGET_TTL_SECONDS == 2_592_000
 
 
 async def test_redis_store_reads_existence_and_denies_on_read_errors() -> None:
@@ -187,9 +183,46 @@ async def test_redis_store_reads_existence_and_denies_on_read_errors() -> None:
     assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
 
 
-async def test_redis_store_swallows_write_errors_and_never_closes_the_client() -> None:
+async def test_redis_store_tolerates_observation_and_refund_errors_without_closing_client() -> None:
     commands = _FakeRedisCommands(errors=[RuntimeError("redis down"), RuntimeError("redis down")])
     store = RedisIdleLoginBudgetStore(commands)
     await store.record_demand_observed(Provider.KORAIL, ACCOUNT_ID, 9)
-    await store.mark_budget_spent(Provider.KORAIL, ACCOUNT_ID, 9)
+    await store.refund_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first")
     assert len(commands.calls) == 2
+
+
+async def test_idle_login_claim_is_atomic_across_owners_and_refund_is_owned() -> None:
+    commands = _FakeIdleBudgetRedis()
+    first = RedisIdleLoginBudgetStore(commands)
+    other = RedisIdleLoginBudgetStore(commands)
+    assert await first.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is True
+    assert await other.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "other") is False
+    await other.refund_budget(Provider.KORAIL, ACCOUNT_ID, 9, "other")
+    assert await other.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
+    await first.refund_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first")
+    assert await other.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "next") is True
+    await first.refund_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first")
+    assert await first.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
+
+
+class _FakeIdleBudgetRedis:
+    def __init__(self) -> None:
+        self.keys: dict[str, str] = {}
+
+    async def execute_command(self, *args):
+        match args:
+            case ("EXISTS", key):
+                return int(key in self.keys)
+            case ("SET", key, owner, "NX"):
+                if key in self.keys:
+                    return None
+                self.keys[key] = owner
+                return "OK"
+            case ("EVAL", script, 1, key, owner):
+                assert "GET" in script and "DEL" in script
+                if key in self.keys and self.keys[key] == owner:
+                    del self.keys[key]
+                    return 1
+                return 0
+            case _:
+                raise AssertionError(f"unexpected command: {args[0]}")

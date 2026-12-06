@@ -7,11 +7,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 from sqlalchemy import select
 
 import rail_waitlist.provider_account_management.runtime as provider_runtime_module
 from rail_waitlist.domain import Provider, ReservationPolicy, WatchStatus
+from rail_waitlist.korail_browser_seat_source import KorailBrowserSeatSource
+from rail_waitlist.korail_sidecar.client import HttpBrowserAdapterTransport
 from rail_waitlist.models import RailProviderAccount, Watch, WatchTransitionHistory
 from rail_waitlist.provider_account_management.application import (
     clear_provider_protection_halt,
@@ -34,6 +37,7 @@ from rail_waitlist.provider_call_context import new_log_id
 from rail_waitlist.provider_login_verification import (
     ProviderLoginVerification,
     ProviderLoginVerificationOutcome,
+    ProviderLoginVerifier,
     ProviderSessionRuntimeSnapshot,
     ProviderSessionRuntimeState,
 )
@@ -2712,7 +2716,7 @@ async def test_adapter_evidence_reconciles_not_checked_account_without_demand(
     # exists. The generation-current READY snapshot is already-paid evidence, so the
     # tick must promote last_auth_status instead of stranding "not_checked" — without
     # any login submission and without spending the demand gate or recovery budget.
-    await _seed_account(app, auth_status="not_checked")
+    account_id = await _seed_account(app, auth_status="not_checked")
     async with app.state.test_session_factory() as session:
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None
@@ -2728,7 +2732,8 @@ async def test_adapter_evidence_reconciles_not_checked_account_without_demand(
             )
         }
     )
-    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    store = MemoryIdleLoginBudgetStore()
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
 
     demand_lookups = 0
 
@@ -2742,6 +2747,7 @@ async def test_adapter_evidence_reconciles_not_checked_account_without_demand(
         assert await _tick(app, verifier, registry) == 1
 
     assert demand_lookups == 0
+    assert await store.demand_observed_recently(Provider.KORAIL, account_id, 9) is False
     assert verifier.prewarm_calls == []
     assert Provider.KORAIL not in registry.auth_revision_attempts
     assert registry.outcome_for(Provider.KORAIL) == "authenticated"
@@ -3188,9 +3194,8 @@ IDLE_ACCOUNT_ID = "b74b7077-0000-7000-8000-00000000000b"
 # (17:30:29 -> 17:57:32 KST) because not_checked is not RECOVERABLE and the
 # demand gate was the only entry. These tests pin the finite replacement: one
 # demand-less submission per account connection, gated on a demand observation
-# within the last 24h, spent only on a confirmed remote submission (review fixes
-# ① and ② of t_b74b7077: the version restarts at 1 after an unlink, and a
-# submission whose response never came back still spent the budget).
+# within the last 24h; confirmed or uncertain dispatch keeps the claim. The
+# account row keeps the history separate when credential versions are reused.
 # ---------------------------------------------------------------------------
 
 
@@ -3250,7 +3255,7 @@ async def test_idle_login_budget_stays_spent_after_a_verdict_across_ticks(app, m
     # The account loses its evidence again (the 2026-12-06 pattern: cold adapter,
     # stored status back to not_checked). The spent budget must deny a second
     # demand-less submission even from a fresh registry — the store outlives the
-    # process, so one credential version gets exactly one idle login.
+    # process, so this account row and credential version get one idle login.
     async with app.state.test_session_factory() as session:
         account = await session.scalar(select(RailProviderAccount))
         assert account is not None
@@ -3372,7 +3377,7 @@ async def test_idle_login_budget_admits_fails_closed_on_every_condition() -> Non
     assert await admits(Provider.KORAIL, "not_checked", False, True, False) is False
     assert await admits(Provider.KORAIL, "not_checked", False, False, True) is False
     # A spent budget denies admission even with a fresh observation.
-    await store.mark_budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9)
+    assert await store.reserve_budget(Provider.KORAIL, IDLE_ACCOUNT_ID, 9, "first") is True
     assert await admits(Provider.KORAIL, "not_checked", False, False, False) is False
 
 
@@ -3457,4 +3462,148 @@ async def test_idle_login_budget_normal_surveillance_demand_survives_a_cold_rest
         patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
         assert await _tick(app, verifier, restarted) == 1
     assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
+
+
+@pytest.mark.parametrize(
+    ("failure", "spends"),
+    [
+        ("search_return", True),
+        ("legacy_failed", True),
+        ("timeout", True),
+        ("transport", True),
+        ("http_5xx", True),
+        ("bad_json", True),
+        ("invalid_response", True),
+        ("cancelled", True),
+        ("sidecar_before_submit", False),
+        ("cooldown", False),
+        ("protection", False),
+        ("disabled", False),
+        ("invalid_identifier", False),
+        ("api_before_request", False),
+    ],
+)
+async def test_idle_login_budget_across_the_sidecar_boundary(
+    app, monkeypatch, failure: str, spends: bool
+) -> None:
+    await _seed_account(
+        app,
+        auth_status="not_checked",
+        account_id=IDLE_ACCOUNT_ID,
+        login_id=("a" * 129 if failure == "invalid_identifier" else "1234567890"),
+    )
+    store = MemoryIdleLoginBudgetStore()
+    await store.record_demand_observed(Provider.KORAIL, IDLE_ACCOUNT_ID, 9)
+    requests = []
+    entered = asyncio.Event()
+
+    async def sidecar(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/session-state"
+            return httpx2.Response(200, json={"state": "cold", "locally_reusable": False})
+        assert request.url.path == "/v1/prewarm-login"
+        requests.append(request.url.path)
+        if failure == "cancelled":
+            entered.set()
+            await asyncio.sleep(60)
+        if failure == "timeout":
+            raise httpx2.ReadTimeout("fixture timeout", request=request)
+        if failure == "transport":
+            raise httpx2.ReadError("fixture disconnect", request=request)
+        if failure == "http_5xx":
+            return httpx2.Response(502)
+        if failure == "bad_json":
+            return httpx2.Response(200, content=b"not JSON")
+        if failure == "invalid_response":
+            return httpx2.Response(200, json={"outcome": "unknown"})
+        if failure == "protection":
+            return httpx2.Response(423)
+        if failure == "cooldown":
+            return httpx2.Response(
+                200,
+                json={
+                    "outcome": "failed",
+                    "failure_kind": "provider_cooldown",
+                    "cooldown_reason": "provider_unavailable",
+                    "retry_after_seconds": 300,
+                },
+            )
+        if failure in {"search_return", "sidecar_before_submit"}:
+            return httpx2.Response(
+                200,
+                json={
+                    "outcome": "failed",
+                    "submission_dispatched": failure == "search_return",
+                },
+            )
+        assert failure == "legacy_failed"
+        return httpx2.Response(200, json={"outcome": "failed"})
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    def local_failure(_credentials):
+        raise RuntimeError("fixture before request")
+
+    monkeypatch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+    base_url = "http://korail-browser-adapter:8001"
+    transport = HttpBrowserAdapterTransport(base_url, 1.0, None)
+    await transport.close()
+    async with httpx2.AsyncClient(
+        base_url=base_url, transport=httpx2.MockTransport(sidecar)
+    ) as wire:
+        monkeypatch.setattr(transport, "_client", wire)
+        source = KorailBrowserSeatSource(
+            enabled=failure != "disabled",
+            adapter_url=base_url,
+            cache_ttl_seconds=60,
+            timeout_seconds=1.0,
+            rate_limit_cooldown_seconds=300,
+            protection_cooldown_seconds=300,
+            transport=transport,
+        )
+        if failure == "api_before_request":
+            monkeypatch.setattr(source, "_build_login_verify_request", local_failure)
+        verifier = ProviderLoginVerifier(source)
+        registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        if failure == "cancelled":
+            async with asyncio.timeout(5):
+                task = asyncio.create_task(_tick(app, verifier, registry))
+                try:
+                    await entered.wait()
+                    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
+                finally:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+        else:
+            assert await _tick(app, verifier, registry) == (0 if failure == "cooldown" else 1)
+        no_request = failure in {"disabled", "invalid_identifier", "api_before_request"}
+        assert len(requests) == (0 if no_request else 1)
+        if spends:
+            # A fresh registry has no retry backoff or in-flight state to mask a duplicate.
+            restarted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+            assert await _tick(app, verifier, restarted) == 0
+            assert requests == ["/v1/prewarm-login"]
+        assert registry.prewarm_in_flight == set()
+        assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is spends
+
+
+async def test_idle_login_never_calls_verifier_without_an_acknowledged_claim(app) -> None:
+    class UnacknowledgedClaimStore(MemoryIdleLoginBudgetStore):
+        async def reserve_budget(self, provider, account_id, credential_version, owner):
+            # Simulate Redis accepting SET NX but losing its acknowledgement.
+            assert await super().reserve_budget(provider, account_id, credential_version, owner)
+            return False
+
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = UnacknowledgedClaimStore()
+    await store.record_demand_observed(Provider.KORAIL, IDLE_ACCOUNT_ID, 9)
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == []
+    assert registry.prewarm_in_flight == set()
     assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True

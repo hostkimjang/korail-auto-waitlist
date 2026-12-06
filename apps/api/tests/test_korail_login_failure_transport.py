@@ -145,7 +145,10 @@ def test_login_failure_keeps_submission_retry_metadata(path: str, submitted: boo
         }
         assert response.headers["retry-after"] == "300"
     else:
-        assert response.json() == {"outcome": "failed"}
+        expected: dict[str, str | bool] = {"outcome": "failed"}
+        if path == "/v1/prewarm-login":
+            expected["submission_dispatched"] = False
+        assert response.json() == expected
         assert "retry-after" not in response.headers
     assert "fixture-account" not in response.text
     assert "fixture-password" not in response.text
@@ -172,7 +175,10 @@ def test_manual_profile_without_session_reports_auth_required(path: str) -> None
         )
 
     assert response.status_code == 200
-    assert response.json() == {"outcome": "auth_required"}
+    expected: dict[str, str | bool] = {"outcome": "auth_required"}
+    if path == "/v1/prewarm-login":
+        expected["submission_dispatched"] = False
+    assert response.json() == expected
     assert "fixture-account" not in response.text
     assert "fixture-password" not in response.text
 
@@ -321,3 +327,25 @@ def test_invalid_login_deferral_contract_is_rejected(updates) -> None:
     }
     with pytest.raises(ValidationError):
         KorailLoginVerifyResult.model_validate(payload)
+
+
+@pytest.mark.parametrize("browser_error", [True, False])
+def test_prewarm_failed_after_dispatch_keeps_the_budget_fact(browser_error: bool) -> None:
+    class FailedAfterDispatch:
+        async def prewarm_credentials(self, _credential: object) -> bool:
+            pacing.note_login_dispatch()
+            if browser_error:
+                raise BrowserSourceUnavailable("login_return_search")
+            raise RuntimeError("fixture click failure")
+
+    app = create_adapter_app(
+        token=TOKEN, readiness_probe=ready, reservation_client=FailedAfterDispatch()
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/prewarm-login",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            json={"credential": {"login_id": "fixture", "password": "fixture", "version": "1"}},
+        )
+    assert response.status_code == 200
+    assert response.json() == {"outcome": "failed", "submission_dispatched": True}

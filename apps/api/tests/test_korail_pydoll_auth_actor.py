@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 from collections.abc import Awaitable
 from pathlib import Path
 
@@ -854,6 +855,71 @@ async def test_auth_actor_cancellation_discards_the_active_context_and_marks_it_
     assert actor.active_session is None
     assert actor.state is KorailSessionActorState.STALE
     assert session.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_official_list_attestation_refreshes_evidence_without_relaunch(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    now = [10.0]
+    session = _AuthSession()
+    actor = PydollAuthenticationSessionActor[_AuthSession](
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_args: _AuthContext(session),
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: now[0],
+        cleanup=_finish_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+    )
+
+    assert await actor.verify_credentials(_credential()) is True
+    assert actor.snapshot().last_verified_at_monotonic == 10.0
+    now[0] = 71.0
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
+
+    assert actor.attest_official_session_read(session, "korail-reservation-list") is True
+
+    snapshot = actor.snapshot()
+    assert snapshot.last_verified_at_monotonic == 71.0
+    assert snapshot.last_used_at_monotonic == 71.0
+    assert snapshot.local_reuse_until_monotonic == 131.0
+    assert session.authentication_count == 1
+    assert session.closed == 0
+    assert "KORAIL session attested by official read source=korail-reservation-list" in caplog.text
+    await actor.close_locked()
+
+
+@pytest.mark.asyncio
+async def test_official_list_attestation_requires_the_live_active_session() -> None:
+    now = [10.0]
+    session = _AuthSession()
+    actor = PydollAuthenticationSessionActor[_AuthSession](
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_args: _AuthContext(session),
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: now[0],
+        cleanup=_finish_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+    )
+
+    assert actor.attest_official_session_read(session, "korail-reservation-list") is False
+    assert actor.snapshot().last_verified_at_monotonic is None
+
+    assert await actor.verify_credentials(_credential()) is True
+    now[0] = 71.0
+    assert actor.attest_official_session_read(_AuthSession(), "korail-reservation-list") is False
+    assert actor.snapshot().last_verified_at_monotonic == 10.0
+
+    await actor.close_locked()
+    assert actor.snapshot().state is KorailSessionActorState.COLD
+    assert actor.attest_official_session_read(session, "korail-reservation-list") is False
+    assert actor.snapshot().last_verified_at_monotonic == 10.0
 
 
 def test_browser_keeps_authentication_contract_compatibility_exports() -> None:

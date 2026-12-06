@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from datetime import time as clock_time
 from typing import Protocol, runtime_checkable
@@ -283,7 +284,9 @@ async def read_korail_same_session_confirmation(
         evidence for evidence in identity_matches if evidence.payment_pending_markers_present
     )
     if len(identity_matches) == 1 and len(matches) == 1:
-        return matches[0]
+        # The exact-path gate is the attestation condition: a completed read on
+        # this path attests the session passively even when the list is empty.
+        return replace(matches[0], session_attested=list_read_completed)
     if identity_matches:
         # An exact row without the expected pending-payment controls may be a
         # changed provider state. The unpaid list alone cannot distinguish paid,
@@ -312,6 +315,7 @@ async def read_korail_same_session_confirmation(
             official_list_target_absent=(
                 list_read_completed and target.arrival_at is not None and len(matches) == 0
             ),
+            session_attested=list_read_completed,
             source=KORAIL_RESERVATION_LIST_SOURCE,
         )
 
@@ -428,6 +432,7 @@ async def _payment_follow_up_issued_ticket_probe(
             seat_class_matched=True,
             passenger_count_matched=True,
             issued_ticket_exact_match=True,
+            session_attested=True,
             source=KORAIL_ISSUED_TICKET_LIST_SOURCE,
         ),
         False,

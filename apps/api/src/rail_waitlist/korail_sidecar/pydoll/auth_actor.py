@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import sys
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
@@ -33,6 +34,8 @@ from .auth_contracts import (
 from .login_submission import PydollLoginResponseUnavailable
 from .login_submission_pacing import LoginSubmissionPurpose, login_submission_pacing
 from .page_contracts import PydollPageSnapshot
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "ActivePydollAuthenticationSession",
@@ -679,6 +682,22 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
             local_reuse_until_monotonic=local_reuse_until,
             locally_reusable=locally_reusable,
         )
+
+    def attest_official_session_read(self, session: AuthSession, source: str) -> bool:
+        """Refresh reuse evidence after a confirmed exact-path official list read.
+
+        The facade owns admission and lock lifetime; this only refreshes timestamps
+        for the live session and never relaunches or re-authenticates it.
+        """
+        active = self._active_session
+        if active is None or active.session is not session:
+            return False
+        verified_at = self._monotonic()
+        active.last_used_at = verified_at
+        self._last_verified_at = verified_at
+        self._last_used_at = verified_at
+        logger.info("KORAIL session attested by official read source=%s", source)
+        return True
 
     async def discard_active_session(self) -> None:
         active = self._active_session

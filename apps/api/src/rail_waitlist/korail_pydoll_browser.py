@@ -603,6 +603,9 @@ class PydollKorailBrowserClient:
                 await self._auth_actor.discard_with_state(KorailSessionActorState.BLOCKED)
             elif evidence.auth_required:
                 await self._auth_actor.discard_with_state(KorailSessionActorState.AUTH_REQUIRED)
+            elif evidence.session_attested:
+                # Passive attestation: refresh reuse evidence without a fresh login probe.
+                self._auth_actor.attest_official_session_read(active.session, evidence.source)
             return evidence
 
     async def prewarm_credentials(self, credential: KorailCredentialInput) -> bool:

@@ -35,6 +35,9 @@ check "not_checked under threshold" "OK" "$(run not_checked 100 0 0)"
 # 경계: 정확히 24시간(1440분, 초과 아님) — 정체가 아니다.
 check "not_checked exactly 24h not exceeded" "OK" "$(run not_checked 1440 0 0)"
 
+# 경계+마커: 정확히 24시간 + 예산 마커 존재 — 마커가 경계보다 앞선다(정체가 아니다).
+check "not_checked exactly 24h with budget marker" "OK" "$(run not_checked 1440 0 1)"
+
 # 경계: 24시간 초과(1441분) — 정체다.
 check "not_checked just over threshold" "STAGNANT 24.0" "$(run not_checked 1441 0 0)"
 

@@ -180,6 +180,8 @@ class ProviderRuntimePrewarmRegistry:
     # Option B (t_b74b7077): finite idle-login budget store. None keeps the
     # demand-less path closed (default registries and store-less tests); production
     # wires the Redis-backed store so the per-version spend survives restarts.
+    # t_258a204a: the evidence-loss demotion releases the claim, so each adapter
+    # restart re-arms exactly one bounded rebuild.
     idle_login_budget: _IdleLoginBudgetStore | None = None
 
     def __post_init__(self) -> None:
@@ -243,16 +245,20 @@ class ProviderRuntimePrewarmRegistry:
         matching_ready: bool,
         snapshot_blocked: bool,
     ) -> bool:
-        """Option B (t_b74b7077): bounded demand-less admission for cold accounts.
+        """Option B (t_b74b7077) admission for cold accounts, relaxed by t_258a204a.
 
         A cold adapter plus a stored ``not_checked`` status has no automatic
         entry point while demand is zero, which stranded the 2026-12-06 account
-        for about 21 minutes until a manual re-login. The policy amendment
-        allows one demand-less submission per account connection (the account
-        row's stable identifier, never reused), KORAIL only, when live demand
-        was observed within the last 24h and the protection window is closed.
-        Every condition fails closed: no store, a read error, a spent budget,
-        a ready or blocked snapshot, or an open halt all deny admission.
+        for about 21 minutes until a manual re-login — and every adapter restart
+        repeated the stranding once the 24h demand observation expired. The
+        amendment allows one demand-less submission per account connection (the
+        account row's stable identifier, never reused), KORAIL only, as soon as
+        the session evidence is gone and the protection window is closed; the
+        24h demand observation no longer gates admission (it is still recorded
+        for operations), and the evidence-loss demotion releases the claim so
+        each redeploy re-arms exactly one rebuild. Every condition fails closed:
+        no store, a read error, a spent budget, a ready or blocked snapshot, or
+        an open halt all deny admission.
         """
 
         store = self.idle_login_budget
@@ -266,8 +272,6 @@ class ProviderRuntimePrewarmRegistry:
         ):
             return False
         try:
-            if not await store.demand_observed_recently(provider, account_id, credential_version):
-                return False
             if await store.budget_spent(provider, account_id, credential_version):
                 return False
         except Exception:  # noqa: BLE001 -- read failure denies admission, never fails the tick.
@@ -988,6 +992,15 @@ async def recover_provider_sessions_once(
                         expected_credential_version=credential_version,
                         expected_updated_at=account_runtime.updated_at,
                     )
+                if registry.idle_login_budget is not None:
+                    # t_258a204a: the evidence loss ends the session generation the
+                    # budget claimed for, so release the claim here: the next tick
+                    # spends the one bounded idle login to rebuild the session. An
+                    # adapter restart must not strand the account at not_checked
+                    # (the 2026-12-08 redeploy repeated the 2026-12-06 stranding).
+                    await registry.idle_login_budget.release_budget(
+                        provider, account_runtime.account_id, credential_version
+                    )
         keepalive_demand: bool | None = None
         idle_budget_admitted = False
         if recovery_attempt or account_runtime.auth_status == "not_checked":
@@ -1011,12 +1024,12 @@ async def recover_provider_sessions_once(
                     and registry.idle_login_budget is not None
                 ):
                     # Option B (t_b74b7077): remember that live demand was observed
-                    # for this account connection, so a later demand-less cold tick
-                    # can spend the bounded idle-login budget. Best-effort: a lost
-                    # observation only narrows eligibility, it never admits an
-                    # account that never had demand. The t_31836f42 evidence path
-                    # above is not an observation of demand and is deliberately not
-                    # recorded.
+                    # for this account connection. Since t_258a204a the observation
+                    # no longer gates the idle-login budget — it is an operational
+                    # marker (the stagnation reading and redis inspection use it),
+                    # best-effort: a lost observation never fails the tick. The
+                    # t_31836f42 evidence path above is not an observation of demand
+                    # and is deliberately not recorded.
                     await registry.idle_login_budget.record_demand_observed(
                         provider, account_runtime.account_id, credential_version
                     )
@@ -1052,10 +1065,11 @@ async def recover_provider_sessions_once(
                 )
             )
             if keepalive_demand is not True and not demandless_probe_reaches_recovery:
-                # Option B (t_b74b7077): the demand-less budget is the only remaining
-                # entry for a cold not_checked account. keepalive_demand None (a read
-                # error) keeps the original gate; only an observed demand-free state
-                # can spend the budget.
+                # Option B (t_b74b7077, relaxed by t_258a204a): the demand-less budget
+                # is the only remaining entry for a cold not_checked account and no
+                # longer needs a demand observation within the last 24h.
+                # keepalive_demand None (a read error) keeps the original gate; only
+                # an observed demand-free state can spend the budget.
                 if keepalive_demand is False:
                     idle_budget_admitted = await registry.idle_login_budget_admits(
                         provider,
@@ -1142,7 +1156,7 @@ async def recover_provider_sessions_once(
                 and registry.idle_login_budget is not None
             ):
                 # Option B (t_b74b7077, review fix ③): normal surveillance also
-                # observes live demand, so the 24h observation window survives a
+                # observes live demand, so the operational marker survives a
                 # "normal watch -> demand 0 -> cold restart" transition. Only a
                 # demand read here counts; the recovery branch records its own
                 # observation and the t_31836f42 evidence promotion is not demand.

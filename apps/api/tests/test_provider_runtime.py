@@ -3424,13 +3424,16 @@ def test_keepalive_due_is_korail_scoped_and_needs_a_verified_age() -> None:
 IDLE_ACCOUNT_ID = "b74b7077-0000-7000-8000-00000000000b"
 
 # ---------------------------------------------------------------------------
-# Option B (t_b74b7077): the bounded demand-less idle-login budget. The
-# 2026-12-06 redeploy restarted the runtime into a COLD adapter with zero
-# watches and stranded the account at not_checked for about 21 minutes
+# Option B (t_b74b7077): the bounded demand-less idle-login budget, relaxed by
+# t_258a204a. The 2026-12-06 redeploy restarted the runtime into a COLD adapter
+# with zero watches and stranded the account at not_checked for about 21 minutes
 # (17:30:29 -> 17:57:32 KST) because not_checked is not RECOVERABLE and the
-# demand gate was the only entry. These tests pin the finite replacement: one
-# demand-less submission per account connection, gated on a demand observation
-# within the last 24h; confirmed or uncertain dispatch keeps the claim. The
+# demand gate was the only entry; the 2026-12-08 redeploy repeated the stranding
+# once the 24h demand observation expired. These tests pin the finite
+# replacement: one demand-less submission per account connection with no demand
+# observation required (the observation is an operational marker only); an
+# evidence-loss demotion releases the claim so each adapter restart re-arms
+# exactly one rebuild; confirmed or uncertain dispatch keeps the claim. The
 # account row keeps the history separate when credential versions are reused.
 # ---------------------------------------------------------------------------
 
@@ -3511,6 +3514,69 @@ async def test_idle_login_budget_stays_spent_after_a_verdict_across_ticks(app, m
         assert account.last_auth_status == "not_checked"
 
 
+async def test_idle_login_budget_releases_the_claim_when_the_evidence_is_lost(
+    app, monkeypatch
+) -> None:
+    # t_258a204a (direction A): the claim belongs to the session generation it was
+    # made for. When the evidence is lost again, the demotion releases the claim so
+    # the next cold tick rebuilds with the one bounded idle login — an adapter
+    # restart must not strand the account at not_checked (the 2026-12-08 redeploy
+    # repeated the 2026-12-06 stranding once the demand observation expired).
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    # The first cold tick spends the one bounded idle login and claims the budget.
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, registry) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
+
+    # The adapter session comes back READY and generation-current: the t_31836f42
+    # evidence path re-promotes the row without demand.
+    verifier.snapshots[Provider.KORAIL] = runtime_snapshot(
+        Provider.KORAIL,
+        credential_generation="9",
+        remaining_seconds=1_500.0,
+        last_verified_age_seconds=3.0,
+    )
+    promoted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    _clear_backoff(promoted)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, promoted) == 0
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None
+        assert account.last_auth_status == "authenticated"
+
+    # The session is lost again (cold adapter): the evidence-loss demotion must
+    # release the claim of the lost generation. The tick itself admits nothing —
+    # the in-memory row was still "authenticated" when the tick loaded it — but
+    # the released budget is the re-arm the next tick spends.
+    verifier.snapshots[Provider.KORAIL] = _cold_snapshot(Provider.KORAIL)
+    demoted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    _clear_backoff(demoted)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, demoted) == 0
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is False
+
+    # The next cold tick spends the released budget and rebuilds the session.
+    rebuilt = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    _clear_backoff(rebuilt)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+        assert await _tick(app, verifier, rebuilt) == 1
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9), (Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
+
+
 async def test_idle_login_budget_is_not_spent_by_a_protection_verdict(app, monkeypatch) -> None:
     await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
     store = MemoryIdleLoginBudgetStore()
@@ -3534,9 +3600,13 @@ async def test_idle_login_budget_is_not_spent_by_a_protection_verdict(app, monke
     assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is False
 
 
-async def test_idle_login_budget_denies_without_a_recent_demand_observation(
-    app, monkeypatch
+async def test_idle_login_budget_admits_a_cold_not_checked_login_without_demand(
+    app, monkeypatch, caplog
 ) -> None:
+    # t_258a204a (direction C): the 24h demand observation no longer gates the
+    # idle-login budget. A cold not_checked account with zero demand still gets
+    # its one bounded login, so an adapter restart cannot strand the account.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
     await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
     store = MemoryIdleLoginBudgetStore()
     verifier = StubRuntimeVerifier(snapshots={Provider.KORAIL: _cold_snapshot(Provider.KORAIL)})
@@ -3547,14 +3617,29 @@ async def test_idle_login_budget_denies_without_a_recent_demand_observation(
 
     with monkeypatch.context() as patch:
         patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
-        assert await _tick(app, verifier, registry) == 0
+        assert await _tick(app, verifier, registry) == 1
 
-    assert verifier.prewarm_calls == []
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
+    # The observation marker stays absent — it is operational only now.
     assert await store.demand_observed_recently(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is False
+    admitted_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("Provider runtime idle login admitted")
+    ]
+    assert len(admitted_lines) == 1
+    assert re.search(
+        r"provider=korail credential_version=9 provider_call_id=([0-9a-f]{32})",
+        admitted_lines[0],
+    )
 
 
-async def test_idle_login_budget_denies_when_the_observation_has_expired(app, monkeypatch) -> None:
-    await _seed_account(app, auth_status="not_checked")
+async def test_idle_login_budget_admits_when_the_observation_has_expired(app, monkeypatch) -> None:
+    # t_258a204a: the expired observation was the 2026-12-08 stranding cause
+    # (demand marker expired after 24h, budget never spent, zero watches). The
+    # admission must no longer depend on the observation.
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
     now = [1_000_000.0]
     store = MemoryIdleLoginBudgetStore(clock=lambda: now[0])
     await store.record_demand_observed(Provider.KORAIL, IDLE_ACCOUNT_ID, 9)
@@ -3567,9 +3652,10 @@ async def test_idle_login_budget_denies_when_the_observation_has_expired(app, mo
 
     with monkeypatch.context() as patch:
         patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
-        assert await _tick(app, verifier, registry) == 0
+        assert await _tick(app, verifier, registry) == 1
 
-    assert verifier.prewarm_calls == []
+    assert verifier.prewarm_calls == [(Provider.KORAIL, 9)]
+    assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
 
 
 async def test_idle_login_budget_records_demand_observed_on_live_demand(app, monkeypatch) -> None:
@@ -3585,8 +3671,9 @@ async def test_idle_login_budget_records_demand_observed_on_live_demand(app, mon
         patch.setattr(provider_runtime_module, "_has_session_keepalive_demand", live_demand)
         assert await _tick(app, verifier, registry) == 1
 
-    # The observation is what makes a later demand-less tick eligible; without it
-    # the budget could never be spent (a cold account with no demand history).
+    # t_258a204a: the observation is an operational marker now (the stagnation
+    # reading and redis inspection use it), not an admission gate — the
+    # demand-free ticks above were admitted without it.
     assert await store.demand_observed_recently(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is True
 
 

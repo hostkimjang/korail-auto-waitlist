@@ -7,16 +7,19 @@ admission. The 2026-12-06 redeploy stranded the account for about 21 minutes
 (17:30:29 -> 17:57:32 KST) until a manual re-login, and the surveillance cron
 only watches "authenticated + stale".
 
-The store provides the two finite facts the policy amendment needs, both keyed
+The store provides the finite facts the policy amendments need, both keyed
 by the provider, the account row's stable identifier and the credential version:
 
 - demand observation: a marker written whenever a tick observes live demand for
-  one provider account connection, expiring 24h after the last observation. An
-  account connection with no demand observed in the last 24h never qualifies.
+  one provider account connection, expiring 24h after the last observation.
+  Since t_258a204a it is an operational marker only (the stagnation reading and
+  redis inspection use it); it no longer gates the idle-login budget.
 - one budgeted submission per account connection: claim durably before making
   the sidecar request. Only confirmed non-submission, an explicit protection
   verdict, or a cooldown deferral refunds it. A lost reply, cancellation, or a
-  crash leaves the claim intact.
+  crash leaves the claim intact. An evidence-loss demotion releases the claim
+  unconditionally (t_258a204a): the lost session ends the generation the claim
+  was made for, so the next cold tick may rebuild with the one bounded login.
 
 The row identifier never gets reused, so an unlink/relink generation starts
 with fresh markers: the previous generation's demand cannot qualify the new
@@ -40,9 +43,9 @@ from .login_verification import ProviderLoginVerification, ProviderLoginVerifica
 
 LOGGER = logging.getLogger(__name__)
 
-# A demand observation stays valid for 24h after the last observed demand; the
-# idle-login budget only qualifies a connection that had live demand recently
-# (design §6 option B, condition 2: 24h 이내 수요 관찰 이력).
+# A demand observation stays valid for 24h after the last observed demand. It
+# used to gate the idle-login budget (design §6 option B, condition 2: 24h 이내
+# 수요 관찰 이력); since t_258a204a it is an operational marker only.
 IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS = 86_400
 
 # A refund may remove only its own claim, never another runtime's spend.
@@ -109,6 +112,10 @@ class IdleLoginBudgetStore(Protocol):
         self, provider: Provider, account_id: str, credential_version: int, owner: str
     ) -> None: ...
 
+    async def release_budget(
+        self, provider: Provider, account_id: str, credential_version: int
+    ) -> None: ...
+
 
 class MemoryIdleLoginBudgetStore:
     """Explicit test adapter; production runtime must supply the persistent Redis owner."""
@@ -158,13 +165,21 @@ class MemoryIdleLoginBudgetStore:
         if self._spent.get(key) == owner:
             del self._spent[key]
 
+    async def release_budget(
+        self, provider: Provider, account_id: str, credential_version: int
+    ) -> None:
+        # t_258a204a: evidence loss ends the session generation the claim was made
+        # for; the release is unconditional, unlike the owner-matched refund.
+        self._spent.pop((provider, account_id, credential_version), None)
+
 
 class RedisIdleLoginBudgetStore:
     """Persistent budget owner sharing the app's Redis connection.
 
-    The store never owns the connection (the app closes ``seat_status_redis``
-    at shutdown), so there is no close method. The observation uses Redis TTL;
-    a claim does not expire while the credential version is still eligible.
+    The store never owns the connection (the app closes ``seat_status_redis`` at
+    shutdown), so there is no close method. The observation uses Redis TTL; a
+    claim does not expire until it is refunded, released after an evidence
+    loss, or the credential version changes.
     """
 
     def __init__(self, commands: _RedisCommands) -> None:
@@ -259,4 +274,23 @@ class RedisIdleLoginBudgetStore:
         except Exception:  # noqa: BLE001 -- a lost refund leaves the budget closed.
             LOGGER.warning(
                 "Provider runtime idle login budget refund failed provider=%s", provider.value
+            )
+
+    async def release_budget(
+        self, provider: Provider, account_id: str, credential_version: int
+    ) -> None:
+        # t_258a204a: unconditional DEL — the evidence-loss demotion ends the
+        # session generation the claim was made for, even if another owner wrote
+        # the claim since (the claim belongs to this account connection either
+        # way, and the next tick re-evaluates from the stored row).
+        try:
+            await asyncio.wait_for(
+                self._commands.execute_command(
+                    "DEL", _budget_key(provider, account_id, credential_version)
+                ),
+                timeout=3,
+            )
+        except Exception:  # noqa: BLE001 -- a lost release only delays the rebuild.
+            LOGGER.warning(
+                "Provider runtime idle login budget release failed provider=%s", provider.value
             )

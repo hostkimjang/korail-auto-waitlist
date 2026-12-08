@@ -1955,3 +1955,11 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
 - [ ] 배포 후 실 운영 확인: 기존에 401/403이 반복되던 실패 구독이 연속 10회 후 자동
   비활성화되고 `disabled_reason`=`webpush_vapid_auth_failed`로 남는지 운영 로그에서 확인
   (t_25aaa462 시점 미관측 — 운영 확인 항목으로 유지)
+- [x] 2026년 12월 8일 KORAIL 좌석 조회 `expand_results_incomplete` 재발(설 연휴 프로모션 팝업이 첫 행
+  렌더 직후 마운트되며 `더보기` 클릭을 가로챔, 관측-마운트 경합)을 어댑터 컨테이너 CDP 포렌식으로
+  확정하고, 클릭 직전 히트 테스트 가드(`event=result_click_covered`)와 무성장 시 공지 해제 후 재클릭
+  1회(`event=result_expansion_retried`) 복구 계약을 추가 — 수정 전 RED·수정 후 GREEN, 컨테이너 전체
+  스위트 6477건 통과(t_e60e7b30)
+- [ ] 배포 후 실 운영 확인: 설 연휴 팝업 조건에서 `event=result_click_covered`·
+  `event=result_expansion_retried` 관측과 10행 초과 조회의 성공 반환(HTTP 200·trains>0)을 운영 로그에서
+  확인(t_e60e7b30 — 배포와 실조회 확인은 리드 몫)

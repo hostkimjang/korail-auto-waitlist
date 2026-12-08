@@ -22,6 +22,7 @@ from rail_waitlist.korail_pydoll_browser import (
     PydollKorailBrowserClient,
     PydollPageSnapshot,
 )
+from rail_waitlist.korail_pydoll_contracts import PydollSeatBox, PydollTrainRow
 from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserProtectionDetected,
     BrowserRateLimited,
@@ -31,6 +32,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll.reservation_actor import has_unique_reservation_target
 from rail_waitlist.korail_sidecar.pydoll.reservation_contracts import (
     KorailReservationProgress,
     KorailReservationProgressCallback,
@@ -1159,4 +1161,60 @@ def test_reservation_actor_has_no_facade_or_peer_actor_dependencies() -> None:
             "korail_pydoll_page_safety",
             "korail_pydoll_search_actor",
         }
+    )
+
+
+def _reservation_target_request() -> KorailReservationRequest:
+    return KorailReservationRequest(
+        origin="대전",
+        destination="서울",
+        travel_date=date(2026, 12, 8),
+        train_number="118",
+        train_type="KTX",
+        departure_time=time(6, 35),
+        arrival_time=time(7, 49),
+        seat_class=KorailReservationSeatClass.SPECIAL,
+        credential=KorailCredentialInput(
+            login_id="fixture-account",
+            password="fixture-password",
+            version="credential-v1",
+        ),
+    )
+
+
+def _reservation_target_snapshot(route_text: str) -> PydollPageSnapshot:
+    return PydollPageSnapshot(
+        body_text="KORAIL 예약 목록",
+        rows=(
+            PydollTrainRow(
+                kind_text="KTX 118",
+                train_number="0118",
+                route_text=route_text,
+                seats=(
+                    PydollSeatBox("예약 가능", frozenset()),
+                    PydollSeatBox("매진", frozenset()),
+                ),
+            ),
+        ),
+    )
+
+
+def test_unique_reservation_target_accepts_per_station_route_heading() -> None:
+    # 코레일이 2026-12부터 목록의 시각을 각 역에 첨부한다: "대전(06:35) → 서울(07:49)".
+    assert (
+        has_unique_reservation_target(
+            _reservation_target_snapshot("대전(06:35) → 서울(07:49) 소요시간: 1시간 14분"),
+            _reservation_target_request(),
+        )
+        is True
+    )
+
+
+def test_unique_reservation_target_keeps_legacy_route_heading_matching() -> None:
+    assert (
+        has_unique_reservation_target(
+            _reservation_target_snapshot("대전 → 서울(06:35 ~ 07:49) 소요시간: 1시간 14분"),
+            _reservation_target_request(),
+        )
+        is True
     )

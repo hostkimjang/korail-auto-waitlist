@@ -8,8 +8,13 @@ from datetime import date
 from datetime import time as clock_time
 from typing import Literal
 
+# 코레일이 2026-12부터 목록 머리글의 시각을 각 역에 첨부하는 형식으로 바꾸었다.
+# 구 형식 "대전 → 서울(18:06 ~ 19:13)"과 신 형식 "대전(18:06) → 서울(19:13)"을 모두
+# (출발, 도착, 출발시각, 도착시각) 계약으로 파싱하고, 그 밖의 형식은 계속 실패한다.
+# 소비자는 origin_time/first_time, second_time/first_time 조합으로 시각을 정규화한다.
 KORAIL_ROUTE_HEADING = re.compile(
-    r"^(.+?)\s*→\s*(.+?)\s*\(\s*(\d{2}:\d{2})\s*~\s*(\d{2}:\d{2})\s*\)"
+    r"^(?P<origin>.+?)\s*(?:\((?P<origin_time>\d{2}:\d{2})\))?\s*→\s*(?P<destination>.+?)\s*\("
+    r"\s*(?P<first_time>\d{2}:\d{2})\s*(?:~\s*(?P<second_time>\d{2}:\d{2}))?\s*\)"
     r"(?:\s*소요시간\s*:\s*.+)?$"
 )
 

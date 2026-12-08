@@ -916,7 +916,11 @@ class PydollReservationDomDriver:
         route_match = KORAIL_ROUTE_HEADING.fullmatch(route_text)
         if route_match is None:
             return False
-        origin, destination, departure, arrival = route_match.groups()
+        origin = route_match.group("origin")
+        destination = route_match.group("destination")
+        # 구 형식은 도착역 뒤 (출발 ~ 도착) 한 쌍을, 신 형식은 역별 시각을 쓴다.
+        departure = route_match.group("origin_time") or route_match.group("first_time")
+        arrival = route_match.group("second_time") or route_match.group("first_time")
         return (
             normalize_korail_station(origin) == request.origin
             and normalize_korail_station(destination) == request.destination

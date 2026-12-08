@@ -24,8 +24,15 @@ from ..search_result_policy import (
 if TYPE_CHECKING:
     from playwright.async_api import Locator, Page
 
+# 코레일이 2026-12부터 목록 머리글의 시각을 각 역에 첨부하는 형식으로 바꾸었다.
+# 구 형식 "대전 → 서울(18:06 ~ 19:13)"과 신 형식 "대전(18:06) → 서울(19:13)"을 모두
+# (출발, 도착, 출발시각, 도착시각) 계약으로 파싱하고, 그 밖의 형식은 계속 실패한다.
+# 소비자는 origin_time/first_time, second_time/first_time 조합으로 시각을 정규화한다.
+# 동일한 계약은 pydoll 페이지 계약(page_contracts.KORAIL_ROUTE_HEADING)과 유지하며,
+# test_korail_route_heading_contract.py가 두 사본의 동일성을 고정한다.
 ROUTE_HEADING = re.compile(
-    r"^(.+?)\s*→\s*(.+?)\s*\(\s*(\d{2}:\d{2})\s*~\s*(\d{2}:\d{2})\s*\)"
+    r"^(?P<origin>.+?)\s*(?:\((?P<origin_time>\d{2}:\d{2})\))?\s*→\s*(?P<destination>.+?)\s*\("
+    r"\s*(?P<first_time>\d{2}:\d{2})\s*(?:~\s*(?P<second_time>\d{2}:\d{2}))?\s*\)"
     r"(?:\s*소요시간\s*:\s*.+)?$"
 )
 
@@ -79,14 +86,19 @@ async def read_result(
         route = ROUTE_HEADING.match(route_text)
         if route is None:
             raise BrowserSourceUnavailable()
-        origin = _normalize_station(route.group(1))
-        destination = _normalize_station(route.group(2))
+        origin = _normalize_station(route.group("origin"))
+        destination = _normalize_station(route.group("destination"))
         if origin != request.origin or destination != request.destination:
             raise BrowserSourceUnavailable()
-        departure_time = clock_time.fromisoformat(route.group(3))
+        # 구 형식의 시각은 도착역 뒤 (출발 ~ 도착) 한 쌍에, 신 형식은 각 역에 첨부되어 있다.
+        departure_time = clock_time.fromisoformat(
+            route.group("origin_time") or route.group("first_time")
+        )
         if not request.departure_from <= departure_time <= request.departure_to:
             continue
-        arrival_time = clock_time.fromisoformat(route.group(4))
+        arrival_time = clock_time.fromisoformat(
+            route.group("second_time") or route.group("first_time")
+        )
         standard_box, first_box = await host._seat_boxes(row)
         standard = await host._read_seat_status(standard_box)
         first = await host._read_seat_status(first_box)

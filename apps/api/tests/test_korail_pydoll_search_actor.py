@@ -427,3 +427,68 @@ async def test_direct_url_provider_outage_records_once_and_defers_before_browser
     assert resolve_pair.await_count == 1
     assert query_failed.await_count == 1
     assert session.events == []
+
+
+def _route_snapshot(route_text: str) -> PydollPageSnapshot:
+    return PydollPageSnapshot(
+        body_text="KORAIL 열차 조회 결과",
+        rows=(
+            PydollTrainRow(
+                kind_text="KTX 43",
+                train_number="0043",
+                route_text=route_text,
+                seats=(
+                    PydollSeatBox("예약 가능", frozenset()),
+                    PydollSeatBox("매진", frozenset()),
+                ),
+            ),
+        ),
+    )
+
+
+def test_read_result_accepts_per_station_route_heading() -> None:
+    # 코레일이 2026-12부터 목록의 시각을 각 역에 첨부한다: "서울(14:30) → 부산(17:00)".
+    result = PydollReadOnlySearchActor.read_result(
+        _route_snapshot("서울(14:30) → 부산(17:00) 소요시간: 2시간 30분"),
+        _request(),
+    )
+
+    assert [
+        (
+            train.train_number,
+            train.departure_at.strftime("%H:%M"),
+            train.arrival_at.strftime("%H:%M"),
+        )
+        for train in result.trains
+    ] == [("43", "14:30", "17:00")]
+
+
+def test_read_result_accepts_per_station_route_heading_without_duration_suffix() -> None:
+    result = PydollReadOnlySearchActor.read_result(
+        _route_snapshot("서울(14:30) → 부산(17:00)"),
+        _request(),
+    )
+
+    assert [
+        (train.departure_at.strftime("%H:%M"), train.arrival_at.strftime("%H:%M"))
+        for train in result.trains
+    ] == [("14:30", "17:00")]
+
+
+def test_read_result_keeps_accepting_legacy_combined_route_heading() -> None:
+    # 구 형식 "서울 → 부산(14:30 ~ 17:00)"은 형식 공존 기간에도 계속 파싱해야 한다.
+    result = PydollReadOnlySearchActor.read_result(
+        _route_snapshot("서울 → 부산(14:30 ~ 17:00) 소요시간: 2시간 30분"),
+        _request(),
+    )
+
+    assert [
+        (train.departure_at.strftime("%H:%M"), train.arrival_at.strftime("%H:%M"))
+        for train in result.trains
+    ] == [("14:30", "17:00")]
+
+
+def test_read_result_rejects_unparseable_route_heading() -> None:
+    # fail-closed: 알 수 없는 머리글 형식은 조용히 건너뛰지 않고 오류로 올려야 한다.
+    with pytest.raises(BrowserSourceUnavailable):
+        PydollReadOnlySearchActor.read_result(_route_snapshot("서울 부산"), _request())

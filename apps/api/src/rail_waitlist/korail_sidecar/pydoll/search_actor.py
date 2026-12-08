@@ -539,14 +539,19 @@ class PydollReadOnlySearchActor:
             if route is None:
                 raise BrowserSourceUnavailable("read_result")
             if (
-                normalize_korail_station(route.group(1)) != request.origin
-                or normalize_korail_station(route.group(2)) != request.destination
+                normalize_korail_station(route.group("origin")) != request.origin
+                or normalize_korail_station(route.group("destination")) != request.destination
             ):
                 raise BrowserSourceUnavailable("read_result")
-            departure_time = clock_time.fromisoformat(route.group(3))
+            # 구 형식의 시각은 도착역 뒤 (출발 ~ 도착) 한 쌍에, 신 형식은 각 역에 첨부되어 있다.
+            departure_time = clock_time.fromisoformat(
+                route.group("origin_time") or route.group("first_time")
+            )
             if not request.departure_from <= departure_time <= request.departure_to:
                 continue
-            arrival_time = clock_time.fromisoformat(route.group(4))
+            arrival_time = clock_time.fromisoformat(
+                route.group("second_time") or route.group("first_time")
+            )
             if len(row.seats) != 2:
                 raise BrowserSourceUnavailable("read_result")
             standard = status_from_seat_box(row.seats[0].text, set(row.seats[0].classes))

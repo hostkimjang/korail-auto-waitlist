@@ -180,8 +180,9 @@ class ProviderRuntimePrewarmRegistry:
     # Option B (t_b74b7077): finite idle-login budget store. None keeps the
     # demand-less path closed (default registries and store-less tests); production
     # wires the Redis-backed store so the per-version spend survives restarts.
-    # t_258a204a: the evidence-loss demotion releases the claim, so each adapter
-    # restart re-arms exactly one bounded rebuild.
+    # t_258a204a: the evidence-loss demotion releases the claim, so each cold
+    # episode (evidence loss or adapter restart) re-arms exactly one bounded
+    # rebuild.
     idle_login_budget: _IdleLoginBudgetStore | None = None
 
     def __post_init__(self) -> None:

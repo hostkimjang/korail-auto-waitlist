@@ -1080,15 +1080,21 @@ API 재시작 시 Redis에 남은 마커를 그대로 사용합니다. Redis 데
 감시 크론(435a48e9c4ee, 매 60분)은 옵션B가 덮지 못하는 정체를 함께 본다(t_99e1a451 — 같은 정체
 사건 후속): KORAIL 계정 행의 `last_auth_status='not_checked'`이고 행 개정 경과(`updated_at` 기준 —
 정체 중에는 행에 쓰기가 없어 강등 시점 경과와 같다)가 24시간을 초과하고, 수요 0(keepalive 수요
-게이트와 동일 정의 — `RESERVE_ONCE_BEFORE_PAYMENT` 정책 또는 `auth_required` 상태의 활성 감시)이며,
-옵션B 지출 마커가 부재하면 `not_checked` 정체로 판정한다. 임계 24시간은 수요 관찰 마커 TTL(24시간)·
+게이트와 동일 정의 — `RESERVE_ONCE_BEFORE_PAYMENT` 정책 또는 `auth_required` 상태의 활성 감시)이면
+정체로 판정한다. 정체가 확정된 뒤에는 옵션B 지출 마커로 경고 종류를 나눈다(t_881ea5e1): 마커가
+부재하면 예산 미지출 정체(`STAGNANT <시간>` — 다음 콜드 틱이 재구축할 수 있는 안전망 경고),
+마커가 남아 있으면 불확실 제출(전송 실패·응답 소실·취소)이 남긴 지출 클레임이 자동 재구축을
+봉인한 정체(`STAGNANT-BUDGET-SPENT <시간>` — 근거 소실·수요 발생·크리덴셜 버전 변경 전까지
+자동 복구 경로가 열리지 않는다). 임계 24시간은 수요 관찰 마커 TTL(24시간)·
 보호 계단 캡(24시간)과 같은 기준을 쓴다 — t_258a204a부터는 24시간 수요 이력이 없는 계정도 옵션B
 자격이 있다(유휴 예산이 관찰을 더 보지 않음)고 대부분 다음 콜드 틱이 자동으로 재구축하지만,
 근거 경로는 여전히 현재 세대의 READY 어댑터 스냅샷을 요구한다(감시 크론은 읽기 전용이라 경고만
 하고 복구하지는 않는다). 경고는 1줄 —
 `⚠️ [정체] not_checked 정체 — 경과 <시간>h, 수요 0, 예산 마커 부재` — 계정 식별자와 로그 원문을
-싣지 않는다(마스킹 규칙). 판정은 읽기 전용 스크립트 `scripts/check-provider-stagnation.sh`가 한다
-(psql/redis-cli로 모은 값을 인자로 받고 쓰기는 하지 않으며, 출트는 `STAGNANT <시간>` 또는 `OK`) —
+싣지 않는다(마스킹 규칙). 마커 잔존 정체(`STAGNANT-BUDGET-SPENT`)의 경고도 같은 마스킹 규칙으로
+마커 잔존 상태를 드러낸다. 판정은 읽기 전용 스크립트 `scripts/check-provider-stagnation.sh`가 한다
+(psql/redis-cli로 모은 값을 인자로 받고 쓰기는 하지 않으며, 출력은 `STAGNANT <시간>`,
+`STAGNANT-BUDGET-SPENT <시간>` 또는 `OK`이고 예산 마커 인자는 0|1만 받는다) —
 계약 회귀는 `scripts/test-check-provider-stagnation.sh`(`make verify-ops`)가 mock 런타임 상태로
 고정한다. 기존 동결 재발 판정(15분 신선도)은 무손상으로 유지하고, 정체 경고(1줄)와 동결 재발
 보고(3줄)가 모두 성립하면 둘 다 보고한다.

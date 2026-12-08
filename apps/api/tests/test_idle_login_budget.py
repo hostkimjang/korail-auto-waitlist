@@ -9,6 +9,8 @@ and fail-closed Redis errors.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from rail_waitlist.domain import Provider
 from rail_waitlist.provider_account_management.idle_login_budget import (
     IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS,
@@ -278,3 +280,32 @@ class _FakeIdleBudgetRedis:
                 return 0
             case _:
                 raise AssertionError(f"unexpected command: {args[0]}")
+
+
+def test_runtime_field_comment_names_the_cold_episode_rearm_unit() -> None:
+    # t_881ea5e1: 주석 용어 통일 회귀 — 근거 소실 강등도 클레임을 해제하므로
+    # 유한 재구축의 재무장 단위는 "어댑터 재시작"이 아니라 콜드 에피소드(근거
+    # 소실·어댑터 재시작)다. 문서 용어(POLICY_AND_SAFETY·CHECKLIST·OPERATIONS의
+    # "콜드 에피소드당 1회")와 같은 단위로 고정한다.
+    source_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "rail_waitlist"
+        / "provider_account_management"
+        / "runtime.py"
+    )
+    lines = source_path.read_text(encoding="utf-8").splitlines()
+    field_indexes = [
+        index
+        for index, line in enumerate(lines)
+        if line.strip().startswith("idle_login_budget: _IdleLoginBudgetStore")
+    ]
+    assert len(field_indexes) == 1, "runtime.py must define the idle_login_budget field once"
+    preceding_comments = " ".join(
+        line.strip().lstrip("#").strip()
+        for line in lines[max(0, field_indexes[0] - 8) : field_indexes[0]]
+        if line.strip().startswith("#")
+    )
+    assert "cold episode" in preceding_comments
+    assert "evidence loss or adapter restart" in preceding_comments
+    assert "each adapter restart re-arms" not in preceding_comments

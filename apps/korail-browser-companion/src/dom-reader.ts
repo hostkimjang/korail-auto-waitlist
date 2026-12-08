@@ -2,7 +2,14 @@ import { parseKorailSnapshot } from "./parser";
 import type { KorailRenderedResultInput, KorailSnapshotPayload } from "./types";
 
 const PROTECTION_MARKER = /(?:code\s*-?\s*800[23]|macro_err1|captcha|netfunnel|비정상\s*접근)/i;
-const ROUTE_HEADING = /^(.+?)\s*→\s*(.+?)\s*\(\s*(\d{2}:\d{2})\s*~\s*\d{2}:\d{2}\s*\)$/;
+// 코레일이 2026-12부터 목록 머리글의 시각을 각 역에 첨부하는 형식으로 바꾸었다.
+// 구 형식 "대전 → 서울(18:06 ~ 19:13)"과 신 형식 "대전(18:06) → 서울(19:13)"을 모두
+// 파싱하고 소요시간 접미사는 허용하며, 시각이 없는 형식은 계속 거부한다(fail-closed).
+// 계약 원본: apps/api의 rail_waitlist.korail_sidecar.pydoll.page_contracts의
+// KORAIL_ROUTE_HEADING(커밋 7c218dd) — 이 정규식은 그 미러다. 형식을 바꿀 때는 계약
+// 원본과 계약 테스트(apps/api/tests/test_korail_route_heading_contract.py)를 함께 갱신할 것.
+const ROUTE_HEADING =
+  /^(?<origin>.+?)\s*(?:\((?<origin_time>\d{2}:\d{2})\))?\s*→\s*(?<destination>.+?)\s*\(\s*(?<first_time>\d{2}:\d{2})\s*(?:~\s*(?<second_time>\d{2}:\d{2}))?\s*\)(?:\s*소요시간\s*:\s*.+)?$/;
 
 function visibleText(element: Element): string {
   return element.textContent?.replace(/\s+/g, " ").trim() ?? "";
@@ -140,9 +147,11 @@ function readRow(element: Element, document: Document): KorailRenderedResultInpu
   const { standard: standardBox, first: firstBox } = seatBoxes;
   return {
     trainNumber: visibleText(trainNumber),
-    origin: route[1] ?? "",
-    destination: route[2] ?? "",
-    departureTime: route[3] ?? "",
+    origin: route.groups?.origin ?? "",
+    destination: route.groups?.destination ?? "",
+    // 출발시각: 신 형식은 출발역 첨부 시각(origin_time), 구 형식은 도착역 뒤 첫 시각(first_time).
+    // 계약 테스트의 정규화 규칙(origin_time 또는 first_time)과 동일하다.
+    departureTime: route.groups?.origin_time ?? route.groups?.first_time ?? "",
     standardText: visibleText(standardBox),
     firstText: visibleText(firstBox),
     standardClassNames: seatBoxClassNames(standardBox, document),

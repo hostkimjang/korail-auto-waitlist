@@ -11,7 +11,9 @@ function requiredElement(document: Document, selector: string): Element {
   return element;
 }
 
-function renderedDocument(extraText = ""): Document {
+const LEGACY_ROUTE_HEADING = "대전 → 서울(12:00 ~ 13:04)";
+
+function renderedDocument(extraText = "", routeHeading = LEGACY_ROUTE_HEADING): Document {
   const dom = new JSDOM(`<!doctype html><body>
     <input id="startDate" value="2026-07-31(금) 12:00" />
     <p>어른 1명</p>
@@ -20,7 +22,7 @@ function renderedDocument(extraText = ""): Document {
       <li class="tckList">
         <div class="tck_inner">
           <div class="tit_box"><span class="num">0026</span></div>
-          <div class="data_box right"><h3>대전 → 서울(12:00 ~ 13:04)</h3></div>
+          <div class="data_box right"><h3>${routeHeading}</h3></div>
           <div class="price_box gen sold_out"><span>매진</span></div>
           <div class="price_box spe sold_out_soon"><span>특실(매진임박)</span></div>
         </div>
@@ -141,4 +143,48 @@ describe("readCurrentKorailResults", () => {
     standard.textContent = "상태를 확인하세요";
     expect(readCurrentKorailResults(document)).toEqual({ ok: false, code: "parse_failed" });
   });
+});
+
+// 경로 머리글 형식 계약 미러 검증 — 계약 원본과 케이스는
+// apps/api/src/rail_waitlist/korail_sidecar/pydoll/page_contracts.py의 KORAIL_ROUTE_HEADING과
+// apps/api/tests/test_korail_route_heading_contract.py(수용 5건·거부 5건)와 동일하다.
+const ACCEPTED_ROUTE_HEADINGS: ReadonlyArray<readonly [string, string]> = [
+  ["대전(18:06) → 서울(19:13) 소요시간: 1시간 7분", "18:06"],
+  ["대전(18:06) → 서울(19:13)", "18:06"],
+  ["대전 → 서울(18:06 ~ 19:13) 소요시간: 1시간 7분", "18:06"],
+  ["대전 → 서울(18:06 ~ 19:13)", "18:06"],
+  ["대전 → 서울 (18:06 ~ 19:13) 소요시간: 1시간 7분", "18:06"],
+];
+
+const REJECTED_ROUTE_HEADINGS: ReadonlyArray<string> = [
+  "대전 서울",
+  "대전 → 서울",
+  "대전(18:06) → 서울",
+  "대전(18시) → 서울(19시)",
+  "",
+];
+
+describe("route heading format contract", () => {
+  for (const [routeHeading, departureTime] of ACCEPTED_ROUTE_HEADINGS) {
+    it(`parses "${routeHeading}" and reads departure ${departureTime}`, () => {
+      const result = readCurrentKorailResults(renderedDocument("", routeHeading));
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.payload.origin).toBe("대전");
+        expect(result.payload.destination).toBe("서울");
+        expect(result.payload.trains[0]?.departure_at).toBe(
+          `2026-07-31T${departureTime}:00+09:00`,
+        );
+      }
+    });
+  }
+
+  for (const routeHeading of REJECTED_ROUTE_HEADINGS) {
+    it(`fails closed on unknown heading "${routeHeading}"`, () => {
+      expect(readCurrentKorailResults(renderedDocument("", routeHeading))).toEqual({
+        ok: false,
+        code: "parse_failed",
+      });
+    });
+  }
 });

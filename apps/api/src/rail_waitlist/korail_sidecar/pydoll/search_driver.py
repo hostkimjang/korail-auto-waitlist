@@ -25,6 +25,7 @@ from .page_contracts import (
 from .page_safety import assert_pydoll_response_allowed as _assert_pydoll_response_allowed
 from .search_notice import NoticeReportSink, dismiss_public_search_notices
 from .search_snapshot_policy import (
+    SearchExpansionState,
     advance_search_expansion,
     begin_search_expansion,
 )
@@ -40,6 +41,38 @@ _OFFICIAL_CONNECTION_WAIT_TIMEOUT_SECONDS = 480.0
 _OFFICIAL_CONNECTION_WAIT = re.compile(
     r"서비스\s*연결\s*대기|사용자가\s*많아\s*대기|잠시\s*기다리시면\s*자동으로\s*연결"
 )
+# '더보기' 클릭 좌표의 실제 히트 테스트입니다. 코레일 프로모션 팝업(ReactModal
+# 오버레이, z-index 상시 상단)은 첫 행 렌더 직후 마운트되어 버튼 위를 덮치므로,
+# 클릭 직전에 버튼 중심 좌표의 최상위 요소가 버튼(또는 그 자손)인지 확인합니다.
+_MORE_BUTTON_COVERED_JS = """
+    (() => {
+      const visible = (element) => {
+        if (!element) {
+          return false;
+        }
+        const style = getComputedStyle(element);
+        const rect = element.getBoundingClientRect();
+        return style.display !== 'none' && style.visibility !== 'hidden'
+          && rect.width > 0 && rect.height > 0;
+      };
+      const button = Array.from(document.querySelectorAll('a'))
+        .filter(visible)
+        .find((element) => (element.innerText || '').replace(/\\s+/g, ' ').trim() === '더보기');
+      if (!button) {
+        return {found: false, covered: false};
+      }
+      button.scrollIntoView({block: 'center'});
+      const rect = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        Math.round(rect.x + rect.width / 2),
+        Math.round(rect.y + rect.height / 2),
+      );
+      return {
+        found: true,
+        covered: !(hit === button || button.contains(hit)),
+      };
+    })()
+"""
 
 __all__ = (
     "Any",
@@ -640,9 +673,29 @@ class PydollSearchDomDriver:
                 return self._merge_page_snapshots(state.accumulated, current)
             if current is not state.accumulated:
                 more = await self._port._find_exact_visible("a", "더보기")
+            # 프로모션 팝업은 첫 행 렌더 직후 마운트되어 위 관찰과 이 클릭 사이에
+            # 끼어들 수 있습니다. 클릭 직전 실제 좌표를 히트 테스트하고 오버레이에
+            # 가려져 있으면 공지 해제를 한 번 더 시도한 뒤 버튼을 다시 찾습니다.
+            for _ in range(2):
+                if not await self._more_button_click_is_covered():
+                    break
+                logger.info(
+                    "KORAIL '더보기' 클릭 좌표를 오버레이가 가려 검색 공지를 해제합니다 "
+                    "event=result_click_covered",
+                )
+                current = await self.dismiss_search_notice(state.accumulated, observe_current=True)
+                if self._snapshot_requires_expansion_stop(current):
+                    return self._merge_page_snapshots(state.accumulated, current)
+                if current is not state.accumulated:
+                    more = await self._port._find_exact_visible("a", "더보기")
             await more.click()
             candidate, progressed = await self._port._wait_for_result_growth(
                 set(state.seen_identities)
+            )
+            candidate, progressed = await self._retry_swallowed_more_click(
+                state,
+                candidate,
+                progressed,
             )
             transition = advance_search_expansion(
                 state,
@@ -676,6 +729,64 @@ class PydollSearchDomDriver:
                 )
                 raise BrowserSourceUnavailable("expand_results_incomplete")
         return state.accumulated
+
+    async def _more_button_click_is_covered(self) -> bool:
+        """Return True when an overlay covers the '더보기' click coordinates right now.
+
+        히트 테스트 응답을 해석할 수 없거나 스크립트 자체가 실패하면 False를
+        반환해 기존 클릭 동작을 보존합니다(fail-open). 실제로 클릭이 먹혔다면
+        성장 대기 후 재시도(_retry_swallowed_more_click)가 잡아냅니다.
+        """
+        try:
+            response = await self._execute_script(_MORE_BUTTON_COVERED_JS, return_by_value=True)
+        except Exception:  # noqa: BLE001 -- 가드가 조회 결과를 바꾸지 않아야 합니다.
+            return False
+        value: object = response
+        if isinstance(value, Mapping):
+            result = value.get("result")
+            if isinstance(result, Mapping):
+                remote = result.get("result")
+                if isinstance(remote, Mapping):
+                    value = remote.get("value")
+        return (
+            isinstance(value, Mapping)
+            and value.get("found") is True
+            and value.get("covered") is True
+        )
+
+    async def _retry_swallowed_more_click(
+        self,
+        state: SearchExpansionState,
+        candidate: PydollPageSnapshot,
+        progressed: bool,
+    ) -> tuple[PydollPageSnapshot, bool]:
+        """Re-click '더보기' once when a late-mounted overlay swallowed the click.
+
+        오버레이가 클릭 처리 직전에 마운트되면 클릭은 버튼이 아니라 오버레이에
+        도달하고 목록은 늘어하지 않습니다. 성장 대기가 끝난 시점에는 오버레이가
+        확정적으로 존재하므로 공지 해제를 한 번 시도하고, 해제한 공지와 버튼이
+        남아 있을 때만 재클릭합니다. 해제가 없으면 원래 관측을 그대로 돌려보내
+        기존 정책(repeated_window 등)이 계속 판단하게 합니다(fail-closed).
+        """
+        if progressed or self._snapshot_requires_expansion_stop(candidate):
+            return candidate, progressed
+        if _OFFICIAL_CONNECTION_WAIT.search(candidate.body_text):
+            # 공식 접속 대기는 먹힌 클릭이 아니라 대기열입니다.
+            return candidate, progressed
+        refreshed = await self.dismiss_search_notice(state.accumulated, observe_current=True)
+        if refreshed is state.accumulated:
+            return candidate, progressed
+        try:
+            more = await self._port._find_exact_visible("a", "더보기")
+        except LookupError:
+            return candidate, progressed
+        logger.info(
+            "KORAIL 클릭이 오버레이에 먹힌 정황으로 목록 확장을 한 번 재시도합니다 "
+            "event=result_expansion_retried rows=%d",
+            len(state.accumulated.rows),
+        )
+        await more.click()
+        return await self._port._wait_for_result_growth(set(state.seen_identities))
 
     async def wait_for_result_growth(
         self,

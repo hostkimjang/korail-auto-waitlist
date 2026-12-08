@@ -16,6 +16,7 @@ from rail_waitlist.korail_browser_automation import BrowserSourceUnavailable
 from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_pydoll_contracts import PydollPageSnapshot, PydollTrainRow
 from rail_waitlist.korail_sidecar.pydoll.page_contracts import PydollReservationListSnapshot
+from rail_waitlist.korail_sidecar.pydoll.search_notice import OBSERVE_NOTICE_SCRIPT
 from rail_waitlist.korail_sidecar.search_progress import SearchProgress, bind_search_progress
 
 
@@ -604,6 +605,255 @@ async def test_search_driver_skips_dom_expansion_for_nonpositive_action_limit(
     assert result == initial
     find_exact.assert_not_awaited()
     growth.assert_not_awaited()
+
+
+_NOTICE_OBSERVATION = {
+    "state": "public_search_notice",
+    "key": "S:1:late-popup",
+    "target": 1,
+    "close_index": 0,
+    "control_count": 1,
+}
+
+
+class _LatePopupWorld:
+    """운영에서 관측된 경합을 스크립트한다: 프로모션 팝업이 행 렌더 뒤에 마운트된다.
+
+    관찰 스크립트는 히트 테스트 호출이 한 번이라도 일어난 뒤에야 공지를 제공한다.
+    수정 전 코드(가드 없음)에는 히트 테스트가 없어 공지가 전혀 등장하지 않고,
+    운영 시그니처와 동일한 repeated_window(actions=1) 실패가 재현된다.
+    히트 테스트 응답은 클릭 좌표 위 오버레이 가림을 나타낸다.
+    """
+
+    def __init__(
+        self,
+        *,
+        hit_responses: list[object],
+        gate_notice_on_hit: bool = True,
+    ) -> None:
+        self.hit_responses = list(hit_responses)
+        self.gate_notice_on_hit = gate_notice_on_hit
+        self.hit_calls = 0
+        self.popup_closed = False
+        self._notice_phase = 0
+
+    async def execute_script(self, script: str, *, return_by_value: bool) -> object:
+        if script == OBSERVE_NOTICE_SCRIPT:
+            if self._notice_phase == 0:
+                if not self.gate_notice_on_hit or self.hit_calls == 0:
+                    value: object = "absent"
+                else:
+                    self._notice_phase = 1
+                    value = dict(_NOTICE_OBSERVATION)
+            elif self._notice_phase == 1:
+                # 해제 검증 재관찰은 첫 관찰과 값이 같아야 한다(값 동등 dataclass).
+                self._notice_phase = 2
+                value = dict(_NOTICE_OBSERVATION)
+            else:
+                value = "absent"
+            return {"result": {"result": {"value": value}}}
+        if "elementFromPoint" in script and "더보기" in script:
+            self.hit_calls += 1
+            scripted = (
+                self.hit_responses.pop(0)
+                if self.hit_responses
+                else {"found": True, "covered": False}
+            )
+            if isinstance(scripted, Exception):
+                raise scripted
+            return {"result": {"result": {"value": scripted}}}
+        return {"result": {"result": {"value": "absent"}}}
+
+
+def _late_popup_rows() -> tuple[PydollTrainRow, PydollTrainRow]:
+    first = PydollTrainRow("KTX 1", "1", "서울 → 대전(06:00 ~ 07:00)", ())
+    second = PydollTrainRow("KTX 2", "2", "서울 → 대전(07:00 ~ 08:00)", ())
+    return first, second
+
+
+@pytest.mark.asyncio
+async def test_expand_results_dismisses_overlay_covering_the_more_button_before_clicking(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 회귀(t_e60e7b30): 팝업이 클릭 전에 마운트되면 히트 테스트가 가림을 보고
+    # 공지 해제 후 버튼을 다시 찾아 클릭해야 한다. 수정 전에는 클릭이 그대로
+    # 나갔다가 repeated_window(actions=1)로 실패했다.
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser")
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    first, second = _late_popup_rows()
+    initial = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    stalled = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    grown = PydollPageSnapshot(body_text="조회 결과", rows=(first, second))
+    world = _LatePopupWorld(hit_responses=[{"found": True, "covered": True}])
+    more_first = _ClickControl()
+    more_reloaded = _ClickControl()
+    close_control = _ClickControl()
+
+    async def close_popup() -> None:
+        close_control.clicks += 1
+        world.popup_closed = True
+
+    close_control.click = close_popup
+    growth_calls: list[set[tuple[str, str, str]]] = []
+
+    async def growth(previous_rows: set[tuple[str, str, str]]) -> tuple[PydollPageSnapshot, bool]:
+        growth_calls.append(set(previous_rows))
+        if world.popup_closed:
+            return grown, True
+        return stalled, False
+
+    monkeypatch.setattr(
+        session,
+        "_find_exact_visible",
+        AsyncMock(side_effect=[more_first, more_reloaded, LookupError()]),
+    )
+    monkeypatch.setattr(session, "_wait_for_result_growth", growth)
+    monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[close_control]))
+    monkeypatch.setattr(
+        session,
+        "_snapshot",
+        AsyncMock(return_value=PydollPageSnapshot(body_text="조회 결과", rows=(first,))),
+    )
+    session._tab = SimpleNamespace(execute_script=world.execute_script)
+
+    result = await session.expand_results(initial, 19)
+
+    assert len(result.rows) == 2
+    assert close_control.clicks == 1
+    assert more_first.clicks == 0
+    assert more_reloaded.clicks == 1
+    assert len(growth_calls) == 1
+    assert "event=result_click_covered" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_expand_results_retries_once_when_overlay_mounts_after_the_hit_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 회귀(t_e60e7b30): 팝업이 히트 테스트 통과 후 클릭 dispatch 사이에 마운트되면
+    # 클릭이 먹힌다. 성장 대기가 끝난 시점에는 팝업이 확정적으로 마운트된 상태이므로
+    # 공지 해제 후 한 번 재시도해야 하고, 정책 판단(성장 없음→repeated_window)은
+    # 그대로 유지되어야 한다.
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    first, second = _late_popup_rows()
+    initial = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    stalled = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    grown = PydollPageSnapshot(body_text="조회 결과", rows=(first, second))
+    world = _LatePopupWorld(hit_responses=[{"found": True, "covered": False}])
+    more_first = _ClickControl()
+    more_reloaded = _ClickControl()
+    close_control = _ClickControl()
+
+    async def close_popup() -> None:
+        close_control.clicks += 1
+        world.popup_closed = True
+
+    close_control.click = close_popup
+    growth_calls: list[set[tuple[str, str, str]]] = []
+
+    async def growth(previous_rows: set[tuple[str, str, str]]) -> tuple[PydollPageSnapshot, bool]:
+        growth_calls.append(set(previous_rows))
+        if world.popup_closed:
+            return grown, True
+        return stalled, False
+
+    monkeypatch.setattr(
+        session,
+        "_find_exact_visible",
+        AsyncMock(side_effect=[more_first, more_reloaded, LookupError()]),
+    )
+    monkeypatch.setattr(session, "_wait_for_result_growth", growth)
+    monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[close_control]))
+    monkeypatch.setattr(
+        session,
+        "_snapshot",
+        AsyncMock(return_value=PydollPageSnapshot(body_text="조회 결과", rows=(first,))),
+    )
+    session._tab = SimpleNamespace(execute_script=world.execute_script)
+
+    result = await session.expand_results(initial, 19)
+
+    assert len(result.rows) == 2
+    assert close_control.clicks == 1
+    assert more_first.clicks == 1
+    assert more_reloaded.clicks == 1
+    assert len(growth_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_expand_results_keeps_repeated_window_when_no_overlay_covers_the_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 가드가 개입하지 않는 정상 경로: 오버레이가 없고 성장이 없으면 기존
+    # fail-closed(repeated_window)가 그대로 유지되어야 한다.
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    first, _second = _late_popup_rows()
+    initial = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    stalled = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    world = _LatePopupWorld(hit_responses=[], gate_notice_on_hit=False)
+    more_first = _ClickControl()
+    close_control = _ClickControl()
+    growth_calls: list[set[tuple[str, str, str]]] = []
+
+    async def growth(previous_rows: set[tuple[str, str, str]]) -> tuple[PydollPageSnapshot, bool]:
+        growth_calls.append(set(previous_rows))
+        return stalled, False
+
+    monkeypatch.setattr(
+        session,
+        "_find_exact_visible",
+        AsyncMock(side_effect=[more_first, LookupError()]),
+    )
+    monkeypatch.setattr(session, "_wait_for_result_growth", growth)
+    monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[close_control]))
+    session._tab = SimpleNamespace(execute_script=world.execute_script)
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await session.expand_results(initial, 19)
+
+    assert raised.value.stage == "expand_results_incomplete"
+    assert more_first.clicks == 1
+    assert close_control.clicks == 0
+    assert len(growth_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_expand_results_proceeds_when_the_hit_test_script_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 히트 테스트 스크립트 자체가 실패해도 조회 결과를 바꾸지 않는다(fail-open).
+    # 오버레이 가림이 실제로 없던 운영 상태와 동일한 결론(repeated_window)이 나와야 한다.
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    first, _second = _late_popup_rows()
+    initial = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    stalled = PydollPageSnapshot(body_text="조회 결과", rows=(first,))
+    world = _LatePopupWorld(
+        hit_responses=[RuntimeError("cdp hit test unavailable")],
+        gate_notice_on_hit=False,
+    )
+    more_first = _ClickControl()
+    growth_calls: list[set[tuple[str, str, str]]] = []
+
+    async def growth(previous_rows: set[tuple[str, str, str]]) -> tuple[PydollPageSnapshot, bool]:
+        growth_calls.append(set(previous_rows))
+        return stalled, False
+
+    monkeypatch.setattr(
+        session,
+        "_find_exact_visible",
+        AsyncMock(side_effect=[more_first, LookupError()]),
+    )
+    monkeypatch.setattr(session, "_wait_for_result_growth", growth)
+    monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[]))
+    session._tab = SimpleNamespace(execute_script=world.execute_script)
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await session.expand_results(initial, 19)
+
+    assert raised.value.stage == "expand_results_incomplete"
+    assert more_first.clicks == 1
+    assert len(growth_calls) == 1
 
 
 def test_search_driver_keeps_hour_candidate_compatibility_identity() -> None:

@@ -3,7 +3,8 @@
 The store is the finite fact source the demand-less admission reads: a 24h
 demand-observation marker and a single spend per account connection. These
 tests pin conservative spend decisions, the observation TTL, unlink/relink
-isolation, atomic claim ownership, and fail-closed Redis errors.
+isolation, atomic claim ownership, unconditional claim release (t_258a204a),
+and fail-closed Redis errors.
 """
 
 from __future__ import annotations
@@ -125,6 +126,23 @@ async def test_memory_store_budget_is_single_use_per_account_connection() -> Non
     assert await store.budget_spent(Provider.KORAIL, "another-account-row", 9) is False
 
 
+async def test_memory_store_release_budget_is_unconditional_and_scoped() -> None:
+    # t_258a204a: evidence loss ends the session generation the claim was made
+    # for; the release removes the claim regardless of owner (unlike the
+    # owner-matched refund) and stays scoped to one account connection.
+    store = MemoryIdleLoginBudgetStore()
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is True
+    await store.release_budget(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is False
+    # The release is scoped: another credential version of the same row stays
+    # spent, and an unclaimed connection releases as a no-op.
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 10, "second") is True
+    await store.release_budget(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 10) is True
+    await store.release_budget(Provider.KORAIL, "another-account-row", 9)
+    assert await store.budget_spent(Provider.KORAIL, "another-account-row", 9) is False
+
+
 async def test_unlink_relink_generation_starts_with_fresh_markers() -> None:
     # Review fix ②: the credential version restarts at 1 after an unlink, so
     # the previous generation's demand must not qualify the new connection and
@@ -191,6 +209,22 @@ async def test_redis_store_tolerates_observation_and_refund_errors_without_closi
     assert len(commands.calls) == 2
 
 
+async def test_redis_store_release_deletes_the_claim_and_tolerates_errors() -> None:
+    # t_258a204a: the release is an unconditional DEL of the budget key — unlike
+    # the owner-matched refund (EVAL), any owner's claim goes. A lost DEL only
+    # delays the rebuild; it never fails the tick.
+    commands = _FakeRedisCommands(results=[1])
+    store = RedisIdleLoginBudgetStore(commands)
+    await store.release_budget(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert commands.calls == [
+        ("DEL", f"rail-waitlist:korail:idle-login-budget:v2:korail:{ACCOUNT_ID}:9")
+    ]
+
+    broken = _FakeRedisCommands(errors=[RuntimeError("redis down")])
+    store = RedisIdleLoginBudgetStore(broken)
+    await store.release_budget(Provider.KORAIL, ACCOUNT_ID, 9)  # must not raise
+
+
 async def test_idle_login_claim_is_atomic_across_owners_and_refund_is_owned() -> None:
     commands = _FakeIdleBudgetRedis()
     first = RedisIdleLoginBudgetStore(commands)
@@ -205,9 +239,25 @@ async def test_idle_login_claim_is_atomic_across_owners_and_refund_is_owned() ->
     assert await first.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
 
 
+async def test_idle_login_release_reopens_the_claim_for_the_next_generation() -> None:
+    # t_258a204a: after an evidence loss the demotion releases the claim of the
+    # lost generation, so the next cold tick can claim again (the 2026-12-08
+    # stranding: claim spent, observation expired, no rebuild).
+    commands = _FakeIdleBudgetRedis()
+    store = RedisIdleLoginBudgetStore(commands)
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "first") is True
+    assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is True
+    await store.release_budget(Provider.KORAIL, ACCOUNT_ID, 9)
+    assert await store.budget_spent(Provider.KORAIL, ACCOUNT_ID, 9) is False
+    assert await store.reserve_budget(Provider.KORAIL, ACCOUNT_ID, 9, "second") is True
+
+
 class _FakeIdleBudgetRedis:
     def __init__(self) -> None:
         self.keys: dict[str, str] = {}
+
+    async def aclose(self) -> None:
+        raise AssertionError("the app owns the borrowed client; the store must not close it")
 
     async def execute_command(self, *args):
         match args:
@@ -218,6 +268,8 @@ class _FakeIdleBudgetRedis:
                     return None
                 self.keys[key] = owner
                 return "OK"
+            case ("DEL", key):
+                return int(self.keys.pop(key, None) is not None)
             case ("EVAL", script, 1, key, owner):
                 assert "GET" in script and "DEL" in script
                 if key in self.keys and self.keys[key] == owner:

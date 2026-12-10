@@ -1,0 +1,154 @@
+# 유지보수 확인 전용 격리 스택: 운영 `railwait-…` 컨테이너와 별도로
+# 로그인 → 검색 → 좌석 조회 → 미결제 예약 1건 생성 → 공식 미결제 목록 확인까지
+# 실제로 수행해 코레일 화면 변경을 당일 안에 잡는다.
+# 운영과 다른 프로젝트명·볼륨·포트(기본 127.0.0.1:18001)를 쓰며 결제·취소는 클릭하지 않는다.
+# 실행·철거 절차와 간섭 리스크: docs/OPERATIONS.md의 "격리 컨테이너 매일 자동 예매 확인".
+# 운영 volume과 절대 겹치지 않도록 이 프로젝트에 `-v` 삭제는 적용하지 않는다.
+name: railwait-daily-check
+
+x-rotated-logging: &rotated-logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  log-init:
+    image: alpine:3.20
+    restart: "no"
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        mkdir -p /logs/korail-browser-adapter
+        chown 1001:1001 /logs/korail-browser-adapter
+        chmod 0750 /logs/korail-browser-adapter
+    volumes:
+      - ./logs-daily-check:/logs
+
+  redis:
+    # 운영 compose와 같은 digest 고정 이미지. 볼륨은 프로젝트명이
+    # railwait-daily-check로 격리되므로 운영 redis_data와 무관하다.
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    init: true
+    user: redis
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/bin/sh", "/usr/local/bin/provider-admission-entrypoint.sh"]
+    environment:
+      KORAIL_PROVIDER_COOLDOWN_REDIS_PASSWORD: ${KORAIL_CHECK_COOLDOWN_REDIS_PASSWORD:?KORAIL_CHECK_COOLDOWN_REDIS_PASSWORD must be set in .env.daily-check}
+    volumes:
+      - daily_check_redis:/data
+      - ./infra/redis/provider-admission-entrypoint.sh:/usr/local/bin/provider-admission-entrypoint.sh:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - checknet
+    logging: *rotated-logging
+
+  korail-browser-adapter:
+    # 기본값은 로컬 빌드다. 격리 확인의 목적은 이 저장소 소스가 아니라 운영
+    # 어댑터가 실제로 타는 코드가 코레일 화면을 따라가고 있는지 확인하는
+    # 것이므로, 운영과 같은 릴리스를 검증할 때는 .env.daily-check의
+    # RAILWAIT_CHECK_BROWSER_IMAGE에 운영 어댑터와 같은 태그·digest를 핀으로
+    # 고정한다. 실행 로그의 RUN_START에 기동한 이미지 참조가 남는다.
+    image: ${RAILWAIT_CHECK_BROWSER_IMAGE:-rail-waitlist-korail-browser-adapter:local}
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile.browser
+    restart: unless-stopped
+    init: true
+    # 브라우저 호출과 최대 70초 client drain이 SIGKILL 전에 끝나야 합니다.
+    stop_grace_period: 5m
+    read_only: true
+    user: pwuser
+    shm_size: 1gb
+    cap_drop:
+      - ALL
+    # Chromium creates a user namespace, then chroots into an empty procfs
+    # directory. Keep the bounding set otherwise empty.
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:./infra/docker/playwright-seccomp-v1.55.0.json
+    environment:
+      TZ: ${TZ:-Asia/Seoul}
+      KORAIL_BROWSER_ENGINE: pydoll
+      # KORAIL의 실제 OCI 검증을 통과한 Pydoll non-headless 경로를 내부 Xvfb에서
+      # 실행합니다. 격리 확인에는 noVNC를 열지 않습니다.
+      KORAIL_BROWSER_GUI_ENABLED: "true"
+      KORAIL_NOVNC_ENABLED: "false"
+      KORAIL_NOVNC_INPUT_ENABLED: "false"
+      DISPLAY: :99
+      XAUTHORITY: /tmp/korail-gui/Xauthority
+      KORAIL_BROWSER_PAGE_URL: https://www.korail.com/ticket/search/general
+      # 격리 확인은 영속 profile을 쓰지 않는다. 매 확인이 새 세션으로 로그인하며,
+      # 운영 adapter의 dedicated profile·볼륨과 겹치지 않는다.
+      KORAIL_BROWSER_PROFILE_MODE: ephemeral
+      KORAIL_BROWSER_PROFILE_DIR: /var/lib/rail-waitlist/korail-browser-profile
+      KORAIL_BROWSER_ADAPTER_TOKEN: ${RAILWAIT_CHECK_TOKEN:?RAILWAIT_CHECK_TOKEN must be set in .env.daily-check}
+      KORAIL_PROVIDER_COOLDOWN_REDIS_URL: redis://korail-cooldown:${KORAIL_CHECK_COOLDOWN_REDIS_PASSWORD:?KORAIL_CHECK_COOLDOWN_REDIS_PASSWORD must be set in .env.daily-check}@redis:6379/0
+      KORAIL_NOTICE_OBSERVATION_REDIS_URL: redis://redis:6379/0
+      KORAIL_BROWSER_ACTION_TIMEOUT_SECONDS: ${KORAIL_BROWSER_ACTION_TIMEOUT_SECONDS:-25}
+      KORAIL_BROWSER_SEARCH_TIMEOUT_SECONDS: ${KORAIL_BROWSER_SEARCH_TIMEOUT_SECONDS:-590}
+      # 운영이 승인해 켜 둔 예약 안내·지연배상 동의 자동 수락과 동일하게 맞춘다.
+      # 끌 경우 안내창에서 action_required로 멈추고 확인이 실패로 판정된다.
+      KORAIL_RESERVATION_DIALOG_AUTO_ACTION_ENABLED: ${KORAIL_RESERVATION_DIALOG_AUTO_ACTION_ENABLED:-true}
+      KORAIL_BROWSER_CACHE_TTL_SECONDS: ${KORAIL_BROWSER_ADAPTER_CACHE_TTL_SECONDS:-1}
+      KORAIL_BROWSER_SESSION_REUSE_TTL_SECONDS: ${KORAIL_BROWSER_SESSION_REUSE_TTL_SECONDS:-1800}
+      KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES: ${KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES:-100}
+      KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS: ${KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS:-1800}
+      SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS: ${SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS:-300}
+      SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS: ${SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS:-60}
+      SEAT_STATUS_PROVIDER_UNAVAILABLE_COOLDOWN_SECONDS: ${SEAT_STATUS_PROVIDER_UNAVAILABLE_COOLDOWN_SECONDS:-300}
+      APP_LOG_FILE: /logs/korail-browser-adapter/current.log
+      APP_LOG_SERVICE: korail-browser-adapter
+      APP_LOG_MAX_BYTES: ${APP_LOG_MAX_BYTES:-5242880}
+      APP_LOG_BACKUP_COUNT: ${APP_LOG_BACKUP_COUNT:-4}
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+    ports:
+      # 운영은 8001을 호스트에 게시하지 않으므로 18001은 겹치지 않는다.
+      - "${RAILWAIT_CHECK_HTTP_BIND:-127.0.0.1:18001}:8001"
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /home/pwuser:size=64m,uid=1001,gid=1001,mode=0700
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      log-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs-daily-check:/logs
+    networks:
+      - checknet
+    logging: *rotated-logging
+
+volumes:
+  daily_check_redis:
+
+networks:
+  checknet:
+    # 코레일 접근에 egress가 필요하므로 internal이 아니다. 포트는 어댑터만
+    # 127.0.0.1로 게시하고 redis는 게시하지 않는다.

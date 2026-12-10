@@ -13,6 +13,11 @@
 `--mode recheck`에 목록 단계에서 기록된 표적(--train-number 등)을 줘
 공식 목록 부재를 확인한다.
 
+만료 확인 중 보호 응답·호출 제한(쿨다운)·읽기 실패·미분류 결과가 나오면
+그 단계에서 닫힌 코드로 실패로 끝나고 자동 재시도하지 않는다
+(docs/POLICY_AND_SAFETY.md의 보호 규칙). RUN_START에는 실제로 기동한
+어댑터 이미지 참조가 함께 남는다.
+
 exit code (닫힘):
   0  CHECK_PASS        전 단계 통과 (EXPIRY_PENDING 포함, 상세 참조)
   10 LOGIN_FAIL        11 SEARCH_FAIL      12 NO_CANDIDATE
@@ -456,9 +461,41 @@ def stage_list(client: AdapterClient, config: dict, chosen: dict,
         raise StageFailure("LIST", "LIST_UNKNOWN_OUTCOME", EXIT_LIST, detail)
 
 
+def _expiry_read_failure(error: AdapterHttpError) -> StageFailure:
+    """목록 읽기 HTTP 실패를 닫힌 EXPIRY 코드로 번역한다.
+
+    보호 규칙상 자동 재시도 없이 즉시 종료하는 변환만 담당한다.
+    """
+    payload = error.payload
+    if error.status == 503 and payload.get("failure_kind") == "provider_cooldown":
+        # 호출 제한(쿨다운)은 보호 규칙상 자동 재호출하지 않고 즉시 닫는다.
+        return StageFailure(
+            "EXPIRY",
+            "EXPIRY_COOLDOWN",
+            EXIT_EXPIRY,
+            {"http_status": error.status, "reason": str(payload.get("reason") or "")[:80]},
+        )
+    return StageFailure(
+        "EXPIRY",
+        "EXPIRY_TRANSPORT_FAIL",
+        EXIT_EXPIRY,
+        {
+            "http_status": error.status,
+            "reason": str(payload.get("reason") or payload.get("detail") or "")[:80],
+        },
+    )
+
+
 def stage_expiry(client: AdapterClient, config: dict, chosen: dict, run_id: str,
                  deadline: datetime | None, mode: str) -> int:
-    """만료(목록 소멸)를 예산 안에서 확인한다. 초과하면 재확인 필요로 남긴다."""
+    """만료(목록 소멸)를 예산 안에서 확인한다. 초과하면 재확인 필요로 남긴다.
+
+    보호 규칙(POLICY_AND_SAFETY): 보안문자·호출 제한·보호 응답이 나오면 확인은
+    그 단계에서 닫힌 코드로 실패로 끝나고 자동 재시도를 하지 않는다. 목록 읽기
+    실패(transport·쿨다운 포함)와 미분류 결과는 즉시 종료하며, 세션 유실
+    가능성(inconclusive·auth_required)에만 재로그인 1회 한도를 준다(stage_list와
+    같은 계약).
+    """
     if mode == "recheck":
         try:
             result = confirm_once(client, config, chosen, run_id)
@@ -478,42 +515,48 @@ def stage_expiry(client: AdapterClient, config: dict, chosen: dict, run_id: str,
 
     poll_seconds = config["expiry_poll_seconds"]
     budget_until = time.monotonic() + config["expiry_budget_seconds"]
-    read_failures = 0
+    relogin_used = False
     while True:
         try:
             result = confirm_once(client, config, chosen, run_id)
-            read_failures = 0
-        except (AdapterHttpError, AdapterUnreachable) as error:
-            read_failures += 1
-            if read_failures >= 3:
-                raise StageFailure("EXPIRY", "EXPIRY_READ_FAIL", EXIT_EXPIRY,
-                                   {"error": str(error)[:120]}) from None
-            result = None
-        if result is not None:
-            outcome = result.get("outcome")
-            detail = {"outcome": outcome, "diagnostic_code": result.get("diagnostic_code")}
-            if outcome == "not_found":
-                emit("EXPIRY", "ok", "EXPIRED", **detail)
+        except AdapterHttpError as error:
+            raise _expiry_read_failure(error) from None
+        except AdapterUnreachable as error:
+            raise StageFailure("EXPIRY", "EXPIRY_UNAVAILABLE", EXIT_EXPIRY,
+                               {"error": str(error)[:120]}) from None
+        outcome = result.get("outcome")
+        detail = {"outcome": outcome, "diagnostic_code": result.get("diagnostic_code")}
+        if outcome == "not_found":
+            emit("EXPIRY", "ok", "EXPIRED", **detail)
+            return EXIT_PASS
+        if outcome == "confirmed_payment_required":
+            if deadline is not None and datetime.now(KST) >= deadline + timedelta(minutes=3):
+                # 공식 결제기한 + 유예가 지났는데도 목록이 보류로 읽히면
+                # 코레일 화면·판독 변경 신호다. 반복 클릭 없이 재확인 필요로 닫는다.
+                emit("EXPIRY", "pending", "EXPIRY_PENDING_PAST_DEADLINE",
+                     payment_deadline=deadline.isoformat(timespec="seconds"))
                 return EXIT_PASS
-            if outcome == "confirmed_payment_required":
-                if deadline is not None and datetime.now(KST) >= deadline + timedelta(minutes=3):
-                    # 공식 결제기한 + 유예가 지났는데도 목록이 보류로 읽히면
-                    # 코레일 화면·판독 변경 신호다. 반복 클릭 없이 재확인 필요로 닫는다.
-                    emit("EXPIRY", "pending", "EXPIRY_PENDING_PAST_DEADLINE",
-                         payment_deadline=deadline.isoformat(timespec="seconds"))
-                    return EXIT_PASS
-                emit("EXPIRY", "waiting", "STILL_HELD", **detail)
-            elif outcome in {"inconclusive", "auth_required"}:
-                emit("EXPIRY", "retry", "EXPIRY_RETRY_AFTER_RELOGIN", **detail)
-                try:
-                    client.post("/v1/prewarm-login", {"credential": credential_body(config)})
-                except (AdapterHttpError, AdapterUnreachable):
-                    pass
-            elif outcome == "confirmed_paid":
-                emit("EXPIRY", "fail", "EXPIRY_UNEXPECTED_PAID", **detail)
-                return EXIT_EXPIRY
-            else:
-                emit("EXPIRY", "retry", "EXPIRY_RETRY_INCONCLUSIVE", **detail)
+            emit("EXPIRY", "waiting", "STILL_HELD", **detail)
+        elif outcome in {"inconclusive", "auth_required"}:
+            if relogin_used:
+                code = ("EXPIRY_INCONCLUSIVE" if outcome == "inconclusive"
+                        else "EXPIRY_AUTH_REQUIRED")
+                raise StageFailure("EXPIRY", code, EXIT_EXPIRY, detail)
+            # 세션 유실 가능성은 재로그인 1회 한도만 준다(stage_list와 동일 계약).
+            relogin_used = True
+            emit("EXPIRY", "retry", "EXPIRY_RETRY_AFTER_RELOGIN", **detail)
+            try:
+                client.post("/v1/prewarm-login", {"credential": credential_body(config)})
+            except (AdapterHttpError, AdapterUnreachable):
+                pass
+        elif outcome == "provider_blocked":
+            raise StageFailure("EXPIRY", "EXPIRY_PROVIDER_BLOCKED", EXIT_EXPIRY, detail)
+        elif outcome == "confirmed_paid":
+            emit("EXPIRY", "fail", "EXPIRY_UNEXPECTED_PAID", **detail)
+            return EXIT_EXPIRY
+        else:
+            # 미분류 결과도 자동 재시도 없이 닫힌 코드로 실패로 끝낸다.
+            raise StageFailure("EXPIRY", "EXPIRY_UNKNOWN_OUTCOME", EXIT_EXPIRY, detail)
         remaining = budget_until - time.monotonic()
         if remaining <= poll_seconds:
             emit("EXPIRY", "pending", "EXPIRY_PENDING",
@@ -541,6 +584,23 @@ def resolve_recheck_target(args: argparse.Namespace, config: dict) -> dict:
         "arrival": datetime.combine(travel_date, _clock(arrival_text), tzinfo=KST),
         "seat_class": seat_class,
     }
+
+
+def browser_image_reference() -> str:
+    """RUN_START에 남기는 어댑터 이미지 참조(비밀이 아닌 태그·digest).
+
+    래퍼가 `.env.daily-check`를 셸 환경으로 내보내므로 compose 보간과 같은
+    값을 본다. 미설정 시 compose 기본값과 동일하게 로컬 빌드 태그를 적는다.
+    """
+    return _env("RAILWAIT_CHECK_BROWSER_IMAGE") or "rail-waitlist-korail-browser-adapter:local"
+
+
+def emit_run_start(config: dict, mode: str, run_id: str) -> None:
+    emit("RUN", "start", "RUN_START", mode=mode, run_id=run_id,
+         route=f"{config['origin']}→{config['destination']}",
+         travel_date=config["travel_date"].isoformat(),
+         login=masked_login(config["login_id"]),
+         image=browser_image_reference())
 
 
 def main(argv: list[str]) -> int:
@@ -572,10 +632,7 @@ def main(argv: list[str]) -> int:
 
     client = AdapterClient(config["url"], config["token"])
     run_id = uuid.uuid4().hex[:8]
-    emit("RUN", "start", "RUN_START", mode=args.mode, run_id=run_id,
-         route=f"{config['origin']}→{config['destination']}",
-         travel_date=config["travel_date"].isoformat(),
-         login=masked_login(config["login_id"]))
+    emit_run_start(config, args.mode, run_id)
     try:
         stage_ready(client)
         stage_login(client, config)

@@ -62,9 +62,11 @@ services:
     logging: *rotated-logging
 
   korail-browser-adapter:
-    # 운영과 같은 릴리스 브라우저 이미지를 기본으로 검증한다. 격리 확인의 목적은
-    # 이 저장소 소스가 아니라 운영 어댑터가 실제로 타는 코드가 코레일 화면을
-    # 따라가고 있는지 확인하는 것이므로, 운영과 같은 태그·digest를 주입한다.
+    # 기본값은 로컬 빌드다. 격리 확인의 목적은 이 저장소 소스가 아니라 운영
+    # 어댑터가 실제로 타는 코드가 코레일 화면을 따라가고 있는지 확인하는
+    # 것이므로, 운영과 같은 릴리스를 검증할 때는 .env.daily-check의
+    # RAILWAIT_CHECK_BROWSER_IMAGE에 운영 어댑터와 같은 태그·digest를 핀으로
+    # 고정한다. 실행 로그의 RUN_START에 기동한 이미지 참조가 남는다.
     image: ${RAILWAIT_CHECK_BROWSER_IMAGE:-rail-waitlist-korail-browser-adapter:local}
     build:
       context: ./apps/api

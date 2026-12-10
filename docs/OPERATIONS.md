@@ -1967,9 +1967,14 @@ backup→데이터 변경→restore round-trip을 수행합니다. 복원 임시
   redis·브라우저 어댑터만 올린다. 볼륨(`railwait-daily-check_daily_check_redis`)과
   어댑터 포트(기본 `127.0.0.1:18001`)는 운영과 겹치지 않는다. 로그는
   `logs-daily-check/`에 쓴다.
-- 어댑터 이미지는 `RAILWAIT_CHECK_BROWSER_IMAGE`로 주입하며 기본 검증 대상은
-  운영 어댑터와 같은 태그·digest다. 격리 확인의 목적은 이 저장소 소스가
-  아니라 운영 코드가 코레일 화면을 따라가는지 확인하는 것이기 때문이다.
+- 어댑터 이미지는 `RAILWAIT_CHECK_BROWSER_IMAGE`로 주입한다. 기본값은 로컬
+  빌드(`rail-waitlist-korail-browser-adapter:local`)이며, 운영과 같은 릴리스를
+  검증하려면 `.env.daily-check`에 운영 어댑터와 같은 태그·digest를 적어 핀으로
+  고정한다. 격리 확인의 목적은 이 저장소 소스가 아니라 운영 코드가 코레일
+  화면을 따라가는지 확인하는 것이기 때문이다. 실행 로그의 `RUN_START` 이벤트에는
+  실제로 기동한 이미지 참조가 남는다. 12월 10일 전 단계 통과 검증 실행은 운영
+  태그 `v1.5.13`을 핀으로 사용해 실행했다(핀은 gitignore된 `.env.daily-check`에
+  실행 시작 전에 반영했다).
 - 어댑터는 `ephemeral` 프로필 모드를 강제해 운영의 영속 브라우저 프로필과
   세션을 공유하지 않는다. 쿠키·프로필을 운영에서 복사하지 않는다.
 - 예약 안내·지연배상 동의 자동 수락(`KORAIL_RESERVATION_DIALOG_AUTO_ACTION_ENABLED`)은
@@ -1991,7 +1996,7 @@ backup→데이터 변경→restore round-trip을 수행합니다. 복원 임시
    실패 코드가 어느 단계인지로 코레일 변경 지점을 특정한다. exit code:
    `0` 통과, `10` 로그인, `11` 검색, `12` 후보 좌석 없음, `13` 예약,
    `14` 공식 목록, `15` 만료 확인, `16` 익일 재확인에서도 보류 유지,
-   `20` 어댑터 준비 실패, `30` 환경설정 오류.
+   `20` 어댑터 준비 실패, `30` 환경설정 오류, `40` 사용법 오류.
 5. `bash scripts/daily-booking-check.sh down` — 철거. 어떤 내리기에도 `-v`를
    붙이지 않는다. 운영 볼륨은 이 프로젝트 밖에 있어 영향이 없지만, 관행적으로
    모든 compose 내리기에서 볼륨 삭제를 금지한다.
@@ -2003,6 +2008,13 @@ backup→데이터 변경→restore round-trip을 수행합니다. 복원 임시
 `EXPIRY_PENDING`으로 마친 뒤 익일 다음 명령으로 공식 목록 부재를 확인한다:
 `bash scripts/daily-booking-check.sh recheck --travel-date <여행일> --train-number <열차번호> --departure-at <H:MM> --arrival-at <H:MM> --seat-class <standard|first>`
 (값은 직전 실행 로그의 `LIST_CONFIRMED.target`과 출발·도착 시각.)
+
+`EXPIRY` 중 보호 응답·호출 제한(쿨다운)·목록 읽기 실패·미분류 결과가 나오면
+자동 재시도 없이 그 단계에서 닫힌 코드로 실패로 끝난다(`POLICY_AND_SAFETY.md`의
+보호 규칙). 세션 유실 가능성(`inconclusive`·`auth_required`)에서만 재로그인
+1회 한도를 주고, 그 후에도 보류면 실패로 닫는다(`LIST` 단계와 같은 계약).
+재확인(`recheck`) 경로는 12월 10일 실행에서 만료가 예산 안에 확인되어 타지
+않았다 — 실제 재확인이 필요하면 위 명령으로 처음 수행한다.
 
 ### 매일 운용
 

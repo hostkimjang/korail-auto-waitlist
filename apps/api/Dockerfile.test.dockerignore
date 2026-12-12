@@ -29,3 +29,5 @@
 !apps/web
 !apps/web/scripts
 !apps/web/scripts/run-fullstack-e2e.mjs
+!scripts
+!scripts/daily_booking_check.py

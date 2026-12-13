@@ -68,12 +68,12 @@ var (
 // remote control. A wrong value could lock the admin out or detach the data, so only the
 // CLI changes them; the raw view shows them read-only.
 var lockedSettings = map[string]bool{
-	"SITE_ADDRESS": true, "AUTH_ALLOWED_ORIGINS": true, "CORS_ORIGINS": true, "AUTH_COOKIE_SECURE": true,
+	"AUTH_MODE": true, "SITE_ADDRESS": true, "AUTH_ALLOWED_ORIGINS": true, "CORS_ORIGINS": true, "AUTH_COOKIE_SECURE": true,
 	"API_UPSTREAM": true, "WEB_UPSTREAM": true, "AUTH_INITIAL_REGISTRATION_ENABLED": true,
 	"EXPERIMENTAL_RAIL_ENABLED": true, "KORAIL_BROWSER_GUI_ENABLED": true, "KORAIL_BROWSER_BRIDGE_ENABLED": true,
 }
 
-var lockedSettingPrefixes = []string{"COMPOSE_", "RAILWAIT_", "CADDY_", "POSTGRES_", "BACKUP_AGE_", "KORAIL_NOVNC_"}
+var lockedSettingPrefixes = []string{"OIDC_", "COMPOSE_", "RAILWAIT_", "CADDY_", "POSTGRES_", "BACKUP_AGE_", "KORAIL_NOVNC_"}
 
 // secretSetting errs on the side of hiding: any name that may hold a credential or a URL
 // with one is masked, and the web window cannot change it.
@@ -84,7 +84,7 @@ func secretSetting(key string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(upper, "_URL") || strings.HasSuffix(upper, "_DSN")
+	return upper == "OIDC_ADMIN_SUBJECT" || strings.HasSuffix(upper, "_URL") || strings.HasSuffix(upper, "_DSN")
 }
 
 func lockedSetting(key string) bool {

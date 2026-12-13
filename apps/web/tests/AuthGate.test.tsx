@@ -119,3 +119,11 @@ describe("AuthGate administrator credentials flow", () => {
     expect(onRetryStatus).toHaveBeenCalledOnce();
   });
 });
+
+it("offers only OIDC login in oidc mode", () => {
+  render(<AuthGate status={{ ...unconfigured, authMode: "oidc" }} onAuthenticated={vi.fn()} onRetryStatus={vi.fn()} />);
+  const form = screen.getByRole("button", { name: "SSO로 로그인" }).closest("form");
+  expect(form?.getAttribute("action")).toBe("/api/v1/auth/oidc/start");
+  expect(form?.method).toBe("post");
+  expect(screen.queryByLabelText("비밀번호")).toBeNull();
+});

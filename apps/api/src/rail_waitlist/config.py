@@ -3,11 +3,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import re
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote_plus, urlsplit
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 OFFICIAL_TAGO_BASE_URL = "https://apis.data.go.kr/1613000/TrainInfo"
@@ -16,8 +17,41 @@ FULLSTACK_E2E_UPSTREAM_ORIGIN = "http://e2e-fake-upstream:8001"
 FULLSTACK_E2E_SRT_FIXTURE_URL = f"{FULLSTACK_E2E_UPSTREAM_ORIGIN}/srt/search"
 
 
+OIDC_CALLBACK_PATH = "/api/v1/auth/oidc/callback"
+OIDC_CLIENT_PATTERN = r"[a-zA-Z0-9_.-]{1,255}"
+
+
+def valid_oidc_url(value: str, *, issuer: bool) -> bool:
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme != "https"
+            or len(value) > 2048
+            or not url.hostname
+            or len(url.hostname) > 253
+            or any(
+                not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in url.hostname.split(".")
+            )
+            or url.query
+            or url.fragment
+            or not re.fullmatch(r"[a-zA-Z0-9.-]+(?::[0-9]+)?", url.netloc)
+            or url.port == 0
+            or value != url.geturl()
+        ):
+            return False
+    except ValueError:
+        return False
+    if issuer:
+        # Keep the exact issuer (including a trailing slash) for the iss comparison.
+        return bool(re.fullmatch(r"(?:/[a-zA-Z0-9._~-]+)*/?", url.path)) and not any(
+            part in {".", ".."} for part in url.path.split("/")
+        )
+    return url.path == OIDC_CALLBACK_PATH
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     app_name: str = "KORAIL·SRT Waitlist API"
     environment: str = "development"
@@ -46,6 +80,12 @@ class Settings(BaseSettings):
     secret_encryption_key: str | None = None
     auth_session_secret: str | None = None
     auth_session_hours: int = 12
+    auth_mode: Literal["local", "oidc"] = "local"
+    oidc_issuer_url: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: SecretStr = SecretStr("")
+    oidc_admin_subject: str = Field(default="", repr=False)
     auth_cookie_secure: bool = True
     auth_initial_registration_enabled: bool = False
     auth_allowed_origins: Annotated[list[str], NoDecode] = Field(
@@ -220,6 +260,39 @@ class Settings(BaseSettings):
                     "SRT_FULLSTACK_FIXTURE_URL may only use the fixed internal fixture URL in test"
                 )
         return self
+
+    @model_validator(mode="after")
+    def validate_oidc(self) -> Settings:
+        self.check_oidc_settings()
+        return self
+
+    def check_oidc_settings(self) -> None:
+        if self.auth_mode == "local":
+            # Saved provider settings are inert until the operator explicitly selects OIDC.
+            return
+        if (
+            not valid_oidc_url(self.oidc_issuer_url, issuer=True)
+            or not valid_oidc_url(self.oidc_redirect_uri, issuer=False)
+            or self.oidc_redirect_uri.removesuffix(OIDC_CALLBACK_PATH) not in self.oidc_origins()
+            or not re.fullmatch(OIDC_CLIENT_PATTERN, self.oidc_client_id)
+            or not self.oidc_client_secret.get_secret_value().strip()
+            or not re.fullmatch(r"[!-~]{1,255}", self.oidc_admin_subject)
+        ):
+            raise ValueError("Invalid OIDC administrator settings")
+
+    def oidc_origins(self) -> list[str]:
+        if (
+            not self.auth_cookie_secure
+            or not 1 <= self.auth_session_hours <= 12
+            or len((self.auth_session_secret or "").encode()) < 32
+            or len((self.secret_encryption_key or "").encode()) < 32
+        ):
+            return []
+        return [
+            origin
+            for origin in self.auth_allowed_origins
+            if valid_oidc_url(origin + OIDC_CALLBACK_PATH, issuer=False)
+        ]
 
     def encryption_key(self) -> bytes:
         material = self.secret_encryption_key

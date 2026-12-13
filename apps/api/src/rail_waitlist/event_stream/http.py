@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..auth import require_admin
+from ..auth import SESSION_COOKIE, ensure_aware, require_admin, resolve_admin_session
 from ..config import get_settings
 from ..database import SessionFactory
 from ..maintenance.gate import MaintenanceGate
@@ -46,6 +47,14 @@ async def _initial_event_cursor(last_event_id: str | None) -> tuple[datetime | N
     return latest.created_at, latest.id
 
 
+async def _session_deadline(request: Request, session: AsyncSession) -> datetime | None:
+    current = await resolve_admin_session(session, request.cookies.get(SESSION_COOKIE))
+    if current is None:
+        return None
+    expires = ensure_aware(current.expires_at)
+    return min(expires, ensure_aware(current.verify_before)) if current.verify_before else expires
+
+
 async def _stream_events(
     request: Request,
     last_event_id: str | None,
@@ -53,6 +62,9 @@ async def _stream_events(
     cursor_time, cursor_id = await _initial_event_cursor(last_event_id)
     while not await request.is_disconnected() and not MaintenanceGate.configured().is_closed():
         async with SessionFactory() as session:
+            deadline = await _session_deadline(request, session)
+            if deadline is None:
+                return
             query = select(OutboxEvent).order_by(OutboxEvent.created_at, OutboxEvent.id).limit(100)
             if cursor_time is not None:
                 query = query.where(
@@ -65,11 +77,14 @@ async def _stream_events(
             rows = list((await session.scalars(query)).all())
         if rows:
             for event in rows:
+                if datetime.now(UTC) >= deadline:
+                    break
                 cursor_time, cursor_id = event.created_at, event.id
                 yield event_wire(event)
         else:
             yield ": keepalive\n\n"
-        await asyncio.sleep(get_settings().sse_poll_seconds)
+        remaining = max(0.0, (deadline - datetime.now(UTC)).total_seconds())
+        await asyncio.sleep(min(30, remaining, get_settings().sse_poll_seconds))
 
 
 @router.get("/events")
@@ -80,5 +95,5 @@ async def events(
     return StreamingResponse(
         _stream_events(request, last_event_id),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

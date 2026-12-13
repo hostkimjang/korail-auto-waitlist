@@ -25,7 +25,9 @@ from .admin_auth.account_application import (
     password_hasher,
 )
 from .admin_auth.models import AdminAccount, AdminSession
+from .admin_auth.oidc_sessions import binding, revalidate
 from .admin_auth.schemas import AuthStatus, LoginResult, UsernamePasswordCredentials
+from .admin_auth.sso_policy import current_policy, resolve_policy
 from .config import Settings, get_settings
 from .database import get_session
 
@@ -98,6 +100,8 @@ def verify_session_token(token: str, settings: Settings | None = None) -> str | 
         raw, supplied = token.rsplit(".", 1)
     except ValueError:
         return None
+    if not raw.isascii() or not supplied.isascii():
+        return None
     expected = sign_session_token(raw, settings).rsplit(".", 1)[1]
     return raw if hmac.compare_digest(supplied, expected) else None
 
@@ -167,14 +171,21 @@ async def resolve_admin_session(
     raw = verify_session_token(token)
     if raw is None:
         return None
-    admin_session = await session.scalar(
-        select(AdminSession).where(AdminSession.token_hash == keyed_hash("session", raw))
+    result = await session.execute(
+        select(AdminSession, AdminAccount.sso_settings_ciphertext)
+        .outerjoin(AdminAccount, AdminAccount.singleton_slot == 1)
+        .where(AdminSession.token_hash == keyed_hash("session", raw))
     )
-    if (
-        admin_session is None
-        or admin_session.revoked_at is not None
-        or ensure_aware(admin_session.expires_at) <= utcnow()
-    ):
+    row = result.tuples().one_or_none()
+    if row is None:
+        return None
+    admin_session, ciphertext = row
+    if admin_session.revoked_at is not None or ensure_aware(admin_session.expires_at) <= utcnow():
+        return None
+    settings = resolve_policy(ciphertext).settings
+    if admin_session.auth_binding != binding(settings):
+        return None
+    if settings.auth_mode == "oidc" and not await revalidate(session, admin_session, settings):
         return None
     if touch:
         admin_session.last_seen_at = utcnow()
@@ -196,6 +207,8 @@ async def require_admin(
         if (
             not csrf_cookie
             or not csrf_header
+            or not csrf_cookie.isascii()
+            or not csrf_header.isascii()
             or not hmac.compare_digest(csrf_cookie, csrf_header)
             or not hmac.compare_digest(admin_session.csrf_hash, keyed_hash("csrf", csrf_header))
         ):
@@ -274,8 +287,12 @@ async def auth_status(
 ) -> AuthStatus:
     count = await count_accounts(session)
     current = await resolve_admin_session(session, session_cookie)
-    registration_allowed = count == 0 and get_settings().auth_initial_registration_enabled
+    settings = (await current_policy(session)).settings
+    registration_allowed = (
+        settings.auth_mode == "local" and count == 0 and settings.auth_initial_registration_enabled
+    )
     return AuthStatus(
+        auth_mode=settings.auth_mode,
         configured=count > 0,
         authenticated=current is not None,
         registration_allowed=registration_allowed,
@@ -290,6 +307,8 @@ async def register(
     response: Response,
     session: SessionDependency,
 ) -> LoginResult:
+    if (await current_policy(session)).settings.auth_mode != "local":
+        raise HTTPException(403, "password authentication disabled")
     require_trusted_origin(request)
     await auth_rate_limiter.check("registration", request, REGISTRATION_ATTEMPTS_PER_MINUTE)
     if await count_accounts(session):
@@ -322,14 +341,21 @@ async def login(
     response: Response,
     session: SessionDependency,
 ) -> LoginResult:
+    if (await current_policy(session)).settings.auth_mode != "local":
+        raise HTTPException(403, "password authentication disabled")
     require_trusted_origin(request)
     await auth_rate_limiter.check("login", request, LOGIN_ATTEMPTS_PER_MINUTE)
-    account = await session.scalar(
-        select(AdminAccount).where(AdminAccount.username == data.username).with_for_update()
+    account = await session.scalar(select(AdminAccount).with_for_update())
+    # A concurrent SSO change must not leave a new password session after revocation.
+    if account and resolve_policy(account.sso_settings_ciphertext).settings.auth_mode != "local":
+        raise HTTPException(403, "password authentication disabled")
+    if account and account.username != data.username:
+        account = None
+    password_hash = (
+        account.password_hash if account and account.password_hash else DUMMY_PASSWORD_HASH
     )
-    password_hash = account.password_hash if account is not None else DUMMY_PASSWORD_HASH
     verified = await verify_password(password_hash, data.password)
-    if account is None or not verified:
+    if account is None or not account.password_hash or not verified:
         raise HTTPException(401, INVALID_LOGIN_DETAIL)
 
     if await asyncio.to_thread(password_hasher.check_needs_rehash, account.password_hash):
@@ -356,6 +382,7 @@ async def logout(
     current: Annotated[AdminSession, Depends(require_admin)],
 ) -> Response:
     current.revoked_at = utcnow()
+    current.refresh_ciphertext = None
     await session.commit()
     clear_auth_cookies(response, secure=auth_cookie_secure(request, get_settings()))
     response.status_code = 204

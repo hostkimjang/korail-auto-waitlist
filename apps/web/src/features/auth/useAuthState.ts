@@ -4,6 +4,7 @@ import { getAuthStatus } from "../../api/auth";
 import { DEMO_MODE } from "../../shared/lib/runtimeConfig";
 
 export interface AuthState {
+  authMode?: "local" | "oidc";
   loading: boolean;
   configured: boolean;
   authenticated: boolean;
@@ -13,6 +14,7 @@ export interface AuthState {
 }
 
 interface AuthStatusPayload {
+  authMode: "local" | "oidc";
   configured: boolean;
   authenticated: boolean;
   registrationAllowed: boolean;
@@ -45,6 +47,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function normalizeAuthStatus(payload: unknown): AuthStatusPayload {
   if (
     !isRecord(payload)
+    || (payload.auth_mode !== undefined && payload.auth_mode !== "local" && payload.auth_mode !== "oidc")
     || typeof payload.configured !== "boolean"
     || typeof payload.authenticated !== "boolean"
     || typeof payload.registration_allowed !== "boolean"
@@ -53,6 +56,7 @@ function normalizeAuthStatus(payload: unknown): AuthStatusPayload {
   }
 
   return {
+    authMode: payload.auth_mode ?? "local",
     configured: payload.configured,
     authenticated: payload.authenticated,
     registrationAllowed: payload.registration_allowed,
@@ -69,37 +73,39 @@ export function useAuthState() {
   const [auth, setAuth] = useState<AuthState>(initialAuthState);
   const requestSequence = useRef(0);
 
-  const retryAuthStatus = useCallback(async (): Promise<void> => {
-    if (DEMO_MODE) return;
-
+  const loadAuthStatus = useCallback((staySignedOut = false): Promise<void> => {
     const requestId = ++requestSequence.current;
-    setAuth((current) => ({ ...current, loading: true, error: null }));
-
-    try {
-      const payload: unknown = await getAuthStatus();
-      const status = normalizeAuthStatus(payload);
-      if (requestId !== requestSequence.current) return;
-      setAuth({ ...status, loading: false, demo: false, error: null });
-    } catch (reason) {
-      if (requestId !== requestSequence.current) return;
-      setAuth({
-        loading: false,
-        configured: false,
-        authenticated: false,
-        registrationAllowed: false,
-        demo: false,
-        error: errorMessage(reason),
-      });
-    }
+    return getAuthStatus().then(normalizeAuthStatus).then(
+      (status) => {
+        if (requestId !== requestSequence.current) return;
+        setAuth({
+          ...status,
+          authenticated: !staySignedOut && status.authenticated,
+          loading: false,
+          demo: false,
+          error: null,
+        });
+      },
+      (reason: unknown) => {
+        if (requestId !== requestSequence.current) return;
+        setAuth({ ...initialAuthState, loading: false, error: errorMessage(reason) });
+      },
+    );
   }, []);
 
   useEffect(() => {
     if (DEMO_MODE) return undefined;
-    void retryAuthStatus();
+    void loadAuthStatus();
     return () => {
       requestSequence.current += 1;
     };
-  }, [retryAuthStatus]);
+  }, [loadAuthStatus]);
+
+  const retryAuthStatus = useCallback(async (): Promise<void> => {
+    if (DEMO_MODE) return;
+    setAuth((current) => ({ ...current, loading: true, error: null }));
+    await loadAuthStatus();
+  }, [loadAuthStatus]);
 
   const markAuthenticated = useCallback((): void => {
     setAuth((current) => ({
@@ -113,8 +119,11 @@ export function useAuthState() {
   }, []);
 
   const markUnauthenticated = useCallback((): void => {
-    setAuth((current) => ({ ...current, authenticated: false }));
-  }, []);
+    setAuth((current) => ({ ...current, authenticated: false, loading: !DEMO_MODE }));
+    // A policy switch on another device can revoke this session. Re-read the login
+    // method without letting a failed logout sign the user straight back in.
+    if (!DEMO_MODE) void loadAuthStatus(true);
+  }, [loadAuthStatus]);
 
   return { auth, markAuthenticated, markUnauthenticated, retryAuthStatus };
 }

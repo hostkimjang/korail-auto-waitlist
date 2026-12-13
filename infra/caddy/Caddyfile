@@ -18,6 +18,9 @@
 		reverse_proxy {$API_UPSTREAM:api:8000}
 	}
 
+	@oidc path /api/v1/auth/oidc/* /api/v1/auth/sso/*
+	log_skip @oidc
+
 	@api path /api /api/*
 	handle @api {
 		reverse_proxy {$API_UPSTREAM:api:8000}
@@ -44,9 +47,12 @@
 		reverse_proxy {$WEB_UPSTREAM:web:8080}
 	}
 
+	# Authorization responses may contain one-use parameters in the callback URL.
+	@non_auth not path /api/v1/auth/*
+	header @non_auth >Referrer-Policy strict-origin-when-cross-origin
+	header /api/v1/auth/* >Referrer-Policy no-referrer
 	header {
 		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
 		Permissions-Policy "camera=(), microphone=(), geolocation=()"
 		-Server
 	}
@@ -54,6 +60,7 @@
 	log {
 		output stdout
 		format filter {
+			request>headers>Referer delete
 			request>headers>X-Bootstrap-Token delete
 			request>headers>X-Csrf-Token delete
 			request>headers>X-Rail-Bridge-Token delete

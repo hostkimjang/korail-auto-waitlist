@@ -21,7 +21,21 @@
 
 ## 단일 관리자 인증
 
-- 첫 ID·비밀번호 등록은 관리자 계정이 하나도 없을 때만 가능합니다. 가입·초대·사용자 API는 없습니다.
+기본 로그인 방식은 `local`입니다. `GET /api/v1/auth/status`의 `auth_mode`는 현재 적용 중인 로그인
+방식(`local` 또는 `oidc`)을 나타냅니다. 두 방식 모두 같은 관리자 계정 한 개를 사용합니다.
+
+### OpenID Connect (OIDC)
+
+- **설정 → 보안**에서 SSO를 켜면 지정한 발급자의 관리자 `sub`와 최상위 그룹 `/railwait_admin`을
+  모두 확인합니다. 비밀번호 로그인과 최초 등록은 차단합니다. 공급자 연결에 실패해도 이 제한을 유지합니다.
+- 빈 DB에서 `AUTH_MODE=oidc`로 시작하면 API가 비밀번호 없는 관리자 한 명을 만듭니다.
+  설치 CLI의 `check_only`는 `already_configured`를 반환하고 비밀번호로 계정을 만드는 요청은 거부합니다.
+- 관리자 전용 `GET`·`POST /api/v1/auth/sso/settings`에서 설정을 조회하고 변경합니다. 웹에서 저장한
+  값이 환경변수보다 우선합니다. [공급자 요건과 서버 복구 절차](../../docs/OIDC.md)를 확인하세요.
+
+### 로컬 로그인
+
+- 웹에서 첫 ID·비밀번호 등록은 관리자 계정이 하나도 없을 때만 가능합니다. 가입·초대·사용자 API는 없습니다.
 - 최초 등록 화면은 기본적으로 닫혀 있습니다. 서버 운영자가
   `AUTH_INITIAL_REGISTRATION_ENABLED=true`로 시작한 동안에만 등록할 수 있으며, 등록 직후 값을
   `false`로 되돌리고 API 컨테이너를 재시작해야 합니다. 이미 계정이 있으면 설정값과 무관하게
@@ -40,8 +54,13 @@
   DB 오류와 미등록을 구분합니다. 계정 생성 입력은 `username`·`password` 두 필드만 허용합니다.
 - 등록과 세션 생성은 한 트랜잭션으로 처리하며, 이미 관리자가 있거나 동시 등록이 충돌하면 `409`로
   닫습니다. 기존 passkey 설치를 업그레이드한 경우 새 관리자 계정을 최초 1회 등록해야 합니다.
-- 세션 쿠키 `rail_admin_session`은 random+HMAC 서명, HttpOnly, Secure, SameSite=Strict입니다.
-- 상태 변경 요청은 허용된 `Origin`과 `rail_csrf` 쿠키 값을 담은 `X-CSRF-Token` 헤더가 필요합니다.
+
+### 세션 보호
+
+- 관리자 세션 쿠키 `rail_admin_session`에는 HttpOnly와 SameSite=Strict를 적용합니다.
+  OIDC에는 HTTPS와 Secure 쿠키가 필요합니다. 로그인과 설정 확인에 쓰는 일회용 쿠키에는
+  공급자에서 돌아오는 요청을 위해 SameSite=Lax를 적용합니다.
+- 관리자 세션으로 설정을 변경할 때는 허용된 `Origin`과 `rail_csrf` 쿠키 값을 담은 `X-CSRF-Token` 헤더가 필요합니다.
 - `AUTH_ALLOWED_ORIGINS`, `AUTH_SESSION_SECRET`을 실제 도메인에 맞게
   설정해야 하며, TLS가 없는 개발 환경에서만 `AUTH_COOKIE_SECURE=false`를 사용합니다.
 

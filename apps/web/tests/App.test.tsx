@@ -346,15 +346,15 @@ describe("RailWait responsive core flow", () => {
     expect(policySwitch.title).toContain("예약 시도가 시작된 뒤");
   });
 
-  it("describes password authentication without legacy Passkey copy", async () => {
+  it("keeps demo security settings read-only without claiming a live login method", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(firstElement(screen.getAllByRole("button", { name: "설정" }), "Settings"));
     await user.click(screen.getByRole("button", { name: /보안/ }));
 
-    expect(screen.getByText("관리자 ID·비밀번호 로그인 활성화")).toBeTruthy();
-    expect(screen.getByText("비밀번호는 Argon2id 단방향 해시로 저장됩니다.")).toBeTruthy();
+    expect(screen.getByText("체험 화면에서는 관리자 로그인 설정을 바꿀 수 없습니다.")).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "SSO 사용" })).toBeNull();
     expect(screen.queryByText(/Passkey|복구 코드/i)).toBeNull();
   });
 

@@ -33,6 +33,7 @@ async def test_initial_registration_is_disabled_by_default(app):
 async def test_register_persists_single_admin_and_authenticates(public_client, app):
     initial = (await public_client.get("/api/v1/auth/status")).json()
     assert initial == {
+        "auth_mode": "local",
         "configured": False,
         "authenticated": False,
         "registration_allowed": True,

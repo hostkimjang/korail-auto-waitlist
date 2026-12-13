@@ -121,7 +121,7 @@ def test_admin_models_keep_the_existing_mapper_and_metadata_contract() -> None:
         ("id", "VARCHAR(36)", False, True, None, None, True, False),
         ("singleton_slot", "INTEGER", False, False, True, None, True, False),
         ("username", "VARCHAR(64)", False, False, True, None, False, False),
-        ("password_hash", "VARCHAR(512)", False, False, None, None, False, False),
+        ("password_hash", "VARCHAR(512)", True, False, None, None, False, False),
         (
             "timetable_refresh_interval_seconds",
             "INTEGER",
@@ -146,6 +146,7 @@ def test_admin_models_keep_the_existing_mapper_and_metadata_contract() -> None:
         ("created_at", "DATETIME", False, False, None, None, True, False),
         ("password_changed_at", "DATETIME", False, False, None, None, True, False),
         ("last_login_at", "DATETIME", True, False, None, None, False, False),
+        ("sso_settings_ciphertext", "TEXT", True, False, None, None, False, False),
     ]
     assert _column_fingerprint(CanonicalAdminSession) == [
         ("id", "VARCHAR(36)", False, True, None, None, True, False),
@@ -155,6 +156,10 @@ def test_admin_models_keep_the_existing_mapper_and_metadata_contract() -> None:
         ("revoked_at", "DATETIME", True, False, None, None, False, False),
         ("created_at", "DATETIME", False, False, None, None, True, False),
         ("last_seen_at", "DATETIME", False, False, None, None, True, False),
+        ("auth_binding", "VARCHAR(64)", False, False, None, None, True, True),
+        ("oidc_sid_hash", "VARCHAR(64)", True, False, None, None, False, False),
+        ("refresh_ciphertext", "TEXT", True, False, None, None, False, False),
+        ("verify_before", "DATETIME", True, False, None, None, False, False),
     ]
 
     check_constraints = {
@@ -241,6 +246,7 @@ print(json.dumps(result, sort_keys=True))
                 "created_at",
                 "password_changed_at",
                 "last_login_at",
+                "sso_settings_ciphertext",
             ],
             "admin_sessions": [
                 "id",
@@ -250,6 +256,10 @@ print(json.dumps(result, sort_keys=True))
                 "revoked_at",
                 "created_at",
                 "last_seen_at",
+                "auth_binding",
+                "oidc_sid_hash",
+                "refresh_ciphertext",
+                "verify_before",
             ],
         },
         "identity": [True, True],

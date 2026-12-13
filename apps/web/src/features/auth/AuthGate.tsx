@@ -147,6 +147,39 @@ export function AuthGate({ status, onAuthenticated, onRetryStatus }: AuthGatePro
     );
   }
 
+  const loginHelp = new URLSearchParams(window.location.search).get("sso") === "changed"
+    ? <p role="status">로그인 방식이 변경되었습니다. 다시 로그인하세요.</p>
+    : null;
+  if (status.authMode === "oidc") {
+    const failed = new URLSearchParams(window.location.search).get("login") === "failed";
+    return (
+      <main className="auth-page">
+        <section className="auth-card" aria-labelledby="admin-sso-title">
+          <Brand />
+          <div className="auth-intro">
+            <ShieldCheck size={42} weight="fill" />
+            <h1 id="admin-sso-title">관리자 로그인</h1>
+            <p>지정된 관리자 계정으로 로그인하세요.</p>
+          </div>
+          {loginHelp}
+          {failed && (
+            <div className="form-error" role="alert">
+              로그인을 완료하지 못했습니다. 계정과 접근 권한을 확인한 뒤 다시 시도하세요.
+            </div>
+          )}
+          <form className="auth-form" method="post" action="/api/v1/auth/oidc/start">
+            <button type="submit" className="button button-primary auth-primary">
+              SSO로 로그인
+            </button>
+          </form>
+          <div className="auth-note">
+            <LockKey size={18} /><span>레일웨잇에서 로그아웃해도 SSO 로그인은 유지될 수 있습니다.</span>
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   if (status.configured) {
     return (
       <main className="auth-page">
@@ -157,6 +190,7 @@ export function AuthGate({ status, onAuthenticated, onRetryStatus }: AuthGatePro
             <h1 id="admin-login-title">관리자 로그인</h1>
             <p>등록된 관리자 ID와 비밀번호로 로그인하세요.</p>
           </div>
+          {loginHelp}
           <form className="auth-form" onSubmit={(event) => { event.preventDefault(); submitLogin(); }}>
             <CredentialFields
               mode="login"

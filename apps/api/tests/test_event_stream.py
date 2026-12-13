@@ -10,6 +10,14 @@ from rail_waitlist.event_stream import http as event_http
 from rail_waitlist.models import OutboxEvent
 
 
+@pytest.fixture(autouse=True)
+def authenticated_stream(monkeypatch):
+    async def deadline(request, session):
+        return datetime.now(UTC) + timedelta(minutes=10)
+
+    monkeypatch.setattr(event_http, "_session_deadline", deadline)
+
+
 class DisconnectAfterPolls:
     def __init__(self, polls: int = 1) -> None:
         self.polls = polls
@@ -330,7 +338,7 @@ async def test_events_response_preserves_stream_headers_and_last_event_id(monkey
     assert captured == {"request": request, "last_event_id": "event-previous"}
     assert items == [": keepalive\n\n"]
     assert response.media_type == "text/event-stream"
-    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-accel-buffering"] == "no"
 
     route = next(route for route in event_http.router.routes if route.path == "/api/v1/events")

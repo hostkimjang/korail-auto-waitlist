@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, String, func
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
@@ -31,7 +31,7 @@ class AdminAccount(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     singleton_slot: Mapped[int] = mapped_column(Integer, unique=True, default=1)
     username: Mapped[str] = mapped_column(String(64), unique=True)
-    password_hash: Mapped[str] = mapped_column(String(512))
+    password_hash: Mapped[str | None] = mapped_column(String(512))
     timetable_refresh_interval_seconds: Mapped[int] = mapped_column(
         Integer,
         default=5,
@@ -48,6 +48,7 @@ class AdminAccount(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     password_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sso_settings_ciphertext: Mapped[str | None] = mapped_column(Text)
 
 
 class AdminSession(Base):
@@ -60,3 +61,18 @@ class AdminSession(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    auth_binding: Mapped[str] = mapped_column(String(64), default="local", server_default="local")
+    oidc_sid_hash: Mapped[str | None] = mapped_column(String(64))
+    refresh_ciphertext: Mapped[str | None] = mapped_column(Text)
+    verify_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AdminLogout(Base):
+    """A short-lived replay record also fences callbacks already exchanging a code."""
+
+    __tablename__ = "admin_logouts"
+
+    jti_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    auth_binding: Mapped[str] = mapped_column(String(64))
+    sid_hash: Mapped[str | None] = mapped_column(String(64))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -292,3 +292,41 @@ func TestStaleOrEmptySettingsChangesAreRefusedBeforePlanning(t *testing.T) {
 		t.Fatal("refused change ran the update preflight")
 	}
 }
+
+func TestOIDCSettingsStayOutsideWebEdits(t *testing.T) {
+	for _, key := range []string{"AUTH_MODE", "OIDC_ISSUER_URL", "OIDC_ADMIN_SUBJECT", "OIDC_CLIENT_ID", "OIDC_REDIRECT_URI", "OIDC_CLIENT_SECRET"} {
+		if !lockedSetting(key) {
+			t.Fatalf("editable login policy field %s", key)
+		}
+	}
+	for _, key := range []string{"OIDC_CLIENT_SECRET", "OIDC_ADMIN_SUBJECT"} {
+		if !secretSetting(key) {
+			t.Fatalf("unmasked login field %s", key)
+		}
+	}
+}
+
+func TestOIDCSetupPreservesCallbackOrigin(t *testing.T) {
+	origin := accessOrigin
+	existing := map[string]string{
+		"AUTH_MODE": "oidc", "AUTH_COOKIE_SECURE": "true",
+		"AUTH_ALLOWED_ORIGINS": origin, "CORS_ORIGINS": origin,
+		"OIDC_REDIRECT_URI": origin + "/api/v1/auth/oidc/callback",
+	}
+	env, err := InitialEnv("", existing, "oidc-test", 8080, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := ParseEnv(string(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, expected := range existing {
+		if values[name] != expected {
+			t.Fatalf("changed %s during setup", name)
+		}
+	}
+	if _, err := AccessEnvironment(env, "https://changed.tail12345.ts.net"); err == nil {
+		t.Fatal("origin changed without updating the registered callback")
+	}
+}

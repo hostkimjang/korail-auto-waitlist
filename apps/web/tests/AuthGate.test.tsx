@@ -119,3 +119,63 @@ describe("AuthGate administrator credentials flow", () => {
     expect(onRetryStatus).toHaveBeenCalledOnce();
   });
 });
+
+describe("AuthGate administrator username pattern contract", () => {
+  function getAdminUsernameInput(): HTMLInputElement {
+    const element = screen.getByLabelText("관리자 ID");
+    if (!(element instanceof HTMLInputElement)) {
+      throw new Error("관리자 ID 레이블이 입력 요소에 연결되어 있지 않습니다.");
+    }
+    return element;
+  }
+
+  function readAdminUsernamePattern(): string {
+    const pattern = getAdminUsernameInput().getAttribute("pattern");
+    if (pattern === null) {
+      throw new Error("관리자 ID 입력에 pattern 속성이 없습니다.");
+    }
+    return pattern;
+  }
+
+  function renderLoginGate(): void {
+    render(<AuthGate status={configured} onAuthenticated={vi.fn()} onRetryStatus={vi.fn()} />);
+  }
+
+  it("compiles the rendered pattern with the v flag like Chromium does", () => {
+    renderLoginGate();
+    const pattern = readAdminUsernamePattern();
+    // Chromium은 pattern 속성을 ^(?:...)$ 로 v 플래그 정규식 컴파일한다.
+    // 문자 클래스의 이스케이프 없는 '-'는 'Invalid character in character class'
+    // SyntaxError를 내 네이티브 유효성 검증이 조용히 무력화된다(t_b8c3afc9 점검에서 실측).
+    let compileError: unknown = null;
+    try {
+      new RegExp(`^(?:${pattern}$)`, "v");
+    } catch (reason) {
+      compileError = reason;
+    }
+    expect(compileError).toBeNull();
+  });
+
+  it("keeps the documented accept/reject contract for administrator IDs", () => {
+    renderLoginGate();
+    const contract = new RegExp(`^(?:${readAdminUsernamePattern()}$)`);
+    const accepted = ["admin", "a1", "user.name", "user_name", "user-name", "A.b_c-1", "a-", "z", "9"];
+    const rejected = ["", "-lead", ".lead", "_lead", "has space", "한글", "a+b", "a(b", "!!", "a b"];
+    for (const value of accepted) {
+      expect(contract.test(value), `허용 계약: ${value}`).toBe(true);
+    }
+    for (const value of rejected) {
+      expect(contract.test(value), `거부 계약: ${value}`).toBe(false);
+    }
+  });
+
+  it("pins the escaped-dash literal and the native length bounds", () => {
+    renderLoginGate();
+    const input = getAdminUsernameInput();
+    // 대시 이스케이프(\-)는 v 플래그 안전성의 핵심 리터럴 계약이다.
+    expect(input.getAttribute("pattern")).toBe("[A-Za-z0-9][A-Za-z0-9._\\-]*");
+    expect(input.minLength).toBe(3);
+    expect(input.maxLength).toBe(64);
+    expect(input.required).toBe(true);
+  });
+});

@@ -43,6 +43,9 @@ function CredentialFields({
     <>
       <div className="field">
         <label htmlFor="admin-username"><User size={17} />관리자 ID</label>
+        {/* 대시 이스케이프는 외부 계약이다: 최신 Chromium이 pattern 속성을 v 플래그로
+            컴파일하므로 이스케이프 없는 '-'는 'Invalid character in character class'
+            SyntaxError를 내고 네이티브 검증을 무력화한다(t_15fe9307). 허용 문자 집합은 유지. */}
         <input
           id="admin-username"
           name="username"
@@ -53,7 +56,7 @@ function CredentialFields({
           spellCheck={false}
           minLength={3}
           maxLength={64}
-          pattern="[A-Za-z0-9][A-Za-z0-9._-]*"
+          pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"
           aria-describedby="admin-username-helper"
           disabled={disabled}
           required

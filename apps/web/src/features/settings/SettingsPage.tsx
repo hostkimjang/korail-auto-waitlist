@@ -5,7 +5,6 @@ import {
   Clock,
   GlobeSimple,
   LockKey,
-  ShieldCheck,
   SlidersHorizontal,
   User,
   WifiHigh,
@@ -27,7 +26,7 @@ import type {
   UpdateUiPreferencesInput,
 } from "../../api/uiPreferences";
 import { PageHeader } from "../../shared/ui/PageHeader";
-import { StatusPill } from "../../shared/ui/StatusPill";
+import { AdminSsoSettings } from "./AdminSsoSettings";
 import { NotificationChannelSettings } from "./NotificationChannelSettings";
 import { ProviderAccountSettings } from "./ProviderAccountSettings";
 import type { ProviderRuntimeStatusLoadState } from "./providerRuntimeStatus";
@@ -191,14 +190,7 @@ export function SettingsPage({
                 <h2>보안</h2>
                 <p>관리자 한 명만 사용하며 공개 가입 기능은 없습니다.</p>
               </div>
-              <div className="security-card">
-                <ShieldCheck size={34} weight="fill" />
-                <div>
-                  <strong>관리자 ID·비밀번호 로그인 활성화</strong>
-                  <span>비밀번호는 Argon2id 단방향 해시로 저장됩니다.</span>
-                </div>
-                <StatusPill status="watching">보호됨</StatusPill>
-              </div>
+              {demo ? <p>체험 화면에서는 관리자 로그인 설정을 바꿀 수 없습니다.</p> : <AdminSsoSettings />}
               <div className="security-card">
                 <GlobeSimple size={34} />
                 <div>

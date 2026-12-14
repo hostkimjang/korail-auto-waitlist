@@ -7,7 +7,17 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .gate import MaintenanceClosed, MaintenanceGate
 
-EXEMPT_PATHS = frozenset({"/healthz", "/readyz", "/api/v1/auth/login", "/api/v1/auth/status"})
+EXEMPT_PATHS = frozenset(
+    {
+        "/healthz",
+        "/readyz",
+        "/api/v1/auth/login",
+        "/api/v1/auth/status",
+        "/api/v1/auth/oidc/start",
+        "/api/v1/auth/oidc/callback",
+        "/api/v1/auth/oidc/backchannel-logout",
+    }
+)
 # Management screens must keep working while the manager drains and restarts the app.
 MANAGEMENT_PATHS = frozenset(
     {"/api/v1/system/update", "/api/v1/system/settings", "/api/v1/system/restart"}

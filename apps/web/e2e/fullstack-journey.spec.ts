@@ -91,6 +91,16 @@ async function selectStation(
 test.describe("격리 Compose 전체 스택", () => {
   test.skip(!enabled, "RUN_FULLSTACK_E2E=1인 격리 Compose 실행에서만 수행합니다.");
 
+  test("프록시가 인증 응답의 캐시와 리퍼러 차단을 유지한다", async ({ request }) => {
+    const home = await request.get("/");
+    expect(home.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+    for (const path of ["status", "sso/settings", "oidc/callback"]) {
+      const response = await request.get("/api/v1/auth/" + path, { maxRedirects: 0 });
+      expect(response.headers()["cache-control"], path).toBe("no-store");
+      expect(response.headers()["referrer-policy"], path).toBe("no-referrer");
+    }
+  });
+
   test("KORAIL Chromium DOM과 SRT worker 상태 전이가 한 사용자 흐름으로 이어진다", async ({ page }) => {
     test.setTimeout(120_000);
     const korailEvidenceIds = new Set<string>();

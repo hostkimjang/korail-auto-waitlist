@@ -110,9 +110,11 @@ def test_central_models_registers_each_canonical_mapper_once() -> None:
     mapped_classes = {mapper.class_ for mapper in Base.registry.mappers}
 
     assert len(model_classes) == 23
-    assert len(Base.metadata.tables) == 23
-    assert len(Base.registry.mappers) == 23
-    assert mapped_classes == model_classes
+    # New internal models have no legacy import or pickle alias to preserve.
+    expected = model_classes | {admin_models.AdminLogout}
+    assert len(Base.metadata.tables) == len(expected) == 24
+    assert len(Base.registry.mappers) == len(expected)
+    assert mapped_classes == expected
 
 
 def test_all_legacy_model_globals_restore_the_exact_canonical_objects() -> None:

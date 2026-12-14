@@ -196,10 +196,14 @@ async def test_real_thread_keeps_lock_after_async_waiter_is_cancelled(management
     assert gate.status()["drained"] is True
 
 
-async def test_sse_stream_finishes_when_maintenance_closes(app, management_directory, monkeypatch):
+async def test_sse_stream_finishes_when_maintenance_closes(
+    app, client, management_directory, monkeypatch
+):
     from rail_waitlist.event_stream import http as stream_module
 
     class ConnectedRequest:
+        cookies = client.cookies
+
         async def is_disconnected(self):
             return False
 

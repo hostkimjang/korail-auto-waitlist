@@ -18,9 +18,7 @@ def test_migration_0032_adds_manual_rearm_marker(tmp_path, monkeypatch) -> None:
     get_settings.cache_clear()
     config = Config(str(API_ROOT / "alembic.ini"))
     config.set_main_option("script_location", str(API_ROOT / "migrations"))
-    assert (
-        ScriptDirectory.from_config(config).get_current_head() == "0044_webpush_consecutive_cleanup"
-    )
+    assert ScriptDirectory.from_config(config).get_current_head() == "0046_admin_sso_settings"
 
     command.upgrade(config, "0031_watch_display_metadata")
     command.upgrade(config, "head")

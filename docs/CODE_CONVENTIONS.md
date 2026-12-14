@@ -82,8 +82,10 @@ persistence/provider/notification 구현 -> application이 정의한 Protocol
   목록에 없는 새 미포맷 파일, 수정됐지만 아직 미포맷인 기존 파일, 이미 포맷돼 불필요해진 목록
   항목은 모두 format ratchet 실패로 처리합니다. 기존 파일을 수정할 때는 목록의 해시를 갱신하지
   않고 해당 파일을 포맷한 뒤 항목을 제거합니다.
-- mypy는 `strict=true`와 Python 3.12로 실행하며, 현재 오류 0인 `admin_auth/models.py`·
-  `admin_auth/schemas.py`, `browser_companion/models.py`·`browser_companion/schemas.py`·
+- mypy는 `strict=true`와 Python 3.12로 실행합니다. 검사 대상은
+  [API 패키지 설정](../apps/api/pyproject.toml)의 `tool.mypy.files`에 명시합니다.
+  `admin_auth/`의 계정·세션·OIDC·SSO 설정 모듈, `auth.py`·`config.py`·`event_stream/http.py`,
+  `browser_companion/models.py`·`browser_companion/schemas.py`·
   `browser_companion/http.py`·`browser_companion/snapshot_overlay.py`와 top-level browser bridge exact facade,
   `event_stream/schemas.py`, `idempotency/models.py`, `notification_management/models.py`,
   `health/schemas.py`,
@@ -133,8 +135,7 @@ persistence/provider/notification 구현 -> application이 정의한 Protocol
   `reservations/attempt_runtime.py`,
   `reservations/provider_confirmation/contracts.py`·`reservations/provider_confirmation/korail_sidecar_runtime.py`
   및 중앙 service·worker composition root, 중앙 schema/model compatibility hub,
-  `watch_management/models.py`의 167개 파일을
-  명시적 ratchet으로 검사합니다.
+  `watch_management/models.py` 등을 검사합니다.
   `ignore_missing_imports`, 전역 오류 코드 비활성화,
   광범위한 `type: ignore`로 통과시키지 않습니다. 새 owner는 오류 0을 만든 뒤 대상 목록에
   추가하고 전체 legacy package가 이미 strict라고 표현하지 않습니다.

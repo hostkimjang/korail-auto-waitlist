@@ -987,3 +987,36 @@ for (const viewport of viewportCases) {
     expect(telemetry.pageErrors).toEqual([]);
   });
 }
+
+for (const viewport of viewportCases) {
+  test(`${viewport.name} keeps the administrator SSO status readable on a local HTTP origin`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const telemetry = observeBrowser(page);
+    await installMockApi(page, telemetry);
+    await page.route("**/api/v1/auth/sso/settings", (route) => json(route, {
+      enabled: true,
+      source: "web",
+      revision: "a".repeat(64),
+      issuer_url: "https://sso.example.org/realms/rail",
+      client_id: "railwait",
+      redirect_uri: "https://rail.example.org/api/v1/auth/oidc/callback",
+      client_secret_configured: true,
+      admin_subject_configured: true,
+      local_password_configured: true,
+      allowed_origins: ["https://rail.example.org"],
+    }));
+    await page.goto("/");
+    await page.getByRole("button", { name: "설정", exact: true }).click();
+    await page.getByRole("button", { name: "보안", exact: true }).click();
+    const form = page.getByRole("form", { name: "관리자 SSO 설정" });
+    const toggle = form.getByRole("switch", { name: "SSO 사용" });
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeDisabled();
+    await expect(form.getByText("https://rail.example.org", { exact: true })).toBeVisible();
+    await expectWithinViewport(form, viewport.width, "administrator SSO settings");
+    await expectVisibleActionTarget(form.locator(".server-settings-switch"), "administrator SSO switch");
+    await expect(page.getByRole("region", { name: "OS 알림 연결" })).toHaveCount(0);
+    await expect(form.locator("input[type=password]")).toHaveCount(0);
+    expect(telemetry.unhandledApiRequests).toEqual([]);
+  });
+}

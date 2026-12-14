@@ -20,8 +20,12 @@ func AccessEnvironment(data []byte, origin string) ([]byte, error) {
 	if err := access.ValidateOrigin(origin); err != nil {
 		return nil, err
 	}
-	if _, err := ParseEnv(string(data)); err != nil {
+	env, err := ParseEnv(string(data))
+	if err != nil {
 		return nil, err
+	}
+	if env["AUTH_MODE"] == "oidc" && env["OIDC_REDIRECT_URI"] != origin+"/api/v1/auth/oidc/callback" {
+		return nil, errors.New("OIDC 공급자에 등록한 콜백 주소와 접속 주소가 일치해야 합니다")
 	}
 	values := map[string]string{"AUTH_ALLOWED_ORIGINS": origin, "CORS_ORIGINS": origin, "AUTH_COOKIE_SECURE": "true"}
 	lines := strings.Split(string(data), "\n")

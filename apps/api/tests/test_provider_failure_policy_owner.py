@@ -321,6 +321,7 @@ MANAGEMENT_PATH_PREFIXES = (
     "/api/v1/system/update",
     "/api/v1/system/settings",
     "/api/v1/system/restart",
+    "/api/v1/auth/sso/",
 )
 MANAGEMENT_SCHEMAS = frozenset(
     {
@@ -336,6 +337,10 @@ MANAGEMENT_SCHEMAS = frozenset(
         "InstallLocation",
         "RestartSubmission",
         "RestartAccepted",
+        "SsoChange",
+        "SsoProviderInput",
+        "SsoStatus",
+        "SsoResult",
     }
 )
 
@@ -363,7 +368,7 @@ def test_provider_failure_owner_move_does_not_change_openapi() -> None:
     }
     encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
 
-    assert len(schema["paths"]) == 37
+    assert len(schema["paths"]) == 40
     assert len(schema["components"]["schemas"]) == 81
     assert AutomaticReservationRetryFenceReason.__module__ == (
         "rail_waitlist.reservations.retry_fence_contracts"
@@ -417,7 +422,7 @@ def test_provider_failure_owner_move_does_not_change_openapi() -> None:
             {"type": "null"},
         ]
     }
-    assert len(encoded) == 95255
+    assert len(encoded) == 96081
     assert hashlib.sha256(encoded).hexdigest() == (
-        "83253855261943e6a6f9a1bf4bdf58d7baf395c16964af685be973fe25eb575f"
+        "7747ed23e1e5e79dcafe829e56ef9953a8b3390c0b16d9369910ab8084515ea5"
     )

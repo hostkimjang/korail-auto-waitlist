@@ -195,11 +195,17 @@ services:
   api:
     <<: *app-common
     stop_grace_period: 5m
-    command: ["uvicorn", "rail_waitlist.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+    command: ["uvicorn", "rail_waitlist.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*", "--no-access-log"]
     environment:
       <<: *api-environment
       APP_LOG_FILE: /logs/api/current.log
       APP_LOG_SERVICE: api
+      AUTH_MODE: ${AUTH_MODE-local}
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_ADMIN_SUBJECT: ${OIDC_ADMIN_SUBJECT:-}
       KORAIL_SESSION_KEEPALIVE_SECONDS: ${KORAIL_SESSION_KEEPALIVE_SECONDS:-300}
     depends_on:
       log-init:

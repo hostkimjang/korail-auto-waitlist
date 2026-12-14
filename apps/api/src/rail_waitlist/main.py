@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 
@@ -14,8 +15,13 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.asyncio import Redis
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.middleware.base import RequestResponseEndpoint
 
 from . import models  # noqa: F401 - registers metadata
+from .admin_auth.oidc_http import router as oidc_router
+from .admin_auth.oidc_sessions import initialize_policy
+from .admin_auth.sso_http import router as sso_router
+from .admin_auth.sso_policy import PolicyUnavailable
 from .auth import router as auth_router
 from .browser_companion.http import (
     admin_router as browser_companion_admin_router,
@@ -74,12 +80,15 @@ configure_service_file_logging()
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     if settings.auto_create_schema:
         await create_schema()
 
-    async def preload_when_admitted():
+    async with app.state.provider_runtime_session_factory() as session:
+        await initialize_policy(session, settings)
+
+    async def preload_when_admitted() -> None:
         try:
             with MaintenanceGate.configured().operation():
                 await app.state.station_catalog_service.preload()
@@ -123,6 +132,14 @@ def create_app(
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version=version("rail-waitlist-api"), lifespan=lifespan)
 
+    @app.exception_handler(PolicyUnavailable)
+    async def policy_unavailable(request: Request, error: PolicyUnavailable) -> Response:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "login_policy_unavailable"},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.exception_handler(MaintenanceClosed)
     async def maintenance_closed(request: Request, error: MaintenanceClosed) -> Response:
         return JSONResponse(
@@ -138,6 +155,7 @@ def create_app(
     ) -> Response:
         if request.url.path.startswith(
             (
+                "/api/v1/auth/",
                 "/api/v1/provider-accounts/",
                 "/api/v1/system/update",
                 "/api/v1/system/settings",
@@ -234,6 +252,8 @@ def create_app(
     )
     app.add_middleware(MaintenanceMiddleware)
     app.include_router(auth_router)
+    app.include_router(oidc_router)
+    app.include_router(sso_router)
     app.include_router(maintenance_router)
     app.include_router(maintenance_settings_router)
     app.include_router(maintenance_restart_router)
@@ -253,9 +273,12 @@ def create_app(
     app.include_router(event_stream_router)
 
     @app.middleware("http")
-    async def instrument_requests(request, call_next):
+    async def instrument_requests(request: Request, call_next: RequestResponseEndpoint) -> Response:
         started = time.perf_counter()
         response = await call_next(request)
+        if request.url.path.startswith("/api/v1/auth/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
         route = request.scope.get("route")
         route_label = getattr(route, "path", "unmatched")
         HTTP_REQUESTS.labels(request.method, route_label, str(response.status_code)).inc()

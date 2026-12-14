@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 
@@ -9,6 +9,7 @@ from ..schema_base import ApiModel
 
 
 class AuthStatus(ApiModel):
+    auth_mode: Literal["local", "oidc"] = "local"
     configured: bool
     authenticated: bool
     registration_allowed: bool

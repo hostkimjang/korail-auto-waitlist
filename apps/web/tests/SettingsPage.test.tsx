@@ -9,6 +9,8 @@ import {
   type SettingsPageProps,
 } from "../src/features/settings/SettingsPage";
 
+import { ssoPayload } from "./adminSsoFixtures";
+
 const preferences: UiPreferences = {
   seatObservationIntervalSeconds: 5,
   updatedAt: "2026-08-05T00:00:00Z",
@@ -70,6 +72,7 @@ describe("settings page", () => {
   it("keeps logout as an explicit action in the security section", async () => {
     const user = userEvent.setup();
     const onLogout = vi.fn();
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(ssoPayload(false)));
     render(
       <SettingsPage
         {...settingsPageProps({ initialSection: "security", onLogout })}
@@ -79,7 +82,9 @@ describe("settings page", () => {
     await user.click(screen.getByRole("button", { name: "이 기기에서 로그아웃" }));
 
     expect(onLogout).toHaveBeenCalledOnce();
+    expect(await screen.findByText("로컬 관리자 로그인")).toBeTruthy();
     expect(screen.getByText("비밀번호는 Argon2id 단방향 해시로 저장됩니다.")).toBeTruthy();
+    spy.mockRestore();
   });
 
   it("places server settings before the log section and keeps the demo free of server calls", async () => {
@@ -121,5 +126,20 @@ describe("settings page", () => {
       name: "텔레그램",
       config: { bot_token: "token", chat_id: "123" },
     });
+  });
+});
+
+describe("administrator SSO", () => {
+  it("opens the active OIDC settings in security without claiming password access", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(ssoPayload(true)));
+    try {
+      render(<SettingsPage {...settingsPageProps({ initialSection: "security" })} />);
+      const toggle = await screen.findByRole("switch", { name: "SSO 사용" });
+      expect(toggle.matches(":checked")).toBe(true);
+      expect(screen.queryByText("로컬 관리자 로그인")).toBeNull();
+      expect(spy.mock.calls[0]?.[0]).toBe("/api/v1/auth/sso/settings");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

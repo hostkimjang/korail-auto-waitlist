@@ -296,14 +296,16 @@ export function App(): ReactElement {
         notificationsExpanded={notificationCenterExpanded}
         onToggleNotifications={() => setNotificationCenterExpanded((expanded) => !expanded)}
         overlay={<>
-          <WebPushEnrollmentPrompt
-            browserPushState={browserPushState}
-            channels={channels}
-            channelsLoaded={channelsLoaded}
-            demo={auth.demo}
-            suppressed={webPushPromptSuppressed}
-            onConnect={connectWebPushChannel}
-          />
+          {!(activeView === "settings" && settingsActiveSection === "security") && (
+            <WebPushEnrollmentPrompt
+              browserPushState={browserPushState}
+              channels={channels}
+              channelsLoaded={channelsLoaded}
+              demo={auth.demo}
+              suppressed={webPushPromptSuppressed}
+              onConnect={connectWebPushChannel}
+            />
+          )}
           <AppNotificationCenter
             state={notificationState}
             expanded={notificationCenterExpanded}

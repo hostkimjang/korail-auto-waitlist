@@ -261,3 +261,25 @@ async def test_bootstrap_does_not_change_public_registration_gate(db_engine):
         assert settings.auth_initial_registration_enabled is False
     finally:
         settings.auth_initial_registration_enabled = previous
+
+
+async def test_local_password_enrollment_only_for_passwordless_singleton(db_engine, monkeypatch):
+    from rail_waitlist.admin_auth import bootstrap
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    credentials = UsernamePasswordCredentials.model_validate(CREDENTIALS)
+    async with factory() as session:
+        session.add(
+            AdminAccount(username="oidc-admin", password_hash=None, observation_interval_seconds=45)
+        )
+        await session.commit()
+        monkeypatch.setattr(get_settings(), "auth_mode", "oidc")
+        assert not await bootstrap.enroll_local_password(session, credentials)
+        monkeypatch.setattr(get_settings(), "auth_mode", "local")
+        assert await bootstrap.enroll_local_password(session, credentials)
+        assert not await bootstrap.enroll_local_password(session, credentials)
+    async with factory() as session:
+        account = (await session.scalars(select(AdminAccount))).one()
+        assert account.username == credentials.username
+        assert account.observation_interval_seconds == 45
+        assert password_hasher.verify(account.password_hash, credentials.password)

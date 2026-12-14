@@ -97,6 +97,15 @@ func InitialEnvWithSetup(template string, existing map[string]string, project st
 	values["AUTH_ALLOWED_ORIGINS"] = "http://127.0.0.1:" + strconv.Itoa(port) + ",http://localhost:" + strconv.Itoa(port)
 	values["CORS_ORIGINS"] = values["AUTH_ALLOWED_ORIGINS"]
 	values["AUTH_COOKIE_SECURE"] = "false"
+	if values["AUTH_MODE"] == "oidc" {
+		// Preserve the registered callback origin when resuming an OIDC installation.
+		for _, key := range accessKeys {
+			if existing[key] == "" {
+				return nil, fmt.Errorf("OIDC HTTPS 설정이 필요합니다")
+			}
+			values[key] = existing[key]
+		}
+	}
 	values["AUTH_INITIAL_REGISTRATION_ENABLED"] = "false"
 	values["SITE_ADDRESS"] = ":80"
 	values["TAGO_SERVICE_KEY"] = tago

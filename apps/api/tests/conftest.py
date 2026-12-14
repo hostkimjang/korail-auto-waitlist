@@ -16,6 +16,17 @@ from rail_waitlist.models import AdminSession
 
 
 @pytest.fixture(autouse=True)
+def isolate_auth_attempts(monkeypatch):
+    """Requests in one test share limits, but independent clients must start clean."""
+    from rail_waitlist import auth
+    from rail_waitlist.admin_auth import oidc_http
+
+    limiter = auth.AuthRateLimiter()
+    monkeypatch.setattr(auth, "auth_rate_limiter", limiter)
+    monkeypatch.setattr(oidc_http, "auth_rate_limiter", limiter)
+
+
+@pytest.fixture(autouse=True)
 def no_status_file_retry_delay(monkeypatch):
     """Tests that read a missing status file count the retries without waiting between them."""
     monkeypatch.setattr(maintenance_application, "STATUS_FILE_RETRY_SECONDS", 0)

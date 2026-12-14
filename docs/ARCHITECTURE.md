@@ -169,7 +169,9 @@ runtime·예약 실행은 `provider_account_management/schemas.py`, 관찰·capa
 중앙 facade의 direct·wildcard·module/package attribute·alias·동적 import 재유입은 source와 script 양쪽에서
 경계 테스트로 차단하며, 기존 외부 import·pickle 호환을 위한 exact alias 표면은 유지합니다.
 중앙 `schemas.py`는 local definition 없이 canonical schema·contract 76개를 exact alias하고, 중앙
-`models.py`는 ORM mapper 23개와 `utcnow`를 exact alias하는 eager metadata registry입니다. schema hub의
+`models.py`는 ORM mapper 23개와 `utcnow`를 exact alias하는 eager metadata registry입니다.
+`admin_auth/models.py`의 `AdminLogout`은 이 모듈을 불러올 때 함께 등록됩니다. 전체 mapper는 24개이며
+기존 import 경로가 없는 `AdminLogout`은 중앙 모듈에서 다시 노출하지 않습니다. schema hub의
 production·script consumer는 0이며 model hub는 전체 metadata bootstrap을 위한 `main.py`와 Alembic
 `migrations/env.py`만 소비합니다. 새 feature code는 두 hub를 거치지 않고 기능 owner를 직접 사용합니다.
 
@@ -1701,6 +1703,16 @@ default·enum 저장값·relationship·transaction 계약을 바꾸지 않습니
 
 ## 인증과 비밀값
 
+기본값은 로컬 로그인(`AUTH_MODE=local`)입니다. `admin_auth/sso_policy.py`는 기존 관리자 행의 암호화된 웹 설정이 있으면 해당 설정을 우선합니다. 저장된 설정을 해독하거나 검증할 수 없으면 접근을 차단합니다. 전환하지 않은 로컬 설치에는 OIDC 공급자가 필요 없습니다.
+
+관리자 전용 `GET /api/v1/auth/sso/settings`는 비밀값과 관리자 식별자를 제외한 설정과 변경 검사용 `revision`을 반환합니다. 같은 경로의 `POST`는 세션, HTTPS 출처, CSRF 토큰과 `revision`을 확인합니다. `sso_proof.py`는 설정 변경 요청을 브라우저와 세션에 연결해 Redis에 암호화하고 최대 300초 동안 한 번만 사용합니다. 비활성 연결 정보만 저장할 때는 외부 인증을 요청하지 않습니다. 로그인 방식을 바꾸거나 활성 설정을 수정할 때는 본인 확인 후 관리자 행과 세션을 다시 확인하고 설정 저장과 세션 폐기를 한 트랜잭션으로 처리합니다.
+
+`POST /api/v1/auth/oidc/start`는 발급자의 Discovery 문서에서 인증 주소를 확인하고 브라우저에 연결된 일회용 요청과 시작 시각을 Redis에 저장합니다. `GET /api/v1/auth/oidc/callback`은 발급자와 요청을 확인한 뒤 PKCE로 코드를 교환합니다. 서비스 워커는 이 콜백을 미리 요청한 경우 응답을 그대로 전달해 일회용 코드를 두 번 보내지 않습니다. 인증 응답은 캐시하지 않습니다.
+
+일반 로그인과 설정 확인은 서로 다른 임시 쿠키와 Redis 키를 사용합니다. SSO를 끄면 로그인 시작과 백채널 로그아웃을 닫고 콜백에서는 관리자가 시작한 설정 확인만 처리합니다. `POST /api/v1/auth/oidc/backchannel-logout`은 서명된 요청의 재사용 방지 기록과 세션 폐기를 같은 트랜잭션으로 처리합니다. 콜백은 관리자 행을 잠근 뒤 로그인 시작 시각과 로그아웃·서버 복구 기록을 대조합니다.
+
+`oidc_tokens.py`는 ES512 서명과 클레임을 검증합니다. `oidc_sessions.py`는 갱신 토큰을 한 요청만 선점하도록 합니다. 갱신 중에는 `verify_before`에 선점 시각을 기록합니다. 갱신 결과를 저장하거나 실패한 세션을 폐기할 때는 세션 ID와 선점 시각을 함께 확인합니다. 로그아웃한 세션은 복원할 수 없습니다. SSE도 매 조회 전에 권한을 다시 확인하며 SSO 설정을 해독하지 못하면 연결을 닫습니다. [OIDC 운영 조건과 권한 회수](OIDC.md)를 참고하세요.
+
 - 관리자 비밀번호는 Argon2id 해시로 저장합니다.
 - 철도 계정과 알림 채널의 비밀값은 애플리케이션 키로 암호화합니다.
 - 세션 쿠키는 HttpOnly와 SameSite 정책을 사용합니다. `AUTH_COOKIE_SECURE=true`이면 Secure를 붙이되, 평문 HTTP
@@ -1713,7 +1725,8 @@ default·enum 저장값·relationship·transaction 계약을 바꾸지 않습니
   이름·DNS 재바인딩 이름·LAN 주소는 이 예외에 들지 않습니다.
 - 비밀번호, 쿠키, 토큰, 결제정보를 URL·로그·이벤트에 넣지 않습니다.
 
-관리자 인증의 HTTP schema 3개와 `AdminAccount`·`AdminSession` mapper는 각각
+SSO 설정 요청과 응답 스키마는 `admin_auth/sso_settings.py`에서 관리합니다.
+기존 관리자 인증의 HTTP schema 3개와 `AdminAccount`·`AdminSession` mapper는 각각
 `admin_auth/schemas.py`, `admin_auth/models.py`가 canonical owner입니다. 중앙 `schemas.py`와
 `models.py`는 기존 import 경로 호환을 위해 같은 클래스 객체만 다시 노출하며 새 선언이나 subclass를 만들지
 않습니다. 인증 route, UI 설정과 관찰 주기 application은 canonical owner를 직접 import합니다. 현재 전체

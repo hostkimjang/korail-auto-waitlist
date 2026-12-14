@@ -375,6 +375,37 @@ describe("service worker app shell performance contract", () => {
     expect(worker.cache.put).toHaveBeenCalledWith(request, refreshed);
   });
 
+  it.each([true, false])("uses the OIDC callback once without caching it (preload %s)", async (preload) => {
+    const worker = loadServiceWorker();
+    const callback = cacheableResponse("one-use-oidc-callback");
+    const request: FetchRequestFixture = {
+      url: "https://railwait.test/api/v1/auth/oidc/callback?state=setup.test",
+      method: "GET",
+      mode: "navigate",
+      destination: "",
+    };
+    worker.fetchRequest.mockResolvedValue(callback);
+
+    const result = await dispatchFetch(worker.listeners, request, preload ? callback : undefined);
+    expect(result).toBe(callback);
+    expect(worker.fetchRequest).toHaveBeenCalledTimes(preload ? 0 : 1);
+    expect(worker.cache.put).not.toHaveBeenCalled();
+  });
+
+  it("never substitutes a cached page for a failed OIDC callback", async () => {
+    const worker = loadServiceWorker();
+    worker.cachedResponses.set("/", cacheableResponse("cached-shell"));
+    worker.fetchRequest.mockRejectedValue(new Error("offline"));
+
+    await expect(dispatchFetch(worker.listeners, {
+      url: "https://railwait.test/api/v1/auth/oidc/callback",
+      method: "GET",
+      mode: "navigate",
+      destination: "",
+    })).rejects.toThrow("offline");
+    expect(worker.fetchRequest).toHaveBeenCalledOnce();
+  });
+
   it("does not intercept authenticated API requests", () => {
     const worker = loadServiceWorker();
     const respondWith = vi.fn();

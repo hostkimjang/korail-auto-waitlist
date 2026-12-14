@@ -18,12 +18,13 @@ export interface AppNavigationController {
 }
 
 export function useAppNavigation(): AppNavigationController {
-  const [activeView, setActiveView] = useState<AppView>("home");
+  const ssoFailed = new URLSearchParams(window.location.search).get("sso") === "failed";
+  const [activeView, setActiveView] = useState<AppView>(ssoFailed ? "settings" : "home");
   const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>(
-    "notifications",
+    ssoFailed ? "security" : "notifications",
   );
   const [settingsActiveSection, setSettingsActiveSection] = useState<SettingsSection>(
-    "notifications",
+    ssoFailed ? "security" : "notifications",
   );
 
   const navigate = useCallback<AppNavigate>((view, settingsSection) => {

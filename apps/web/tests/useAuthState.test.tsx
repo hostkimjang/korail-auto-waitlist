@@ -39,3 +39,27 @@ describe("useAuthState", () => {
     });
   });
 });
+
+it("recognizes the OIDC policy and rejects unknown authentication modes", async () => {
+  const status = { configured: true, authenticated: false, registration_allowed: false };
+  authApi.getAuthStatus
+    .mockResolvedValueOnce({ ...status, auth_mode: "oidc" })
+    .mockResolvedValueOnce({ ...status, auth_mode: "unknown" });
+  const { result } = renderHook(() => useAuthState());
+  await waitFor(() => expect(result.current.auth.authMode).toBe("oidc"));
+  await act(async () => { await result.current.retryAuthStatus(); });
+  expect(result.current.auth.error).toBeTruthy();
+  expect(result.current.auth.authenticated).toBe(false);
+});
+
+it("refreshes the login method after a different device changes the policy", async () => {
+  const status = { configured: true, authenticated: true, registration_allowed: false };
+  authApi.getAuthStatus
+    .mockResolvedValueOnce({ ...status, auth_mode: "local" })
+    .mockResolvedValueOnce({ ...status, authenticated: false, auth_mode: "oidc" });
+  const { result } = renderHook(() => useAuthState());
+  await waitFor(() => expect(result.current.auth.authenticated).toBe(true));
+  act(() => { result.current.markUnauthenticated(); });
+  expect(result.current.auth.authenticated).toBe(false);
+  await waitFor(() => expect(result.current.auth.authMode).toBe("oidc"));
+});

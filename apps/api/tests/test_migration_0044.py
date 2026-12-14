@@ -39,11 +39,11 @@ def _config(database_path: Path, monkeypatch) -> Config:
 
 
 def test_migration_0044_chain_is_exact(tmp_path: Path, monkeypatch) -> None:
-    """0044는 0043 바로 위에 붙는 단일 헤드다."""
+    """0044는 0043 바로 위에 붙는다."""
 
     config = _config(tmp_path / "migration-0044-chain.db", monkeypatch)
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_current_head() == "0044_webpush_consecutive_cleanup"
+    assert scripts.get_current_head() == "0046_admin_sso_settings"
     revision = scripts.get_revision("0044_webpush_consecutive_cleanup")
     assert revision is not None
     assert revision.down_revision == "0043_protection_halt_fence"

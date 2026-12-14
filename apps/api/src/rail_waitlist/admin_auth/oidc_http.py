@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import secrets
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -25,6 +26,8 @@ from .sso_proof import STATE_PREFIX
 
 router = APIRouter(prefix="/api/v1/auth/oidc", tags=["auth"])
 FLOW_COOKIE = "__Host-rail_oidc"
+FLOW_TTL = 300
+FLOW_WINDOW = timedelta(seconds=FLOW_TTL)
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
@@ -44,6 +47,7 @@ def flow_key(policy: LoginPolicy, state: str, browser: str) -> str:
 
 @router.post("/start")
 async def start(request: Request, session: SessionDependency) -> Response:
+    started_at = utcnow()
     policy = await configured(session)
     settings = policy.settings
     origin = "https://" + urlsplit(settings.oidc_redirect_uri).netloc
@@ -59,8 +63,10 @@ async def start(request: Request, session: SessionDependency) -> Response:
         async with asyncio.timeout(3):
             saved = await request.app.state.seat_status_redis.set(
                 flow_key(policy, state, browser),
-                json.dumps({"nonce": nonce, "verifier": verifier}),
-                ex=300,
+                json.dumps(
+                    {"nonce": nonce, "verifier": verifier, "started_at": started_at.isoformat()}
+                ),
+                ex=FLOW_TTL,
                 nx=True,
             )
     except OidcDenied:
@@ -71,14 +77,14 @@ async def start(request: Request, session: SessionDependency) -> Response:
         raise HTTPException(503, "login unavailable")
     response = RedirectResponse(authorization, status_code=303, headers=HEADERS)
     response.set_cookie(
-        FLOW_COOKIE, browser, max_age=300, secure=True, httponly=True, samesite="lax", path="/"
+        FLOW_COOKIE, browser, max_age=FLOW_TTL, secure=True, httponly=True, samesite="lax", path="/"
     )
     return response
 
 
 async def exchange_callback(
     request: Request, policy: LoginPolicy
-) -> tuple[oidc_provider.Identity, str]:
+) -> tuple[oidc_provider.Identity, str, datetime]:
     settings = policy.settings
     params = request.query_params
     browser = request.cookies.get(FLOW_COOKIE)
@@ -101,6 +107,12 @@ async def exchange_callback(
     if not isinstance(raw, str):
         raise OidcDenied
     flow = parse_object(raw.encode())
+    try:
+        started_at = datetime.fromisoformat(required_string(flow, "started_at"))
+    except ValueError:
+        raise OidcDenied from None
+    if started_at.tzinfo is None or not timedelta(0) <= utcnow() - started_at < FLOW_WINDOW:
+        raise OidcDenied
     nonce = required_string(flow, "nonce")
     identity = await oidc_provider.exchange(
         settings,
@@ -112,7 +124,7 @@ async def exchange_callback(
         },
         nonce,
     )
-    return identity, nonce
+    return identity, nonce, started_at
 
 
 @router.get("/callback")
@@ -124,18 +136,19 @@ async def callback(request: Request, session: SessionDependency) -> Response:
             return await setup_callback(request, session)
     policy = await configured(session)
     settings = policy.settings
-    started = utcnow()
+    exchange_started = utcnow()
     try:
-        identity, nonce = await exchange_callback(request, policy)
+        identity, nonce, login_started = await exchange_callback(request, policy)
         account = await session.scalar(select(AdminAccount).with_for_update())
         if (
             account is None
             or resolve_policy(account.sso_settings_ciphertext).revision != policy.revision
-            or await logout_received(session, settings, identity.sid, started)
+            or utcnow() - login_started >= FLOW_WINDOW
+            or await logout_received(session, settings, identity.sid, login_started)
         ):
             raise OidcDenied
         record, token, csrf = prepare_session(session)
-        store_identity(record, settings, identity, nonce, started)
+        store_identity(record, settings, identity, nonce, exchange_started)
         account.last_login_at = utcnow()
         await session.commit()
         response = RedirectResponse("/", status_code=303, headers=HEADERS)

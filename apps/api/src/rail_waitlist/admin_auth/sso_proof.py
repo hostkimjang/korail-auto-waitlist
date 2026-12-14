@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import secrets
 import time
@@ -39,7 +40,7 @@ class Proof(BaseModel):
     candidate: StoredSso = Field(repr=False)
     revision: str
     session_id: str = Field(repr=False)
-    started: int
+    started: float
     requested: int
     nonce: str = Field(repr=False)
     verifier: str = Field(repr=False)
@@ -53,7 +54,7 @@ class Proof(BaseModel):
 
 
 def first_proof(policy: LoginPolicy, candidate: StoredSso, session_id: str, revision: str) -> Proof:
-    now = int(time.time())
+    now = time.time()
     # A replacement identity cannot approve its own appointment. Rotation of the same
     # client's secret needs just one fresh proof using the replacement credential.
     first = policy.settings.auth_mode == "oidc" and binding(policy.settings) != binding(
@@ -64,8 +65,9 @@ def first_proof(policy: LoginPolicy, candidate: StoredSso, session_id: str, revi
         candidate=candidate,
         revision=revision,
         session_id=session_id,
+        # Keep subsecond ordering for local logout receipts. The provider uses whole seconds.
         started=now,
-        requested=now,
+        requested=int(now),
         nonce=secrets.token_urlsafe(32),
         verifier=secrets.token_urlsafe(32),
     )
@@ -81,8 +83,8 @@ async def issue_proof(redis: Redis, policy: LoginPolicy, proof: Proof, browser: 
     authorization = await oidc_provider.authorization_url(
         provider, state, proof.nonce, proof.verifier, reauthenticate=True
     )
-    remaining = proof.started + TTL - int(time.time())
-    if remaining <= 0:
+    remaining = math.ceil(proof.started + TTL - time.time())
+    if not 0 < remaining <= TTL:
         raise OidcDenied
     key = proof_key(state, browser)
     cipher = policy_cipher(get_settings(), key.encode())

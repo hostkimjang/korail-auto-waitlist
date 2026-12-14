@@ -10,7 +10,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy import delete, select, update
+from sqlalchemy import Update, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -18,7 +18,10 @@ from ..config import Settings
 from . import oidc_provider
 from .models import AdminAccount, AdminLogout, AdminSession, utcnow
 from .oidc_tokens import OidcDenied, parse_object, required_string
-from .sso_policy import current_policy
+from .sso_policy import ALL_OIDC_BINDINGS, current_policy
+
+REFRESH_TIMEOUT = 12
+CLAIM_LIFETIME = timedelta(seconds=REFRESH_TIMEOUT + 1)
 
 
 def digest(settings: Settings, purpose: str, data: str) -> str:
@@ -65,9 +68,16 @@ async def initialize_policy(session: AsyncSession, settings: Settings) -> None:
         update(AdminSession)
         .where(
             AdminSession.revoked_at.is_(None),
-            (AdminSession.auth_binding != binding(settings)) | (AdminSession.expires_at <= now),
+            (AdminSession.auth_binding != binding(settings))
+            | (AdminSession.expires_at <= now)
+            | (
+                (AdminSession.refresh_ciphertext == "rotating")
+                & (AdminSession.verify_before <= now - CLAIM_LIFETIME)
+            ),
         )
         .values(revoked_at=now, refresh_ciphertext=None)
+        # Let the database compare deadlines. SQLite can return naive timestamps to the ORM.
+        .execution_options(synchronize_session="fetch")
     )
     await session.commit()
 
@@ -99,7 +109,11 @@ def as_utc(value: datetime) -> datetime:
 
 
 def due(record: AdminSession) -> bool:
-    return record.verify_before is None or as_utc(record.verify_before) <= utcnow()
+    return (
+        record.refresh_ciphertext == "rotating"
+        or record.verify_before is None
+        or as_utc(record.verify_before) <= utcnow()
+    )
 
 
 async def logout_received(
@@ -110,7 +124,7 @@ async def logout_received(
         await session.scalar(
             select(AdminLogout.jti_hash)
             .where(
-                AdminLogout.auth_binding == binding(settings),
+                AdminLogout.auth_binding.in_([binding(settings), ALL_OIDC_BINDINGS]),
                 (AdminLogout.sid_hash == digest(settings, "sid", sid))
                 | (AdminLogout.sid_hash.is_(None) & (AdminLogout.received_at >= started)),
             )
@@ -191,10 +205,31 @@ async def _refresh(
         return await _claim(session, record, settings)
 
 
+def _pending_claim(record_id: str, claimed_at: datetime | None) -> Update:
+    # A delayed worker must not complete or cancel a newer rotation of the same session.
+    return (
+        update(AdminSession)
+        .where(
+            AdminSession.id == record_id,
+            AdminSession.revoked_at.is_(None),
+            AdminSession.refresh_ciphertext == "rotating",
+            AdminSession.verify_before == claimed_at,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _revoke_claim(session: AsyncSession, record_id: str, claimed_at: datetime | None) -> None:
+    await session.execute(
+        _pending_claim(record_id, claimed_at).values(revoked_at=utcnow(), refresh_ciphertext=None)
+    )
+    await session.commit()
+
+
 async def _claim(session: AsyncSession, record: AdminSession, settings: Settings) -> bool:
     # Claim a single-use refresh token atomically. Waiting requests release their connection
     # between checks. Neither provider I/O nor the wait holds an administrator row lock.
-    deadline = asyncio.get_running_loop().time() + 13
+    deadline = asyncio.get_running_loop().time() + CLAIM_LIFETIME.total_seconds()
     while due(record):
         if (
             record.revoked_at is not None
@@ -204,7 +239,15 @@ async def _claim(session: AsyncSession, record: AdminSession, settings: Settings
         ):
             return False
         previous = record.refresh_ciphertext
-        if previous != "rotating":
+        if previous == "rotating":
+            if (
+                record.verify_before is None
+                or as_utc(record.verify_before) <= utcnow() - CLAIM_LIFETIME
+            ):
+                await _revoke_claim(session, record.id, record.verify_before)
+                return False
+        else:
+            claimed_at = utcnow()
             claimed = await session.scalar(
                 update(AdminSession)
                 .where(
@@ -212,13 +255,20 @@ async def _claim(session: AsyncSession, record: AdminSession, settings: Settings
                     AdminSession.refresh_ciphertext == previous,
                     AdminSession.revoked_at.is_(None),
                 )
-                .values(refresh_ciphertext="rotating")
+                # Keep the session due while recording when the worker took ownership.
+                .values(refresh_ciphertext="rotating", verify_before=claimed_at)
                 .returning(AdminSession.id)
                 .execution_options(synchronize_session=False)
             )
             await session.commit()
             if claimed:
-                return await rotate(session, record, settings, previous)
+                try:
+                    return await rotate(session, record, settings, previous, claimed_at)
+                except (asyncio.CancelledError, Exception):
+                    # The provider may already have consumed the single-use token.
+                    await session.rollback()
+                    await _revoke_claim(session, claimed, claimed_at)
+                    raise
         if asyncio.get_running_loop().time() >= deadline:
             return False
         await session.commit()
@@ -232,20 +282,23 @@ async def _claim(session: AsyncSession, record: AdminSession, settings: Settings
 
 
 async def rotate(
-    session: AsyncSession, record: AdminSession, settings: Settings, previous: str
+    session: AsyncSession,
+    record: AdminSession,
+    settings: Settings,
+    previous: str,
+    claimed_at: datetime,
 ) -> bool:
     # The final compare-and-set cannot restore a session revoked while the request was in flight.
-    started = utcnow()
     try:
         data = parse_object(session_cipher(settings, record).decrypt(previous))
         nonce = required_string(data, "nonce")
-        async with asyncio.timeout(12):
+        async with asyncio.timeout(REFRESH_TIMEOUT):
             identity = await oidc_provider.exchange(
                 settings,
                 {"grant_type": "refresh_token", "refresh_token": required_string(data, "refresh")},
                 nonce,
             )
-        store_identity(record, settings, identity, nonce, started)
+        store_identity(record, settings, identity, nonce, claimed_at)
         if as_utc(record.expires_at) <= utcnow():
             raise OidcDenied
     except (InvalidToken, OidcDenied, TimeoutError):
@@ -253,19 +306,13 @@ async def rotate(
         record.refresh_ciphertext = None
     with session.no_autoflush:
         saved = await session.scalar(
-            update(AdminSession)
-            .where(
-                AdminSession.id == record.id,
-                AdminSession.revoked_at.is_(None),
-                AdminSession.refresh_ciphertext == "rotating",
-            )
+            _pending_claim(record.id, claimed_at)
             .values(
                 refresh_ciphertext=record.refresh_ciphertext,
                 verify_before=record.verify_before,
                 revoked_at=record.revoked_at,
             )
             .returning(AdminSession.id)
-            .execution_options(synchronize_session=False)
         )
         await session.refresh(record)
     await session.commit()

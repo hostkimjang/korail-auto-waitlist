@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..config import OIDC_CALLBACK_PATH, OIDC_CLIENT_PATTERN, valid_oidc_url
+from ..config import OIDC_CALLBACK_PATH, OIDC_CLIENT_PATTERN, OIDC_SUBJECT_PATTERN, valid_oidc_url
 from .models import AdminAccount, AdminSession, utcnow
 from .oidc_sessions import as_utc, binding, digest
 from .oidc_tokens import OidcDenied
@@ -72,8 +72,10 @@ def describe_policy(policy: LoginPolicy, account: AdminAccount) -> SsoStatus:
         issuer_url=issuer if valid_oidc_url(issuer, issuer=True) else "",
         redirect_uri=redirect if valid_oidc_url(redirect, issuer=False) else "",
         client_id=client if re.fullmatch(OIDC_CLIENT_PATTERN, client) else "",
-        client_secret_configured=bool(settings.oidc_client_secret.get_secret_value()),
-        admin_subject_configured=bool(settings.oidc_admin_subject),
+        client_secret_configured=bool(settings.oidc_client_secret.get_secret_value().strip()),
+        admin_subject_configured=bool(
+            re.fullmatch(OIDC_SUBJECT_PATTERN, settings.oidc_admin_subject)
+        ),
         local_password_configured=bool(account.password_hash),
         allowed_origins=settings.oidc_origins(),
     )

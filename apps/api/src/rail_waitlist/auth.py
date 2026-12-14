@@ -163,9 +163,9 @@ def auth_cookie_secure(request: Request, settings: Settings) -> bool:
     return origin is None or not origin.startswith("http://")
 
 
-async def resolve_admin_session(
-    session: AsyncSession, token: str | None, *, touch: bool = False
-) -> AdminSession | None:
+async def _bound_session(
+    session: AsyncSession, token: str | None
+) -> tuple[AdminSession, Settings] | None:
     if not token:
         return None
     raw = verify_session_token(token)
@@ -185,11 +185,36 @@ async def resolve_admin_session(
     settings = resolve_policy(ciphertext).settings
     if admin_session.auth_binding != binding(settings):
         return None
+    return admin_session, settings
+
+
+async def resolve_admin_session(
+    session: AsyncSession, token: str | None, *, touch: bool = False
+) -> AdminSession | None:
+    bound = await _bound_session(session, token)
+    if bound is None:
+        return None
+    admin_session, settings = bound
     if settings.auth_mode == "oidc" and not await revalidate(session, admin_session, settings):
         return None
     if touch:
         admin_session.last_seen_at = utcnow()
     return admin_session
+
+
+def _require_csrf(
+    request: Request, current: AdminSession, csrf_cookie: str | None, csrf_header: str | None
+) -> None:
+    require_trusted_origin(request)
+    if (
+        not csrf_cookie
+        or not csrf_header
+        or not csrf_cookie.isascii()
+        or not csrf_header.isascii()
+        or not hmac.compare_digest(csrf_cookie, csrf_header)
+        or not hmac.compare_digest(current.csrf_hash, keyed_hash("csrf", csrf_header))
+    ):
+        raise HTTPException(403, "CSRF validation failed")
 
 
 async def require_admin(
@@ -203,16 +228,7 @@ async def require_admin(
     if admin_session is None:
         raise HTTPException(401, "admin authentication required")
     if request.method in UNSAFE_METHODS:
-        require_trusted_origin(request)
-        if (
-            not csrf_cookie
-            or not csrf_header
-            or not csrf_cookie.isascii()
-            or not csrf_header.isascii()
-            or not hmac.compare_digest(csrf_cookie, csrf_header)
-            or not hmac.compare_digest(admin_session.csrf_hash, keyed_hash("csrf", csrf_header))
-        ):
-            raise HTTPException(403, "CSRF validation failed")
+        _require_csrf(request, admin_session, csrf_cookie, csrf_header)
     await session.commit()
     return admin_session
 
@@ -379,11 +395,20 @@ async def logout(
     request: Request,
     response: Response,
     session: SessionDependency,
-    current: Annotated[AdminSession, Depends(require_admin)],
+    session_cookie: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    csrf_cookie: Annotated[str | None, Cookie(alias=CSRF_COOKIE)] = None,
+    csrf_header: Annotated[str | None, Header(alias=CSRF_HEADER)] = None,
 ) -> Response:
+    # Revocation must not start a refresh or wait for the provider to come back online.
+    bound = await _bound_session(session, session_cookie)
+    if bound is None:
+        raise HTTPException(401, "admin authentication required")
+    current, settings = bound
+    _require_csrf(request, current, csrf_cookie, csrf_header)
     current.revoked_at = utcnow()
+    current.last_seen_at = current.revoked_at
     current.refresh_ciphertext = None
     await session.commit()
-    clear_auth_cookies(response, secure=auth_cookie_secure(request, get_settings()))
+    clear_auth_cookies(response, secure=auth_cookie_secure(request, settings))
     response.status_code = 204
     return response

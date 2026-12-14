@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..admin_auth.sso_policy import PolicyUnavailable
 from ..auth import SESSION_COOKIE, ensure_aware, require_admin, resolve_admin_session
 from ..config import get_settings
 from ..database import SessionFactory
@@ -48,7 +49,11 @@ async def _initial_event_cursor(last_event_id: str | None) -> tuple[datetime | N
 
 
 async def _session_deadline(request: Request, session: AsyncSession) -> datetime | None:
-    current = await resolve_admin_session(session, request.cookies.get(SESSION_COOKIE))
+    try:
+        current = await resolve_admin_session(session, request.cookies.get(SESSION_COOKIE))
+    except PolicyUnavailable:
+        # Response headers have already been sent. Close the stream on an unreadable SSO policy.
+        return None
     if current is None:
         return None
     expires = ensure_aware(current.expires_at)

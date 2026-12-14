@@ -236,7 +236,14 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+  if (url.origin !== self.location.origin) return;
+  if (event.request.mode === "navigate" && url.pathname === "/api/v1/auth/oidc/callback") {
+    // A navigation preload can already have consumed the one-use OIDC code. Forward its
+    // redirect without issuing a second request or using the app shell cache.
+    event.respondWith(navigationNetworkResponse(event));
+    return;
+  }
+  if (url.pathname.startsWith("/api/")) return;
   // The web container writes the runtime settings at start. Ask the server every time so a changed
   // .env applies on the next load instead of after an older cached copy.
   if (url.pathname === "/runtime-config.js") return;

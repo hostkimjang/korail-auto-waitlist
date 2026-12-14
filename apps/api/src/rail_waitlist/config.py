@@ -19,6 +19,7 @@ FULLSTACK_E2E_SRT_FIXTURE_URL = f"{FULLSTACK_E2E_UPSTREAM_ORIGIN}/srt/search"
 
 OIDC_CALLBACK_PATH = "/api/v1/auth/oidc/callback"
 OIDC_CLIENT_PATTERN = r"[a-zA-Z0-9_.-]{1,255}"
+OIDC_SUBJECT_PATTERN = r"[!-~]{1,255}"
 
 
 def valid_oidc_url(value: str, *, issuer: bool) -> bool:
@@ -47,7 +48,9 @@ def valid_oidc_url(value: str, *, issuer: bool) -> bool:
         return bool(re.fullmatch(r"(?:/[a-zA-Z0-9._~-]+)*/?", url.path)) and not any(
             part in {".", ".."} for part in url.path.split("/")
         )
-    return url.path == OIDC_CALLBACK_PATH
+    # Browsers lowercase the host and omit the default HTTPS port in the Origin header.
+    port = "" if url.port in (None, 443) else f":{url.port}"
+    return url.netloc == url.hostname + port and url.path == OIDC_CALLBACK_PATH
 
 
 class Settings(BaseSettings):
@@ -276,7 +279,7 @@ class Settings(BaseSettings):
             or self.oidc_redirect_uri.removesuffix(OIDC_CALLBACK_PATH) not in self.oidc_origins()
             or not re.fullmatch(OIDC_CLIENT_PATTERN, self.oidc_client_id)
             or not self.oidc_client_secret.get_secret_value().strip()
-            or not re.fullmatch(r"[!-~]{1,255}", self.oidc_admin_subject)
+            or not re.fullmatch(OIDC_SUBJECT_PATTERN, self.oidc_admin_subject)
         ):
             raise ValueError("Invalid OIDC administrator settings")
 

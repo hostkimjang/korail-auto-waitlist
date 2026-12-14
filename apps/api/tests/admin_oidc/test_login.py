@@ -181,7 +181,10 @@ async def test_auth_validation_errors_are_redacted(public_client, oidc):
     assert (await public_client.get(BASE + "/status")).headers["cache-control"] == "no-store"
 
 
-async def test_sse_checks_live_session_before_next_event(public_client, app, realm, monkeypatch):
+@pytest.mark.parametrize("failure", ["group_removed", "corrupt_sso_policy"])
+async def test_sse_checks_live_session_before_next_event(
+    public_client, app, realm, monkeypatch, failure
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -195,8 +198,14 @@ async def test_sse_checks_live_session_before_next_event(public_client, app, rea
     )
     stream = streams._stream_events(request, None)
     assert await anext(stream) == ": keepalive\n\n"
-    await expire(app)
-    realm.updates = {"groups": []}
+    if failure == "group_removed":
+        await expire(app)
+        realm.updates = {"groups": []}
+    else:
+        async with app.state.test_session_factory() as db:
+            account = await db.scalar(select(AdminAccount))
+            account.sso_settings_ciphertext = secrets.token_urlsafe()
+            await db.commit()
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
 
@@ -299,3 +308,15 @@ async def test_toggle_rejects_old_sso_sessions_and_blocks_oidc_when_off(
         await initialize_policy(session, settings)
     assert not (await public_client.get(BASE + "/status")).json()["authenticated"]
     assert (await realm.login(public_client)).headers["location"] == "/"
+
+
+def test_only_browser_serialized_origins_are_available_for_sso():
+    origins = [
+        ORIGIN,
+        "https://test:8443",
+        "https://TEST",
+        "https://test:443",
+        "https://test:08443",
+    ]
+    settings = Settings(**(configuration() | {"auth_allowed_origins": origins}))
+    assert settings.oidc_origins() == [ORIGIN, "https://test:8443"]

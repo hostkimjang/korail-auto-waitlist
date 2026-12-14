@@ -362,3 +362,100 @@ async def test_corrupt_web_policy_never_reopens_password_login(public_client, lo
     )
     assert login.status_code == 503
     assert login.json() == {"detail": "login_policy_unavailable"}
+
+
+async def test_invalid_dormant_credentials_are_not_reported_as_saved(
+    public_client, local_admin, monkeypatch
+):
+    from pydantic import SecretStr
+
+    from rail_waitlist.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "oidc_client_secret", SecretStr("   "))
+    monkeypatch.setattr(settings, "oidc_admin_subject", "not a subject")
+    status = await read_settings(public_client)
+    assert not status["client_secret_configured"]
+    assert not status["admin_subject_configured"]
+
+
+async def test_issuer_rejection_during_second_proof_keeps_current_admin(
+    public_client, realm, monkeypatch
+):
+    from rail_waitlist.admin_auth import oidc_provider
+    from rail_waitlist.admin_auth.oidc_discovery import IssuerRejected
+
+    async def reject(*args, **kwargs):
+        raise IssuerRejected
+
+    await realm.login(public_client)
+    before = await read_settings(public_client)
+    start = await propose(
+        public_client,
+        enabled=True,
+        provider={
+            "issuer_url": ISSUER,
+            "client_id": "railwait",
+            "admin_subject": secrets.token_hex(),
+        },
+    )
+    first = proof_params(realm, start.json()["authorization_url"])
+    monkeypatch.setattr(oidc_provider, "authorization_url", reject)
+    response = await public_client.get(CALLBACK, params=first)
+    assert response.headers["location"] == "/?sso=failed"
+    assert "__Host-rail_sso_setup" not in public_client.cookies
+    assert await read_settings(public_client) == before
+
+
+async def test_fresh_setup_after_subject_logout_in_the_same_second(
+    public_client, realm, monkeypatch
+):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from rail_waitlist.admin_auth import oidc_sessions, sso_proof
+    from rail_waitlist.admin_auth.oidc_tokens import LOGOUT_EVENT
+
+    second = int(time.time()) - 1
+    with monkeypatch.context() as clock:
+        clock.setattr(oidc_sessions, "utcnow", lambda: datetime.fromtimestamp(second + 0.1, UTC))
+        token = realm.jwt({"events": {LOGOUT_EVENT: {}}}, logout=True, omit_sid=True)
+        logout = await public_client.post(
+            BASE + "/oidc/backchannel-logout", data={"logout_token": token}
+        )
+        assert logout.status_code == 200
+    await realm.login(public_client)
+    monkeypatch.setattr(sso_proof, "time", SimpleNamespace(time=lambda: second + 0.9))
+    rotated = provider_input(realm) | {"client_secret": secrets.token_urlsafe()}
+    start = await propose(public_client, enabled=True, provider=rotated)
+    proof = proof_params(realm, start.json()["authorization_url"])
+    response = await public_client.get(CALLBACK, params=proof)
+    assert response.headers["location"] == "/?sso=changed"
+
+
+async def test_owner_logout_during_handover_preserves_existing_admin(public_client, realm):
+    from rail_waitlist.admin_auth.oidc_tokens import LOGOUT_EVENT
+
+    await realm.login(public_client)
+    before = await read_settings(public_client)
+    new_subject = secrets.token_hex()
+    start = await propose(
+        public_client,
+        enabled=True,
+        provider={"issuer_url": ISSUER, "client_id": "railwait", "admin_subject": new_subject},
+    )
+    proof = proof_params(realm, start.json()["authorization_url"])
+    first = await public_client.get(CALLBACK, params=proof)
+    second = proof_params(realm, first.headers["location"])
+    token = realm.jwt({"events": {LOGOUT_EVENT: {}}}, logout=True)
+    result = await public_client.post(
+        BASE + "/oidc/backchannel-logout", data={"logout_token": token}
+    )
+    assert result.status_code == 200
+    realm.updates.update(sub=new_subject, sid="new-session")
+    response = await public_client.get(CALLBACK, params=second)
+    assert response.headers["location"] == "/?sso=failed"
+    assert not (await public_client.get(BASE + "/status")).json()["authenticated"]
+    realm.updates = {"sid": "fresh-owner-session"}
+    assert (await realm.login(public_client)).headers["location"] == "/"
+    assert await read_settings(public_client) == before

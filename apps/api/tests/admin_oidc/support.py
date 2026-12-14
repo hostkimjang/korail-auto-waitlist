@@ -88,7 +88,7 @@ class FakeProvider:
         self.challenge = None
         self.barrier = None
 
-    def jwt(self, claims, *, logout=False):
+    def jwt(self, claims, *, logout=False, omit_sid=False):
         header = {
             "typ": "logout+jwt" if logout else "JWT",
             "kid": "one",
@@ -109,6 +109,8 @@ class FakeProvider:
             )
             | claims
         )
+        if omit_sid:
+            del payload["sid"]
         message = ".".join(encode(json.dumps(value).encode()) for value in (header, payload))
         der = self.private.sign(message.encode(), ec.ECDSA(hashes.SHA512()))
         raw = b"".join(value.to_bytes(66, "big") for value in utils.decode_dss_signature(der))

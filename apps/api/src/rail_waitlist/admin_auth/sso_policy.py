@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import secrets
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,7 +15,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import Settings, get_settings
-from .models import AdminAccount, AdminSession, utcnow
+from .models import AdminAccount, AdminLogout, AdminSession, utcnow
+
+ALL_OIDC_BINDINGS = "all-oidc"
 
 
 class PolicyUnavailable(Exception):
@@ -91,6 +94,14 @@ async def replace_policy(
     revoke_sessions: bool = True,
 ) -> None:
     """The caller holds the singleton lock. Reset is only available from the server terminal."""
+    if candidate is None:
+        # Restoring the environment can recreate an earlier revision. Log out pending
+        # authorizations as well, even when the old web policy cannot be decrypted.
+        session.add(
+            AdminLogout(
+                jti_hash=secrets.token_hex(32), auth_binding=ALL_OIDC_BINDINGS, received_at=utcnow()
+            )
+        )
     account.sso_settings_ciphertext = (
         policy_cipher(get_settings(), b"settings")
         .encrypt(candidate.model_dump_json().encode())

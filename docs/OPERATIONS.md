@@ -503,8 +503,9 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
 | --- | --- | --- | --- |
 | `KORAIL_BROWSER_INPUT_HUMANIZED` | 선택, `true` 또는 `false` | `true` | Pydoll 로그인 입력 경로를 선택합니다. `false`는 라이브러리 입력 경로로 되돌리는 설정입니다. |
 | `KORAIL_BROWSER_LOGIN_DIAG` | 선택, `true` 또는 `false` | `false` | 현재 로그인 문서에서 추가 진단을 실행합니다. |
+| `KORAIL_LOGIN_UNWRAP_TRANSPORT` | 선택, `true` 또는 `false` | `true` | 자격 증명 클릭 직전 벤더 XHR 래핑을 복원해 로그인 제출 요청이 전송 경로를 타게 합니다(t_879c514e). `false`는 벤더 스택을 그대로 둡니다. |
 
-정리 전 운영 어댑터에서 확인한 값은 둘 다 `true`였습니다. 이 값은 제품 기본값과 구분하며, 이번 정리로
+정리 전 운영 어댑터에서 확인한 값은 위 두 설정 모두 `true`였습니다. 이 값은 제품 기본값과 구분하며, 이번 정리로
 운영 설정을 변경하지 않았습니다. 어댑터는 앞뒤 공백과 대소문자를 정리한 뒤 값을 읽으며, `true`나 `false`로
 해석할 수 없으면 기동에 실패합니다.
 
@@ -590,6 +591,16 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 아니며, 진단 정리 커밋의 실제 로그인 검증도 아닙니다. 설정을 변경했다면
 `docker compose -f compose.yml --profile experimental-rail config --quiet`로 검증하고, 승인된 운영 절차에
 따라 반영합니다.
+
+`KORAIL_LOGIN_UNWRAP_TRANSPORT`는 로그인 제출 전송 경로를 복원하는 설정입니다(t_879c514e). 기본값은
+`true`이며, 사이트 측 BotManager 에이전트가 챌린지 판정(dynaPath `-8003`) 중 로그인 POST를 send 계층에서
+보류해 제출이 `open()` 뒤에서 정체하던 문제를 해결합니다. 자격 증명 클릭 직전 현재 문서에 숨김 iframe
+레짐을 만들어 그 레짐의 네이티브 XHR 참조를 메인 프레임 프로토타입에 대입하고, 항등 검증으로 확인한 뒤
+진행합니다. 실패하면 벤더 스택 그대로(수정 전 동작)로 열려 있고(fail-open) 로그인 판정 자체를 바꾸지
+않습니다. 문서 시작 시점 JS 주입 없이 보통 `execute_script` 경로만 쓰므로 진단이 "해당 시점의 현재
+문서에만 적용"이라는 원칙과 같은 선상에 있습니다. 이 복원은 요청 전송 경로만 복구하며 서버의 계정·신뢰
+판정(`-4001` 등)을 뒤집지 못한다는 한계가 있습니다. 하네스 증거와 한계 판정은 카드 t_879c514e 보고에
+기록했습니다.
 
 로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
 비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출

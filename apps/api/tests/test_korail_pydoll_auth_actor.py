@@ -480,11 +480,14 @@ def test_client_reserves_the_dedicated_profile_for_authentication_only(
         allow_dedicated_profile: bool,
         probe_restored_session: bool = False,
         humanized_login_input: bool = True,
+        login_transport_unwrap: bool = False,
         notice_report_sink: object | None = None,
     ) -> object:
         assert auto_handle_dialogs is False
         assert probe_restored_session is False
         assert humanized_login_input is True
+        # 카드 t_879c514e: 언랩 플래그는 기본값 그대로 전달된다(전용 프로토콜 예약 판정 무관).
+        assert login_transport_unwrap is False
         calls.append((manual_session_only, allow_dedicated_profile))
         return object()
 

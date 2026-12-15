@@ -299,6 +299,7 @@ def _default_pydoll_session_factory(
     allow_dedicated_profile: bool = True,
     probe_restored_session: bool = False,
     humanized_login_input: bool = True,
+    login_transport_unwrap: bool = False,
     notice_report_sink: _NoticeReportSink | None = None,
 ) -> PydollSessionContext:
     return _PydollSessionContext(
@@ -311,6 +312,7 @@ def _default_pydoll_session_factory(
             allow_dedicated_profile=allow_dedicated_profile,
             probe_restored_session=probe_restored_session,
             humanized_login_input=humanized_login_input,
+            login_transport_unwrap=login_transport_unwrap,
             notice_report_sink=notice_report_sink,
         )
     )
@@ -337,6 +339,7 @@ class PydollKorailBrowserClient:
         manual_session_only: bool = False,
         probe_restored_session: bool = False,
         humanized_login_input: bool = True,
+        login_transport_unwrap: bool = False,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         if session_reuse_ttl_seconds < 0:
@@ -357,6 +360,7 @@ class PydollKorailBrowserClient:
                 allow_dedicated_profile=True,
                 probe_restored_session=probe_restored_session,
                 humanized_login_input=humanized_login_input,
+                login_transport_unwrap=login_transport_unwrap,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -371,6 +375,7 @@ class PydollKorailBrowserClient:
                 manual_session_only=False,
                 allow_dedicated_profile=False,
                 humanized_login_input=humanized_login_input,
+                login_transport_unwrap=login_transport_unwrap,
                 notice_report_sink=notice_report_sink,
             )
         )
@@ -769,6 +774,7 @@ class _PydollSession:
         allow_dedicated_profile: bool = True,
         probe_restored_session: bool = False,
         humanized_login_input: bool = True,
+        login_transport_unwrap: bool = False,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
         from .korail_sidecar.pydoll.search_response_protection import (
@@ -844,6 +850,7 @@ class _PydollSession:
             manual_session_only=manual_session_only,
             probe_restored_session=probe_restored_session,
             credential_input=self._credential_input,
+            login_transport_unwrap=login_transport_unwrap,
             # Card t_f1dcf1fe: pydoll's own public Tab.bring_to_front (Page.bringToFront)
             # is the only sanctioned activation call; the resolved tab follows rotation
             # because the seam reads self._tab at call time.

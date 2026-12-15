@@ -306,6 +306,9 @@ def test_pydoll_engine_factory_and_probe_are_selected_without_network(
             "probe_restored_session": False,
             # Humanized raw-CDP login input is on by default (env default, no override here).
             "humanized_login_input": True,
+            # Pre-submit transport unwrap is on by default (card t_879c514e,
+            # env default, no override here).
+            "login_transport_unwrap": True,
         }
     ]
     asyncio.run(selected_probe())

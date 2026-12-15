@@ -1106,6 +1106,15 @@ API 재시작 시 Redis에 남은 마커를 그대로 사용합니다. Redis 데
 `STAGNANT-BUDGET-SPENT <시간>` 또는 `OK`이고 예산 마커 인자는 0|1만 받는다) —
 계약 회귀는 `scripts/test-check-provider-stagnation.sh`(`make verify-ops`)가 mock 런타임 상태로
 고정한다. 기존 동결 재발 판정(15분 신선도)은 무손상으로 유지하고, 정체 경고(1줄)와 동결 재발
+
+로그인 이상 즉시 감지(t_787986bb)는 위 정체 판정과 별개의 루프로 돈다: `scripts/login_anomaly_scan.py`가
+운영 로그 마커(`login submission failure observation`, 세션 프로브·프리워밍 판정 토큰)를 매 5분 스캔해
+윈도우+지속(기본 25분) 안에 나쁜 관측이 임계(제출 실패 2회 등)이상 쌓이고 복구 신호(`outcome=authenticated`)
+없으면 발동한다(exit 10 → 조사 개시). 에피소드 쿨다운(기본 360분)으로 중복 알림을 막고, 출력에는 닫힌
+토큰·횟수·시각만 싣는다(로그 원문·계정 식별자 없음). 크론 래퍼(`railwait-login-anomaly-cron.sh`, 매 5분,
+LLM 없음)는 평시 무음·감지 시 알림과 점검 담당 인계를 내보낸다. 기준안·마커 카탈로그는
+`docs/LOGIN_ANOMALY_DETECTION.md`에 고정, 계약 테스트는 `apps/api/tests/test_login_anomaly_scan.py`다.
+기존 24시간 정체 기준과 15분 동결 신선도 판정은 무손상으로 유지한다.
 보고(3줄)가 모두 성립하면 둘 다 보고한다.
 
 코레일 서버는 로컬 재사용 기한(최대 7200초)보다 먼저 유휴 로그인 세션을 만료시킵니다. 11월 2일 재시작 직후

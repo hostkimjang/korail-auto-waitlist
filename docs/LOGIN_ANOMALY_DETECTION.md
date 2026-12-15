@@ -64,6 +64,9 @@
 - 같은 에피소드 + 쿨다운(기본 360분) 내 → `SUPPRESSED_ONGOING`(exit 0, 줄은 남김).
 - 쿨다운 만료 + 계속 관측 → 재알림 1회(지문은 최초 관측 유지).
 - 관측 범위에서 복구 확인 → 상태 삭제. 다음 나쁜 관측은 새 에피소드로 발동.
+- 발동하지 않은 스캔은 그 룰의 에피소드 상태도 함께 버린다 — 관측이 관찰 창 밖으로
+  밀려 복구 관측 없이도 상태가 사라지므로, 다음 나쁜 관측은 항상 새 에피소드로
+  발동한다(무음보다 안전).
 - 크론 실행 누락(호스트 다운 등)은 복원 후 재발동으로 이어질 수 있다 — 조용히
   넘어가는 것보다 안전하다.
 
@@ -87,10 +90,13 @@
 
 기존 매시 정체 감시 크론(435a48e9c4ee)의 프롬프트를 확장하거나, 분 단위 감지
 요구를 따로 만족시키려면 별도 고주기(예: 매 5분) 읽기 전용 감시를 추가한다.
-예시 명령(컨테이너 이름은 설치별 해시를 포함하므로 `docker ps`로 확인해 주입):
+예시 명령(컨테이너 이름은 설치별 해시를 포함하므로 `docker ps`로 확인해 주입. 스크립트는
+Python ≥3.11이 필요한다(`datetime.UTC`) — 호스트 맨 `python3`는 3.9(Xcode CLT)라 그대로
+실행하면 `ImportError: cannot import name 'UTC'`가 나므로, 앱 venv 경로 또는
+`uv run --python 3.12` 같은 명시적 3.12+ 인터프리터를 앞에 붙인다):
 
 ```
-scripts/login_anomaly_scan.py \
+<인터프리터> scripts/login_anomaly_scan.py \
     --docker-container railwait-<hash>-korail-browser-adapter-1 \
     --docker-container railwait-<hash>-worker-1 \
     --state-file logs/login-anomaly-scan/state.json
@@ -120,5 +126,23 @@ scripts/login_anomaly_scan.py \
 - 전체 컨테이너 스위트는 미실행 — 제품 코드 변경 0, 신규 독립 스크립트+테스트
   파일 추가뿐이라 기존 스위트 회귀 표면이 없다. 머지 전 CI 또는 후속 카드에서
   전체 검증을 1회 더 받는다.
+
+### 라운드 2 수정 검증 (리뷰 수정 요청 대응, 2026-12-16)
+
+- 회귀 테스트 RED→GREEN: 수정 전 코드에 detail 형식 핀 테스트 2건을 넣고
+  `-k "session_lost_detail"` 실행 → **1 failed(detail 문자 단위 분해 재현:
+  `persist_min=0,10,2,=,_,…`), 1 passed, exit 1**. 수정 후 전체 파일
+  `--noconftest -q` → **35 passed, exit 0**(워크트리 앱 venv 3.12.16).
+- 수정 내용: `scripts/login_anomaly_scan.py`의 집합 리터럴 조건부를 문자열 시퀀스
+  (`*([f"oldest_min=..."] if probe_lost else [])`)로 고치고 회귀 테스트로 형식 고정.
+- 실행 렌즈 실측(리뷰어 시나리오: `logged_out` 23:40 KST, `--now` 00:00 KST,
+  임계 10분): `FIRE rule=SESSION_LOST_PERSISTENT ... detail=persist_min=10,oldest_min=20`,
+  **exit 10**.
+- 포맷: `uvx --from ruff==0.12.12 ruff format --line-length 100`으로 스크립트
+  재줄바꿈(행동 무관) 적용 → `format --check --line-length 100` **exit 0**. 테스트
+  파일도 apps/api 설정으로 `ruff format` 적용 → 포맷 레칫 게이트 **exit 0**
+  ("legacy 미포맷 파일 0개 격리").
+- 인터프리터 요구: 호스트 맨 `python3`(3.9)에서 `ImportError: cannot import name
+  'UTC'` 실측 — 위 크론 통합 제안 절에 명시.
 
 세부 근거는 카드 t_787986bb 코멘트에 있다.

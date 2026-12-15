@@ -300,6 +300,26 @@ class TestSessionLostRule:
         assert rule.status == script.STATUS_FIRE
         assert rule.count == 1
 
+    def test_session_lost_detail_keeps_persist_and_oldest_tokens_intact(
+        self, script: ModuleType
+    ) -> None:
+        # 라운드1 리뷰 회귀: 조건부가 문자열 시퀀스가 아니면 집합 리터럴의 `*`가
+        # oldest_min 토큰을 문자 단위로 분해해 FIRE detail이 깨진다. 형식 고정을
+        # 위한 회귀 핀이다(기존 테스트는 SUBMISSION/PREWARM detail만 단정했다).
+        lines = [probe_line(minutes_ago(20), "logged_out")]
+        verdict, _, _ = evaluate_lines(script, lines)
+        rule = verdict.rule(script.RULE_SESSION_LOST)
+        assert rule.status == script.STATUS_FIRE
+        assert rule.detail == "persist_min=10,oldest_min=20"
+
+    def test_session_lost_detail_without_open_episode_is_plain(self, script: ModuleType) -> None:
+        # 관찰 중(지속 임계 미도래)이면 detail은 지속 임계 토큰만 싣는다.
+        lines = [probe_line(minutes_ago(3), "logged_out")]
+        verdict, _, _ = evaluate_lines(script, lines)
+        rule = verdict.rule(script.RULE_SESSION_LOST)
+        assert rule.status == script.STATUS_OK
+        assert rule.detail == "persist_min=10"
+
 
 class TestDedupState:
     def test_same_episode_within_cooldown_is_suppressed(self, script: ModuleType) -> None:

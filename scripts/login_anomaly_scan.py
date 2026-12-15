@@ -83,13 +83,9 @@ MARKER_SUBMISSION_FAILURE = "KORAIL login submission failure observation"
 MARKER_SESSION_PROBE_COMPLETED = "KORAIL login session probe completed outcome="
 MARKER_LOGIN_PREWARM_COMPLETED = "KORAIL login prewarm completed outcome="
 MARKER_LOGIN_PREWARM_UNAVAILABLE = "KORAIL login prewarm unavailable at stage="
-MARKER_LOGIN_PREWARM_BACKEND_FAILED = (
-    "KORAIL login prewarm failed with a redacted backend error"
-)
+MARKER_LOGIN_PREWARM_BACKEND_FAILED = "KORAIL login prewarm failed with a redacted backend error"
 MARKER_PROVIDER_PREWARM_COMPLETED = "Provider runtime prewarm completed provider="
-MARKER_PROVIDER_PREWARM_PERSISTENCE_FAILED = (
-    "Provider runtime prewarm persistence failed provider="
-)
+MARKER_PROVIDER_PREWARM_PERSISTENCE_FAILED = "Provider runtime prewarm persistence failed provider="
 MARKER_PROVIDER_PREWARM_FAILED = "Provider runtime prewarm failed provider="
 
 KIND_SUBMISSION = "submission_failure"
@@ -305,9 +301,7 @@ def save_state(path: Path, state: dict[str, dict[str, str]]) -> None:
     """상태 파일을 원자적으로 쓴다(임시 파일 + replace)."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(
-        dir=str(path.parent), prefix=path.name + "."
-    )
+    descriptor, temporary = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(state, handle, ensure_ascii=False, sort_keys=True)
@@ -351,9 +345,7 @@ def evaluate(
     """단일 스캔 판정. 상태(에피소드 지문·마지막 경고)를 반영해 중복을 억제한다."""
 
     act_start = now - timedelta(minutes=config.window_minutes)
-    lost_start = now - timedelta(
-        minutes=config.window_minutes + config.logged_out_persist_minutes
-    )
+    lost_start = now - timedelta(minutes=config.window_minutes + config.logged_out_persist_minutes)
     lost_window = [event for event in events if lost_start <= event.ts <= now]
     act_window = [event for event in events if act_start <= event.ts <= now]
     recovery_after_lost = max(
@@ -412,10 +404,12 @@ def evaluate(
             # 지속 임계 자체와 최초 관측 경과는 조사에 필요한 비민감 수치다.
             tokens={
                 str(config.logged_out_persist_minutes),
+                # 조건부는 문자열 시퀀스여야 한다 — `*`가 문자열을 풀면 토큰이
+                # 문자 단위로 분해돼 FIRE detail이 깨진다(라운드1 리뷰 회귀).
                 *(
-                    f"oldest_min={int((now - probe_lost[0].ts).total_seconds() // 60)}"
+                    [f"oldest_min={int((now - probe_lost[0].ts).total_seconds() // 60)}"]
                     if probe_lost
-                    else ()
+                    else []
                 ),
             },
             healed=_healed(previous.get(RULE_SESSION_LOST), recovery_after_lost),
@@ -425,9 +419,7 @@ def evaluate(
     rules: list[RuleVerdict] = []
     new_state: dict[str, dict[str, str]] = {}
     for candidate in candidates:
-        verdict, entry = _apply_dedup(
-            candidate, previous.get(candidate.rule), now, config
-        )
+        verdict, entry = _apply_dedup(candidate, previous.get(candidate.rule), now, config)
         rules.append(verdict)
         if entry is not None:
             new_state[candidate.rule] = entry
@@ -441,9 +433,7 @@ def evaluate(
     )
 
 
-def _healed(
-    previous_entry: dict[str, str] | None, recovery_ts: datetime | None
-) -> bool:
+def _healed(previous_entry: dict[str, str] | None, recovery_ts: datetime | None) -> bool:
     """이전 에피소드 시작 이후 복구가 관측 범위에서 확인됐는지."""
 
     if previous_entry is None or recovery_ts is None:
@@ -460,9 +450,7 @@ def _apply_dedup(
 ) -> tuple[RuleVerdict, dict[str, str] | None]:
     if not candidate.fired:
         return (
-            RuleVerdict(
-                candidate.rule, STATUS_OK, candidate.count, None, None, candidate.detail
-            ),
+            RuleVerdict(candidate.rule, STATUS_OK, candidate.count, None, None, candidate.detail),
             None,
         )
     if previous_entry is None:
@@ -492,9 +480,7 @@ def _apply_dedup(
         # 관측 범위 안에서 복원이 확인됨 — 새 에피소드로 즉시 발동한다.
         status = STATUS_FIRE
         entry = {
-            "episode_first": _iso_or_none(candidate.first)
-            or _iso_or_none(earliest)
-            or "",
+            "episode_first": _iso_or_none(candidate.first) or _iso_or_none(earliest) or "",
             "last_alert": now.astimezone(UTC).isoformat(),
         }
     elif (
@@ -553,9 +539,7 @@ def render_lines(verdict: ScanVerdict) -> list[str]:
         )
     fired = sum(1 for rule in verdict.rules if rule.status == STATUS_FIRE)
     suppressed = sum(1 for rule in verdict.rules if rule.status == STATUS_SUPPRESSED)
-    lines.append(
-        f"VERDICT={'ANOMALY' if fired else 'OK'} fired={fired} suppressed={suppressed}"
-    )
+    lines.append(f"VERDICT={'ANOMALY' if fired else 'OK'} fired={fired} suppressed={suppressed}")
     return lines
 
 
@@ -573,9 +557,7 @@ def main(
         description="로그인 동결/이상 즉시 감지 — 운영 로그 마커 스캔(읽기 전용)",
     )
     parser.add_argument("--log-file", action="append", default=[], metavar="PATH")
-    parser.add_argument(
-        "--docker-container", action="append", default=[], metavar="NAME"
-    )
+    parser.add_argument("--docker-container", action="append", default=[], metavar="NAME")
     parser.add_argument("--since-minutes", type=int, default=None)
     parser.add_argument("--window-minutes", type=int, default=15)
     parser.add_argument("--submission-failure-threshold", type=int, default=2)
@@ -643,12 +625,8 @@ def main(
         try:
             state = load_state(Path(args.state_file))
         except (OSError, ValueError) as error:
-            print(
-                f"WARN unreadable state file, starting empty: {error}", file=sys.stderr
-            )
-    verdict = evaluate(
-        events, now=now, config=config, state=state, malformed_total=malformed
-    )
+            print(f"WARN unreadable state file, starting empty: {error}", file=sys.stderr)
+    verdict = evaluate(events, now=now, config=config, state=state, malformed_total=malformed)
     if args.state_file and verdict.new_state != state:
         try:
             save_state(Path(args.state_file), verdict.new_state)

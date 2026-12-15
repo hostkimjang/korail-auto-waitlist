@@ -18,9 +18,11 @@ scoped to the document it repairs.
 
 Mechanism (proven cross-realm in the harness, v9):
 
-* a hidden same-origin iframe is created; its realm carries the pristine
-  ``XMLHttpRequest.prototype`` natives because the agent only wraps the frame
-  stack it saw while loading,
+* a hidden same-origin iframe is created; its realm carries XHR references
+  distinct from the wrapped main-frame ones because the agent only wraps the
+  frame stack it saw while loading (the clean realm is not claimed to be
+  bit-exact pristine — harness runs measured residual instrumentation there;
+  the identity probe below is the actual proof),
 * the iframe natives replace the main-frame prototype ``open``/``send`` and an
   identity probe proves the assignment before the credential click dispatches,
 * ``fetch`` is deliberately preserved: the login request family uses XHR only,
@@ -28,10 +30,14 @@ Mechanism (proven cross-realm in the harness, v9):
   ``Response`` objects.
 
 Fail-open by contract: every failure mode (script error, missing iframe realm,
-failed verification) leaves the page exactly as the vendor stack had it — the
-pre-fix behavior — logs one secret-free line with a closed error token, and
-never raises into the login path. The hidden iframe stays mounted on purpose:
-its realm keeps the assigned native functions alive for the whole document.
+failed verification) leaves the page in place and the login proceeds on the
+pre-fix behavior. The assignment and the identity probe run as one synchronous
+evaluation, so a half-applied replacement is possible in principle but has
+narrow observability — no exact-restoration claim is made. Each outcome logs
+one secret-free line with a closed error token through ``_log_quietly``, so a
+failing logging handler cannot raise into the login path either. The hidden
+iframe stays mounted on purpose: its realm keeps the assigned functions alive
+for the whole document.
 """
 
 from __future__ import annotations
@@ -42,8 +48,18 @@ from typing import Final
 
 # Closed error tokens only ever reach the log line — the script returns no page
 # text, URLs, values, or secrets (see POLICY_AND_SAFETY 비민감 원칙).
+# Lexically complete closed vocabulary: every token that can reach the log
+# line lives here. The page script emits the first four as ``out.error``
+# literals; ``script_envelope_unexpected`` is produced locally by
+# ``classify_unwrap_result`` when the envelope shape is unexpected.
 _UNWRAP_ERROR_TOKENS: Final[frozenset[str]] = frozenset(
-    {"iframe_realm_missing", "frames_not_distinct", "verify_failed", "exception"}
+    {
+        "iframe_realm_missing",
+        "frames_not_distinct",
+        "verify_failed",
+        "exception",
+        "script_envelope_unexpected",
+    }
 )
 
 TRANSPORT_UNWRAP_SCRIPT_SOURCE: Final[str] = """
@@ -58,7 +74,15 @@ TRANSPORT_UNWRAP_SCRIPT_SOURCE: Final[str] = """
       (document.body || document.documentElement).appendChild(f);
     }
     const w = f.contentWindow;
-    if (!w || !w.XMLHttpRequest || typeof w.XMLHttpRequest.prototype.open !== 'function') {
+    // 카드 t_879c514e 리뷰 라운드 1: send도 함께 가드한다 — 병적 레짐에서
+    // send가 undefined면 대입 후 프로브가 undefined === undefined로 위양성
+    // restored=true를 낼 수 있다.
+    if (
+      !w
+      || !w.XMLHttpRequest
+      || typeof w.XMLHttpRequest.prototype.open !== 'function'
+      || typeof w.XMLHttpRequest.prototype.send !== 'function'
+    ) {
       out.error = 'iframe_realm_missing';
       return out;
     }
@@ -85,6 +109,9 @@ TRANSPORT_UNWRAP_SCRIPT_SOURCE: Final[str] = """
 
 # 페이지 스크립트 1회 평가 예산. 언랩은 DOM 삽입+대입이라 밀리초 단위지만,
 # 렌더러가 멈춘 상태에서는 로그인 경로 전체를 늘리지 않도록 상한을 둔다.
+# 한계(리뷰 라운드 1 기록): 이 값은 페이지 평가 제한일 뿐이고, pydoll의 CDP
+# 명령 핸들러 대기는 별도 60초 상한(find_elements_mixin._execute_command의
+# timeout=60)이다 — 렌더러가 완전히 정지하면 클릭까지 최장 약 60초 지연된다.
 _UNWRAP_TIMEOUT_MS: Final[int] = 5000
 
 
@@ -128,6 +155,23 @@ def classify_unwrap_result(result: object) -> tuple[bool, str | None]:
     return False, "script_envelope_unexpected"
 
 
+def _log_quietly(
+    logger: logging.Logger,
+    message: str,
+    *args: object,
+    warning: bool = False,
+) -> None:
+    """Log one event line; a failing logging handler must not reach the login path."""
+
+    try:
+        if warning:
+            logger.warning(message, *args)
+        else:
+            logger.info(message, *args)
+    except Exception:  # noqa: BLE001 -- 로거 인프라 장애도 fail-open 계약의 일부다.
+        pass
+
+
 async def unwrap_vendor_transport(
     execute_script: Callable[..., Awaitable[object]],
     *,
@@ -151,18 +195,21 @@ async def unwrap_vendor_transport(
             timeout=_UNWRAP_TIMEOUT_MS,
         )
     except Exception as error:  # noqa: BLE001 -- fail-open 계약: 예외는 로그로만.
-        event_logger.warning(
+        _log_quietly(
+            event_logger,
             "KORAIL login transport unwrap stage=pre_submit outcome=script_error error_type=%s",
             type(error).__name__,
+            warning=True,
         )
         return False
     restored, error_token = classify_unwrap_result(decode_script_envelope(response))
     if restored:
-        event_logger.info(
-            "KORAIL login transport unwrap stage=pre_submit outcome=restored",
+        _log_quietly(
+            event_logger, "KORAIL login transport unwrap stage=pre_submit outcome=restored"
         )
     else:
-        event_logger.info(
+        _log_quietly(
+            event_logger,
             "KORAIL login transport unwrap stage=pre_submit outcome=not_restored error=%s",
             error_token or "unknown",
         )

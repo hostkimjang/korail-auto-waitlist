@@ -3,7 +3,8 @@
 사이트 측 BotManager 에이전트가 dynaPath 판정(-8003) 중 자격 증명 POST를 XHR send
 계층에서 보류하던 결함을 복구하는 ``login_transport_unwrap`` 모듈과 그 배선을 고정한다.
 하네스 실측(v5~v9, 격리 컨테이너)이 근거이며, 이 테스트는 페이지 스크립트 원천·분류
-·fail-open·와이어링 순서를 계약으로 보호한다. 실제 철도 계정·운영 서비스는 쓰지 않는다.
+·fail-open·와이어링 순서·컴포즈 패스스루를 계약으로 보호한다. 실제 철도 계정·운영
+서비스는 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -11,7 +12,8 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -54,10 +56,25 @@ def test_script_source_restores_xhr_open_and_send_but_preserves_fetch() -> None:
     assert "x.send === iSend" in source
 
 
-def test_script_error_tokens_are_exactly_the_closed_set() -> None:
+def test_script_source_guards_send_in_the_realm_check() -> None:
+    # 카드 t_879c514e 리뷰 라운드 1 결함③: 병적 레짐(send가 undefined)에서 대입
+    # 후 프로브가 undefined === undefined 위양성으로 restored=true를 낼 수 있으므로
+    # 레짐 검증 가드가 open과 send를 함께 검사해야 한다.
+    source = TRANSPORT_UNWRAP_SCRIPT_SOURCE
+    realm_check = source[
+        source.index("const w = f.contentWindow;") : source.index("'iframe_realm_missing'")
+    ]
+    assert "typeof w.XMLHttpRequest.prototype.open !== 'function'" in realm_check
+    assert "typeof w.XMLHttpRequest.prototype.send !== 'function'" in realm_check
+
+
+def test_script_error_tokens_are_a_proper_subset_of_the_closed_vocabulary() -> None:
     tokens = set(re.findall(r"out\.error = '([a-z_]+)'", TRANSPORT_UNWRAP_SCRIPT_SOURCE))
-    # 로그로 나갈 수 있는 토큰은 닫힌 집합과 정확히 일치해야 한다(무한 텍스트 금지).
-    assert tokens == set(_UNWRAP_ERROR_TOKENS)
+    # 로그로 나갈 수 있는 모든 토큰은 닫힌 어휘 안에 있어야 한다(무한 텍스트 금지).
+    # 페이지 스크립트가 내는 토큰은 그 진부분집합이고, 어휘와의 차이는 분류기가
+    # 로컬에서 만드는 유일한 원소(script_envelope_unexpected)여야 한다.
+    assert tokens < set(_UNWRAP_ERROR_TOKENS)
+    assert set(_UNWRAP_ERROR_TOKENS) - tokens == {"script_envelope_unexpected"}
 
 
 def test_script_source_carries_no_urls_or_credentials() -> None:
@@ -67,6 +84,22 @@ def test_script_source_carries_no_urls_or_credentials() -> None:
     assert "https://" not in lowered
     assert "korail" not in lowered
     assert "password" not in lowered
+
+
+# --- 컴포즈 패스스루 계약(킬스위치 전달선) ----------------------------------------
+
+
+def test_compose_forwards_the_unwrap_kill_switch_to_the_adapter() -> None:
+    # 카드 t_879c514e 리뷰 라운드 1 결함①: compose*.yml에 env_file이 없으므로
+    # 킬스위치는 어댑터 environment 블록의 명시 패스스루 줄로만 전달된다.
+    repo_root = Path(__file__).resolve().parents[3]
+    compose = (repo_root / "compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
+    adapter_section = compose.split("\n  korail-browser-adapter:\n", 1)[1]
+    assert (
+        "KORAIL_LOGIN_UNWRAP_TRANSPORT: ${KORAIL_LOGIN_UNWRAP_TRANSPORT:-true}" in adapter_section
+    )
+    example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    assert "KORAIL_LOGIN_UNWRAP_TRANSPORT" in example
 
 
 # --- envelope 복호화·분류 계약 -------------------------------------------------
@@ -161,6 +194,36 @@ async def test_unwrap_log_never_carries_unbounded_page_text(
     assert restored is False
     joined = "\n".join(record.getMessage() for record in caplog.records)
     assert "SECRET-FREE-CHECK" not in joined
+
+
+class _RaisingLogger:
+    """로거 인프라가 예외를 내는 상황을 흉내낸다(fail-open 계약 검증용)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def _record(self) -> None:
+        self.calls += 1
+        raise RuntimeError("logging handler gone")
+
+    def info(self, *args: object, **kwargs: object) -> None:
+        self._record()
+
+    def warning(self, *args: object, **kwargs: object) -> None:
+        self._record()
+
+
+async def test_unwrap_survives_a_failing_logging_handler() -> None:
+    # 카드 t_879c514e 리뷰 라운드 1 nit (c): 로거 예외가 로그인 경로로 새지
+    # 않는다 — 성공·실패 양 결과 경로에서 격리를 확인한다.
+    raising = _RaisingLogger()
+    ok = AsyncMock(return_value=_envelope({"restored": True}))
+    assert await unwrap_vendor_transport(ok, event_logger=cast(logging.Logger, raising)) is True
+    broken = AsyncMock(side_effect=RuntimeError("session gone"))
+    assert (
+        await unwrap_vendor_transport(broken, event_logger=cast(logging.Logger, raising)) is False
+    )
+    assert raising.calls == 2
 
 
 # --- 와이어링 계약(드라이버·세션·합성 루트) --------------------------------------

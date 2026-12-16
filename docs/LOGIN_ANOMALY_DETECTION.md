@@ -17,18 +17,19 @@
 
 ## 마커 카탈로그
 
-프로덕션 소스의 리터럴과 동일하게 고정한다(줄 번호는 v1.5.14 계보 기준).
+프로덕션 소스의 리터럴과 동일하게 고정한다(줄 번호는 2026-12-17 메인 `9a387ad` 계보로 재고정 —
+이전 고지는 v1.5.14 기준이라 그 사이 커밋에서 두 행이 밀렸다).
 
 | 마커 | 발생 지점 | 의미 |
 | --- | --- | --- |
-| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:491` | 로그인 제출 실패 관찰(`failure_layer` 토큰 포함) |
-| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:1710` | 세션 프로브 판정(`authenticated`/`logged_out`/...) |
+| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:568` | 로그인 제출 실패 관찰(`failure_layer` 토큰 포함) |
+| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:2005` | 세션 프로브 판정(`authenticated`/`logged_out`/...) |
 | `KORAIL login prewarm completed outcome=` | `korail_sidecar/http.py:1123` | 사이드카 프리워밍 판정(`authenticated`/`auth_required`) |
 | `KORAIL login prewarm unavailable at stage=` | `korail_sidecar/http.py:1105` | 프리워밍 불가(stage 토큰) |
 | `KORAIL login prewarm failed with a redacted backend error` | `korail_sidecar/http.py:1115` | 프리워밍 백엔드 오류 |
-| `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:785` | 프로바이더 런타임 프리워밍 판정(outcome enum) |
+| `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:786` | 프로바이더 런타임 프리워밍 판정(outcome enum) |
 | `Provider runtime prewarm failed provider=` | `provider_account_management/runtime.py:726` | 프로바이더 런타임 프리워밍 예외 |
-| `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:780` | 프리워밍 결과 영속화 실패 |
+| `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:781` | 프리워밍 결과 영속화 실패 |
 
 카드 본문이 인용한 `prewarm completed failed` 리터럴은 코드에 존재하지 않는다 —
 위 프리워밍 계열 마커가 그 의도(프리워밍 실패 신호)에 대응한다.
@@ -104,6 +105,27 @@ Python ≥3.11이 필요한다(`datetime.UTC`) — 호스트 맨 `python3`는 3.
 
 발동(exit 10) 시에만 조사 개시(로그인 동결 재발 보고 형식 준용), OK/SUPPRESSED는
 [SILENT]. 상태 파일 경로는 gitIgnore되는 `logs/` 아래를 권장한다.
+
+## 사건 기간 관측 자산 지도 (2026-12-15~17)
+
+로그인 사건 대응(12-15 사이트 교체 후 봇 판정 차단 → 우회 1단계로 해결, 12-17 실계정
+통과) 기간에 이 문서의 스캔 룰 밖으로 관측 자산이 여러 갈래 더 늘었다. **스캔 스크립트와
+룰은 그대로다** — 아래는 추가 자산이 감지·조사에서 어디에 쓰이는지 짚어 둔 것이다.
+
+- 제출 관측 창 필드(`payload_role`·`request_payload_shape`·응답 결과 닫힌 어휘·`err_codes`·
+  `dynaPathResultCode`): `SUBMISSION_FAILURE_REPEATED` 발동 뒤 조사가 원시 관측 한 줄이
+  아닌 판별 자료로 내려가게 한다 — 서버 거절(`challenge`/`protection`)과 무음(와이어
+  무음)을 조사 중에 가를 수 있다. 필드 의미는 `docs/OBSERVABILITY_MARKERS.md`에 등록.
+- 오류 봉투 포착과 α/β 판별(B3 모달 마커): 실패 조사에서 '모달 경로 거절'과 '와이어
+  무음'을 가르는 증거 축 — 같은 문서에 등재.
+- 휴머나즈 입력·클릭 실측 로그(`chars`/`duration_ms`, `points`/`move_ms`): 시도에서
+  B1 동급 행동 경로가 실제로 탔는지 확인하는 흔적으로, 성공·실패 판독에 쓰인다.
+- 공식 리드 신원 확인(`KORAIL session attested by official read source=`): 세션 신원의
+  수동 확인 보강 증거다. 스캔 룰의 복구 신호는 기존 세 종(세션 프로브·사이드카
+  프리워밍·프로바이더 런타임 프리워밍의 `authenticated`)이 그대로다 — 룰 변경 없음.
+
+추가분의 상세 마커·필드는 `docs/OBSERVABILITY_MARKERS.md`의 '제출 관측 창 필드·오류 봉투·
+공식 리드 확인' 절이 단일 창고다 — 이 문서는 지도만 유지한다.
 
 ## 한계
 

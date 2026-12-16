@@ -24,6 +24,8 @@
 | `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
 | `KORAIL login modal observation result=observed\|unreadable\|unavailable[ reason=timeout] modal_present=<bool> modal_family=guidance\|dialog\|none code_class=<토큰>` | `pydoll/login_driver.py::_observe_login_modal_dom`(스크립트·파서·상수는 위 단일 창고 모듈) | 제출 실패 관측 줄 직후 1회, 실패 시점 페이지의 모달 등가 상태. 고지 계층(`.layerWrap.emer_pop`)·역할 대화상자 셀렉터 계열의 가시 노드 유무와 그 텍스트에서 닫힌 사전을 훑은 거부 코드 등급만 — 모달 원문은 페이지 밖으로 내보내지 않는다. 호출측 예산(`MODAL_DOM_PROBE_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 | 모달 경로(-8003) 거절 vs 와이어 무음(α/β) |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
+| `KORAIL login input humanized chars=%d duration_ms=%d` | `pydoll/login_input_humanization.py` | 필드 단위 휴먼 리듬 타이핑 실측 — 글자 수와 총 소요 밀리초. 입력한 글자 자체는 남기지 않는다 | B1-b 입력 동급화 확인(t_7a94fc76) |
+| `KORAIL login click humanized points=%d move_ms=%d` | 같은 곳 | 사람 손 클릭 궤적 실측 — 경유 점 개수와 이동 시간 밀리초 | B1-a 클릭 동급화 확인(t_7a94fc76) |
 
 DOM 스냅샷·관측 스크린샷·클릭 타깃 프로브·프리 클릭 값 재증빙·실패 시점 모달 프로브의
 CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 pydoll 대기 등록만 정리한다
@@ -39,8 +41,14 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
 
 기존 마커(이번 카드에서 추가 없음, 결정 테이블에서 참조만 함):
 
-- `KORAIL login session marker stage=restored_session present=true|false|unavailable`
-  — 시도 시작 시 전용 프로필 세션 복원 상태.
+- `KORAIL login session marker stage=<stage> …` — 단계별 세션 상태 마커. 소스에서 대조한
+  닫힌 어휘(2026-12-17, `pydoll/login_driver.py`): `restored_session`(시도 시작 시 전용
+  프로필 세션 복원 상태 `present=true|false|unavailable`), `login_page`(로그인 페이지 도달
+  `present=true|false`), `login_page_official_session`, `search_page`,
+  `integration_failure_confirmation`. 수동 로그인은 접두가 다른
+  `KORAIL manual login session marker stage=official_session present=…` 계열을 쓰고,
+  로그인 방식 탭 확인은 `KORAIL login control marker stage=login_method_tab
+  outcome=ready|ambiguous|timeout`(컨트롤 마커 계열)다.
 - terminal observation `requests=[…]` — 제출 창 공식 요청 관측(기존 계측① 계열).
 - `KORAIL login protection response …` / `KORAIL login dynapath response evidence …` — 보호·dynapath 응답 증거.
 
@@ -164,6 +172,54 @@ POST가 나가 서버가 거절했다"와 "요청이 애초에 나가지 않았�
 보호 마커 분류기(`browser_protection.py`)와 같은 어휘 계열을 쓰되 모달 등가 판독은 그
 분류기를 대체하지 않는다 — 보호 신호 판정은 기존 경로를 그대로 둔다. 모달 셀렉터는
 아래 휴리스틱 면책과 같은 계열의 구조 추측이다.
+
+## 제출 관측 창 필드·오류 봉투·공식 리드 확인 (사건 대응 기간 추가분, 2026-12-15~17)
+
+로그인 사건(12-15 사이트 교체 후 봇 판정 차단 → 우회 1단계로 해결, 12-17 실계정 통과)
+대응 중에 추가된 관측 자산을 여기에 등록한다. 전부 관측 전용이며 제품 동작을 바꾸지
+않았다. 커밋 계보 `b46779e..9a387ad`, 행 번호는 같은 계보 기준이다.
+
+### 제출 관측 창 필드
+
+제출 종단 관측 줄(`KORAIL login submission terminal observation flow=… outcome=… requests=[…]`,
+`pydoll/login_driver.py:766`)의 요청·응답 항목은 제출 관측 창(`pydoll/login_submission.py`)이
+판별해 남긴다. 필드 어휘는 전부 닫힌 목록이다:
+
+- `payload_role`: 요청 본문을 로그인 제출로 인식했는지 — `login_submission|unresolved`
+  (`login_submission.py:36`).
+- `request_payload_shape`: 요청 본문 모양 — `absent|invalid|unknown_shape|unrelated|partial_login|login_with_additions|exact_login`(로그인 제출 완전 일치)
+  (`login_submission.py:37`).
+- 응답 인증 결과(outcome 계열): `not_observed|accepted|rejected|challenge|protection|not_login_result|unavailable`
+  (`LoginResponseAuthOutcome`).
+- `err_codes`: 응답 본문 오류 코드를 새니타이즈한 튜플(`errCode`에 `sanitized_login_err_code` 적용).
+- `dynaPathResultCode`: 감시 장비 결과 코드를 새니타이즈해 따로 기록
+  (`sanitized_dyna_path_result_code`, `login_submission.py:571`).
+- 종료 상태(`LoginRequestTerminal`): `completed|failed|incomplete`. 공개 호출 지점
+  (`LoginPublicCallsite`): `login_bootstrap|login_submit|integration_check|unresolved|mixed`.
+- 응답 매체·크기: `json|html|text|other|unknown`와 본문 길이만 — 본문 내용은 로그에 싣지 않는다.
+
+### 오류 봉투 포착
+
+- 서버 차단 봉투: 응답 판별 경로가 `challenge`·`protection` 결과로 가른다
+  (`login_submission.py:616`·`:621`). 보호 신호 분류자 토큰은
+  `korail_sidecar/browser_protection.py`에 있다(예: `marker_macro_err1` — `macro_err1`
+  리터럴 정규식). `-8003`은 서버 쪽 판정이라 클라이언트 상수 생성 지점이 없다
+  (`login_transport_unwrap.py:9` 주석, 해부 보고서 결론과 동일).
+- 입력 단계 명령 실패와의 구분: `HumanizedInputCommandError`
+  (`pydoll/login_input_humanization.py:155`)는 휴머나즈 입력 중 CDP 명령이 실패한 것
+  (fail-closed)으로, 서버 봉투가 아니다 — 이 경우 제출 자체가 나가지 않는다.
+- 모의 업스트림 하네스: `pydoll/login_upstream_harness.py`가 차단 봉투(`-8003`/`-4001`)와
+  통과 봉투(`SUCC`)를 오프라인에서 재현한다 — 실계정 없이 우회(B1)의 통과·차단 전이를
+  검증하는 용도다.
+
+### 공식 리드 신원 확인
+
+- 마커: `KORAIL session attested by official read source=%s`(`pydoll/auth_actor.py:699`).
+- 경로: 정확 경로의 공식 예매 목록 조회로 신원을 확인하면 `attest_official_session_read`
+  (`auth_actor.py:686`)가 재사용 증거 시각을 갱신한다 — 새 로그인 프로브를 띄우지 않는
+  수동 확인 보강이다(호출 지점 `korail_pydoll_browser.py:613`의 passive attestation 분기).
+- 프리워밍 계열 마커(`KORAIL login prewarm completed outcome=` 등)의 권위 있는 등재는
+  `docs/LOGIN_ANOMALY_DETECTION.md` 마커 카탈로그가 맡는다 — 여기 중복 등록하지 않는다.
 
 ## 휴리스틱 면책
 

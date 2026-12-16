@@ -271,6 +271,34 @@ def _probe_value(response: object) -> Mapping[str, object] | None:
     return value if isinstance(value, Mapping) else None
 
 
+def _strict_by_value_mapping(response: object) -> Mapping[str, object] | None:
+    """Unwrap one by-value evaluate response WITHOUT the legacy fallbacks.
+
+    Review round 1 F2: the tolerant ``_probe_value`` unwrap exists for the
+    install parser, which degrades to ``None`` on any unreadable shape. The
+    site fingerprint instead labels ``None`` as "not measured", so a
+    malformed envelope must fail closed here: require the nested RemoteObject
+    layer (no flattened fallback) and refuse replies whose declared remote
+    type contradicts the returned by-value mapping.
+    """
+
+    if not isinstance(response, Mapping):
+        return None
+    outer = response.get("result")
+    if not isinstance(outer, Mapping) or "error" in response or "exceptionDetails" in outer:
+        return None
+    remote = outer.get("result")
+    if not isinstance(remote, Mapping):
+        return None
+    value = remote.get("value")
+    if not isinstance(value, Mapping):
+        return None
+    declared_type = remote.get("type")
+    if declared_type is not None and declared_type != "object":
+        return None
+    return value
+
+
 def _wrapper_evidence(value: object) -> dict[str, object] | None:
     """Validate one wrapper probe: booleans and lengths, never the source text."""
 
@@ -593,12 +621,14 @@ async def capture_dynpath_install_forensics(
                 }
             )
         parsed = parse_install_probe(response)
-        if isinstance(response, Mapping) and "error" not in response:
-            envelope = response.get("result")
-            if isinstance(envelope, Mapping) and "exceptionDetails" not in envelope:
-                value = _probe_value(response)
-                if value is not None:
-                    payload["site_fingerprint"] = parse_site_fingerprint(value.get("siteAssets"))
+        # Site-fingerprint evidence labels ``None`` as "not measured", so its
+        # envelope goes through the strict by-value validation above; the
+        # legacy tolerant unwrap would let flattened shapes and contradicting
+        # remote types masquerade as measured samples. The install parser
+        # keeps its own tolerant unwrap untouched.
+        value = _strict_by_value_mapping(response)
+        if value is not None:
+            payload["site_fingerprint"] = parse_site_fingerprint(value.get("siteAssets"))
     except Exception:  # noqa: BLE001 -- evidence never changes the login verdict.
         parsed = None
     if parsed:

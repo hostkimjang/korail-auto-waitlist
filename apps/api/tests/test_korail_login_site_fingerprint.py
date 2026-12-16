@@ -84,6 +84,83 @@ async def test_faulty_envelope_does_not_echo_asset_tokens(failed_envelope: str) 
     assert payload["site_fingerprint"] is None
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        # Review round 1 F2 variant A: the flattened shape the tolerant legacy
+        # unwrap accepts via its ``outer.get("result", outer)`` fallback.
+        {
+            "result": {
+                "value": {
+                    "dpType": "object",
+                    "siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]},
+                }
+            }
+        },
+        # Review round 1 F2 variant B: a nested reply whose declared remote
+        # type contradicts the returned by-value mapping.
+        {
+            "result": {
+                "result": {
+                    "type": "string",
+                    "value": {
+                        "dpType": "object",
+                        "siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]},
+                    },
+                }
+            }
+        },
+    ],
+    ids=["flattened-fallback", "contradicting-remote-type"],
+)
+async def test_variant_envelope_is_not_a_measured_fingerprint(
+    response: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A malformed envelope must fail closed to "not measured" (null), never a
+    # non-null fingerprint built from a flattened shape or a contradicting
+    # type. The legacy install parser keeps its own tolerant unwrap.
+    log = logging.getLogger(__name__)
+    caplog.set_level(logging.INFO, logger=log.name)
+    execute = AsyncMock(side_effect=[response, _envelope({"visible": True})])
+    payload = await dynpath.capture_dynpath_install_forensics(execute, event_logger=log)
+    assert payload["site_fingerprint"] is None
+    assert payload["install"] == {"dp_typeof": "object"}
+    (line,) = [r.getMessage() for r in caplog.records if "dynapath install probe" in r.getMessage()]
+    assert "aabbccdd" not in line
+    assert "41p" not in line
+
+
+async def test_strict_validation_still_measures_a_canonical_typed_reply(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Control for the strict envelope above: a well-formed typed by-value
+    # reply is still measured, proving the harness observes attribution.
+    log = logging.getLogger(__name__)
+    caplog.set_level(logging.INFO, logger=log.name)
+    response: dict[str, object] = {
+        "result": {
+            "result": {
+                "type": "object",
+                "value": {
+                    "dpType": "object",
+                    "siteAssets": {
+                        "main": ["aabbccdd"],
+                        "agent": ["41p"],
+                        "truncated": False,
+                    },
+                },
+            }
+        }
+    }
+    execute = AsyncMock(side_effect=[response, _envelope({"visible": True})])
+    payload = await dynpath.capture_dynpath_install_forensics(execute, event_logger=log)
+    assert payload["site_fingerprint"] == {
+        "main_hash_prefixes": ["aabbccdd"],
+        "agent_hints": ["41p"],
+    }
+
+
 async def test_install_source_projects_only_public_hints_in_chromium() -> None:
     playwright = pytest.importorskip("playwright.async_api")
     async with playwright.async_playwright() as driver:

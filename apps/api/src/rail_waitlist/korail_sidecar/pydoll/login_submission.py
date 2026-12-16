@@ -957,6 +957,7 @@ class PydollLoginSubmission:
         self._telemetry_dropped_method = 0
         self._telemetry_excluded_other = 0
         self._emission_evidence = LoginEmissionEvidence()
+        self._armed_window_epoch = 0
 
     @property
     def group_revision(self) -> int:
@@ -979,11 +980,19 @@ class PydollLoginSubmission:
         """Return bounded counters without touching the submission deadline."""
         return self._emission_evidence
 
+    def armed_window_epoch(self) -> int:
+        """Return the current armed-window origin for callback-entry snapshots."""
+        return self._armed_window_epoch
+
     def arm(self) -> None:
         if self._active:
             raise RuntimeError("login submission window is already armed")
         self._armed = True
         self._emission_evidence = LoginEmissionEvidence()
+        # Review round 1 F1: every arm opens a new evidence window, so a
+        # callback that entered earlier can be told apart from one that
+        # resumes into this window after an async-stack suspension.
+        self._armed_window_epoch += 1
         self._requests.clear()
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
@@ -1180,7 +1189,12 @@ class PydollLoginSubmission:
         self._diagnostic_evidence_complete = False
         self._diagnostics = [replace(row, evidence_complete=False) for row in self._diagnostics]
 
-    def on_request_will_be_sent(self, event: object) -> None:
+    def on_request_will_be_sent(
+        self,
+        event: object,
+        *,
+        armed_window_epoch: int | None = None,
+    ) -> None:
         # Telemetry first: the raw counter proves the observation window was
         # listening even when every later filter stage refuses the event.
         self._telemetry_raw_requests += 1
@@ -1256,22 +1270,30 @@ class PydollLoginSubmission:
             self._group_revision += 1
             self._refresh()
             self._telemetry_accepted += 1
-            previous = self._emission_evidence
-            self._emission_evidence = LoginEmissionEvidence(
-                verified_handler_requests=previous.verified_handler_requests
-                + (
-                    initiator.kind == "script"
-                    and initiator.complete
-                    and initiator.verified_handle_login
-                ),
-                pinned_callsite_requests=previous.pinned_callsite_requests
-                + (
-                    initiator.kind == "script"
-                    and initiator.callsite in {"login_bootstrap", "login_submit"}
-                ),
-                classified_submission_requests=previous.classified_submission_requests
-                + (request_role == "login_submission"),
-            )
+            # Review round 1 F1: the request callback can suspend across an
+            # ``arm()`` while resolving the async stack. A request whose
+            # callback entered under an earlier window must not become
+            # positive evidence for the newer one; diagnostics keep their
+            # existing call-time scope and only these counters refuse the
+            # attribution. Direct callers that predate the token keep the
+            # unrestricted behaviour.
+            if armed_window_epoch is None or armed_window_epoch == self._armed_window_epoch:
+                previous = self._emission_evidence
+                self._emission_evidence = LoginEmissionEvidence(
+                    verified_handler_requests=previous.verified_handler_requests
+                    + (
+                        initiator.kind == "script"
+                        and initiator.complete
+                        and initiator.verified_handle_login
+                    ),
+                    pinned_callsite_requests=previous.pinned_callsite_requests
+                    + (
+                        initiator.kind == "script"
+                        and initiator.callsite in {"login_bootstrap", "login_submit"}
+                    ),
+                    classified_submission_requests=previous.classified_submission_requests
+                    + (request_role == "login_submission"),
+                )
         elif params.get("redirectResponse") is not None:
             index = self._diagnostic_index(params)
             self._diagnostics[index] = replace(self._diagnostics[index], evidence_complete=False)

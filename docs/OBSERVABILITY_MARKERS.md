@@ -18,10 +18,10 @@
 | 마커 형식 | 출력 지점 | 의미 | 판별 대상 |
 | --- | --- | --- | --- |
 | `KORAIL login click target check result=hit attempt=1\|2` | `pydoll/login_input_humanization.py::_confirm_click_target` | 디스패치 직전 `document.elementFromPoint`가 제출 버튼(또는 후손)임을 증명. `attempt=2`는 좌표 재조준 1회 후 적중 | H-B 반박 |
-| `KORAIL login click target missed attempt=2 blocker_status=blocked\|empty blocker_tag=<토큰> blocker_id=<토큰> dispatched_at_reaimed_point=true\|false` | 같은 곳 | 클릭 적중 실패 명시 관측. 재조준 후 그래도 어긋났는지, 디스패치가 어느 좌표에서 나갔는지 남긴다 | H-B 확정 |
+| `KORAIL login click target missed attempt=2 blocker_status=blocked\|empty blocker_tag=<토큰> blocker_id=<토큰> dispatched_at_reaimed_point=true\|false reaim_outcome=bounds_error\|dispatch_error\|probe_unreadable\|reprobed_missed` | 같은 곳 | 클릭 적중 실패 명시 관측. 재조준 후 그래도 어긋났는지, 디스패치가 어느 좌표에서 나갔는지 남긴다. `reaim_outcome`이 재조준 실패 유형을 가른다: `bounds_error`/`dispatch_error`는 원좌표를 유지하고(디스패치 미전송) 첫 프로브 증거를 싣으며, `probe_unreadable`은 두 번째 프로브를 읽지 못해 첫 프로브 증거를 싣되 누르는 좌표는 재조준 지점이고, `reprobed_missed`는 두 번째 프로브 증거를 싣는다 | H-B 확정 |
 | `KORAIL login click target probe skipped reason=no_script_boundary\|evaluation_error` | 같은 곳 | 프로브를 실행할 수 없었음(증빙 부재 구분 — 적증 아님) | 증거 공백 구분 |
-| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 읽지 않음). `cleared`가 드미션 중 초기화 증명 | H-C |
-| `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음 | H-A(b)/H-D/H-E |
+| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 CDP 내부에서 비교만 하고, 값을 반환·기록하지 않음). `cleared`가 드미션 중 초기화 증명 | H-C |
+| `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
 
 기존 마커(이번 카드에서 추가 없음, 결정 테이블에서 참조만 함):
@@ -49,9 +49,11 @@
 | 위 조합 모두 무마커(프로브 skip·스냅샷 unavailable 포함) | **H-E(캡처 사각지대) 잔여** — 관측 자체가 못 본 것. 이 경우에만 P0-2(아래) 발화 검토 |
 
 조인 기준: API 측 `provider_sidecar_request_*` 줄과 어댑터 측 마커 줄은 **같은
-시도 축**으로 읽는다 — 요청 축은 `request_id`, 시도는 제출 시각 근접성
-(제출 간격 게이트 30분이므로 겹칠 일이 없다). 시계선 재구성 시 어댑터 줄번호
-근거(t_7359451a 방식)와 함께 남긴다.
+시도 축**으로 읽는다 — 요청 축은 `request_id`다: 사이드카 클라이언트가 로그인 호출 양쪽에
+`X-Rail-Request-ID`를 보내고, 어댑터 측 verify-login/prewarm-login 핸들러가 같은 헤더를
+바인딩한다(응답 헤더 에코 + 핸들러 로그 줄에 `request_id` 첨부 — 형제 엔드포인트와 동일
+패턴, 리뷰 라운드 1 항목 4). 시도는 제출 시각 근접성으로 잇는다(제출 간격 게이트 30분이므로
+겹칠 일이 없다). 시계선 재구성 시 어댑터 줄번호 근거(t_7359451a 방식)와 함께 남긴다.
 
 ## 비밀값 계약
 
@@ -79,7 +81,7 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
   남는지 확인한다.
 - 집계 버킷에 호스트·메서드·타입·개수 외 값(URL 쿼리·본문·헤더·식별자)이
   없는지 마커 원문으로 재확인한다(위 비밀값 계약이 동일하게 적용된다).
-- 원시 캡처가 제출 판정·어드미션·클럭 소비에 영향을 주지 않는지(증거 전용
+- 원시 캡처가 제출 판정·어드미션·주입 시계 소비에 영향을 주지 않는지(증거 전용
   시계·제품 경로 불변) 계약 테스트와 운영 로그로 교차 확인한다.
 - 관측기 커버리지와 무관한 와이어 요청 수 대조는 이 버킷 집계가 대신한다 —
   계측①의 드롭 요약(`dropped_type`/`dropped_host`/`dropped_method`)과 대조하면
@@ -90,5 +92,5 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 스냅샷의 오류 텍스트·다이얼로그·오버레이 셀렉터는 이 코드베이스가 이미 신뢰하는
 셀렉터 계열(active tabpanel 경계, 공지 해제 `.layerWrap`, 하네스 검증
 loading/spinner/dimmed/overlay 클래스 계열)을 재사용한 **구조 플래그 휴리스틱**이지
-검증된 사이트 markup 계약이 아닙니다. 오탐·미탐이 가능하므로 다른 마커와
-결합해 읽고, 단일 플래그만으로 가설을 확정하지 않습니다.
+검증된 사이트 markup 계약이 아니다. 오탐·미탐이 가능하므로 다른 마커와
+결합해 읽고, 단일 플래그만으로 가설을 확정하지 않는다.

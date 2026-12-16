@@ -18,6 +18,7 @@ import pytest
 
 from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
     CLICK_TARGET_PROBE_SCRIPT,
+    POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     parse_click_target_probe,
@@ -174,6 +175,10 @@ def test_marker_catalog_documents_every_emitted_marker() -> None:
         "click target check result=hit",
         "click target missed",
         "click target probe skipped",
+        # Review round 1 tokens: the closed re-aim outcome vocabulary
+        # and the budget-cap demotion variant must both stay cataloged.
+        "reaim_outcome",
+        "reason=timeout",
         "pre-click value attestation",
         "post-click DOM snapshot",
         "provider_sidecar_request_",
@@ -194,6 +199,21 @@ def test_marker_catalog_documents_every_emitted_marker() -> None:
 
 
 @requires_repo_docs
+def test_catalog_secret_contract_and_narrative_style_are_pinned() -> None:
+    text = MARKERS_DOC.read_text(encoding="utf-8")
+    # Review round 1 (item 5b): the attestation JS compares the field value
+    # INSIDE the CDP call and returns only a boolean — the contract must say
+    # the value is never returned or recorded, not that it is never read.
+    assert "값을 반환·기록하지 않음" in text
+    assert "값은 읽지 않음" not in text
+    # Review round 1 (item 5d): no 클럭 typo and one narrative ending (~다):
+    # the formal ~니다 endings were unified away.
+    assert "클럭" not in text
+    for formal in ("입니다", "닙니다", "합니다"):
+        assert formal not in text, formal
+
+
+@requires_repo_docs
 def test_operations_documents_no_access_log_and_counter_bypass_reading() -> None:
     text = OPERATIONS_DOC.read_text(encoding="utf-8")
     assert "--no-access-log" in text
@@ -208,6 +228,18 @@ def test_checklist_carries_the_card_entry_and_followup() -> None:
     text = CHECKLIST_DOC.read_text(encoding="utf-8")
     assert "t_6af54778" in text
     assert "OBSERVABILITY_MARKERS.md" in text
+    # Review round 1 (item 5c): 억제 위험, not the 억측 typo.
+    assert "억측" not in text
+    assert "쿨다운 억제 위험" in text
+
+
+def test_snapshot_budget_covers_delay_and_stays_small() -> None:
+    # Review round 1 (item 1): the caller-side cap wraps the evidence delay
+    # plus the evaluate and stays inside the ~2-3s total the review asked
+    # for — it must never grow toward the vendor-internal wait (~60s) or
+    # toward the owner window budget it is meant to protect.
+    assert POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS > POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS
+    assert POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS <= POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS + 3
 
 
 def test_admission_bypass_comments_exist_at_both_code_sites() -> None:

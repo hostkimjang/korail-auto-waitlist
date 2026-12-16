@@ -2502,8 +2502,10 @@ attempt의 비공개 좌석 상관 근거, watch 전체 row lock과 결제 근�
   파일 로그(`/logs/api/current.log*`)가 기록한다(위 "로그와 상태 확인" 단락과
   같은 기준). 로그인 시도 상관 분석은 uvicorn 접근 로그에 의존하지 않고
   `provider_sidecar_request_started|failed|completed`(operation=`verify_login|prewarm_login`,
-  `request_id`) 파일 로그 축을 사용한다 — 이 축은 어댑터 측 로그인 마커와 같은
-  시도의 양쪽 끝을 잇는 조인 기준이다.
+  `request_id`) 파일 로그 축을 사용한다 어댑터 측도 바인딩한다: verify-login/prewarm-login
+  핸들러가 `X-Rail-Request-ID`를 받아 응답 헤더로 에코하고 핸들러 로그 줄에
+  `request_id`를 싣으므로, 이 축과 어댑터 측 로그인 마커가 같은 시도의 양쪽
+  끝을 잇는 조인 기준이 된다(카탈로그 "조인 기준" 절 참조).
 - **어드미션 카운터 독해 가이드(P1-2, 의도적 우회):** 요청이 관측기 창 안에서
   하나도 관측되지 않는 실패 서명(`requests=[]`)은 드라이버가 일반
   `BrowserSourceUnavailable("login_response")`로 변환하기 때문에 액터의

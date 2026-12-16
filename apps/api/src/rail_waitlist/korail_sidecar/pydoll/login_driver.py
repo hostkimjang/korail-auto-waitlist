@@ -30,6 +30,7 @@ from .dynpath_install_forensics import (
     capture_dynpath_install_forensics,
 )
 from .login_click_observability import (
+    POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
@@ -1024,6 +1025,15 @@ class PydollLoginDomDriver:
                 await self._port._login_step(
                     "login_submit", credential_input.move_and_click(submit)
                 )
+            # Card t_6af54778 (P0-3) + review round 1 item 1: the post-click
+            # snapshot rides INSIDE the BaseException cleanup boundary, so a
+            # cancellation while observing closes the submission observer the
+            # same way a failed dispatch does instead of leaking past it (the
+            # cleanup boundary Base had), and the observation's own budget cap
+            # keeps it from holding ``return True`` hostage while the owner
+            # window expires first. Evidence only: every snapshot failure
+            # demotes to a marker and never changes this verdict.
+            await self._observe_post_click_dom_snapshot()
         except BaseException as error:
             # The click can generate requests before it fails or is cancelled.
             # The wait never starts, so report its zero counters before teardown.
@@ -1032,7 +1042,6 @@ class PydollLoginDomDriver:
             self._log_observation_window(window)
             await self.close_submission_observer()
             raise
-        await self._observe_post_click_dom_snapshot()
         return True
 
     async def _require_input_value(
@@ -1068,8 +1077,11 @@ class PydollLoginDomDriver:
         and stays pure evidence: a ``cleared`` verdict is logged and the click
         proceeds, because a second refusing gate would be a product change this
         instrumentation-only card forbids (the single-retype recovery above
-        remains the only repair path). An evaluation error marks the forensics
-        slot with this stage and still clicks — observation never refuses.
+        remains the only repair path). An evaluation error logs ``result=error``
+        and still clicks — observation never refuses — and since review round 1
+        item 3 these ``capture=False`` reads leave the rejecting gate's forensic
+        slot untouched, so a later unrelated failure observation cannot quote an
+        input stage that never gated anything.
         """
 
         for field, control, selector, expected in (
@@ -1107,16 +1119,36 @@ class PydollLoginDomDriver:
         firing the request. The delay rides the evidence-only sleep seam so the
         injected monotonic/sleep test clocks are never consumed, and every
         failure mode degrades to a marker — the submission verdict is untouched.
+
+        Review round 1 (item 1): the whole observation — evidence delay
+        included — is capped by the caller-side budget
+        ``POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS``. pydoll bounds one CDP
+        evaluate call, but the vendor-side response wait can reach ~60s, so a
+        hung renderer would hold ``return True`` up to a minute while the owner
+        window (armed before the click) expired first — an instrumented
+        timeline diverging from Base. Exceeding the budget demotes to the
+        ``unavailable reason=timeout`` marker; the observation reads the
+        submission without writing it, so the owner deadline is neither
+        extended nor consumed.
         """
 
-        await self._evidence_sleep(POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS)
         try:
-            result = await self._execute_script(
-                POST_CLICK_DOM_SNAPSHOT_SCRIPT,
-                return_by_value=True,
-                await_promise=False,
-                timeout=POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+            async with asyncio.timeout(POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS):
+                await self._evidence_sleep(POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS)
+                result = await self._execute_script(
+                    POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+                    return_by_value=True,
+                    await_promise=False,
+                    timeout=POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+                )
+        except TimeoutError:
+            # Distinct from the generic guard on purpose: an observation that
+            # outran its budget is its own evidence state (the evaluate may
+            # still land after the cap fired), and the catalog pins the line.
+            self._event_logger.info(
+                "KORAIL login post-click DOM snapshot result=unavailable reason=timeout"
             )
+            return
         except Exception:  # noqa: BLE001 -- evidence logging never changes the verdict.
             self._event_logger.info("KORAIL login post-click DOM snapshot result=unavailable")
             return
@@ -1152,7 +1184,8 @@ class PydollLoginDomDriver:
         evidence and always self-evidences before re-raising through the
         ``login_step`` stage mapping. ``capture=False`` lets the recovery below
         re-attest intermediate states without overwriting the failure evidence
-        captured for the rejecting gate.
+        captured for the rejecting gate — including the evaluation-error slot
+        write, which honors the same flag since review round 1 item 3.
         """
 
         try:
@@ -1181,10 +1214,18 @@ class PydollLoginDomDriver:
             # evidence — a full reload destroys the execution context, an in-place
             # SPA reset does not. The raise path and stage stay byte-for-byte the
             # login_step mapping (BrowserSourceUnavailable(stage) from the cause).
-            self._pending_input_forensics = {
-                "failure_mode": "evaluation_error",
-                "stage": stage,
-            }
+            # Review round 1 (item 3): the slot write follows the same ``capture``
+            # contract as the False path below — an observation-only reader
+            # (``capture=False``: the pre-click re-attestation and the retype
+            # recovery probes) must not overwrite the forensic slot the rejecting
+            # gate captured, or a later unrelated failure observation would quote
+            # an input stage that never gated anything. The caller's own marker
+            # already records the degraded read.
+            if capture:
+                self._pending_input_forensics = {
+                    "failure_mode": "evaluation_error",
+                    "stage": stage,
+                }
             raise
         outer = result.get("result") if isinstance(result, Mapping) else None
         inner = outer.get("result", outer) if isinstance(outer, Mapping) else None

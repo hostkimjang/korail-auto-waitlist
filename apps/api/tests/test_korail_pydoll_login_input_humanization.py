@@ -927,6 +927,9 @@ async def test_click_target_missed_after_reaim_still_dispatches_and_names_blocke
     assert "blocker_tag=span" in missed[0]
     assert "blocker_id=other" in missed[0]
     assert "dispatched_at_reaimed_point=true" in missed[0]
+    # Review round 1 (item 5a): the closed outcome token says the re-probe
+    # read the blocker again — this marker's evidence is the SECOND probe's.
+    assert "reaim_outcome=reprobed_missed" in missed[0]
     assert not any("result=hit" in message for message in click_target_markers(caplog))
     # Observation never refuses the click: press and release still dispatched.
     assert len(mouse_events(recorder, "mousePressed")) == 1
@@ -948,6 +951,7 @@ async def test_click_target_empty_point_counts_as_miss_after_reaim(
     assert "blocker_status=empty" in missed[0]
     assert "blocker_tag=none" in missed[0]
     assert "blocker_id=none" in missed[0]
+    assert "reaim_outcome=reprobed_missed" in missed[0]
     assert len(mouse_events(recorder, "mousePressed")) == 1
 
 
@@ -1006,9 +1010,92 @@ async def test_click_target_reaim_failure_keeps_original_point_and_marks_miss(
     assert "blocker_tag=div" in missed[0]
     assert "blocker_id=ov1" in missed[0]
     assert "dispatched_at_reaimed_point=false" in missed[0]
+    assert "reaim_outcome=bounds_error" in missed[0]
     # A lost re-aim must not re-probe nor move the cursor again; the press
     # keeps the original landing point.
     assert element.execute_script.await_count == 1
     (press_params,) = mouse_events(recorder, "mousePressed")
     assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
     assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
+
+
+@pytest.mark.asyncio
+async def test_click_target_reaim_dispatch_error_fails_open_at_original_point(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review round 1 (item 2): the re-aim move is a NEW CDP send. Its failure
+    # must degrade to the missed marker and the original landing point — the
+    # press/release that Base always dispatched cannot go missing behind an
+    # observation-only retry, and the login verdict cannot inherit a send
+    # error that never existed before the instrumentation.
+    owner, recorder, _ = make_owner(7)
+    element = scriptable(
+        [_blocked_shell("div", "ov1"), _hit_shell()],
+        [BUTTON_BOUNDS, SHIFTED_BUTTON_BOUNDS],
+    )
+    real_probe = owner._probe_click_target
+    real_dispatch = owner._dispatch_mouse
+    phase = {"after_first_probe": False}
+
+    async def tracking_probe(*args, **kwargs):
+        result = await real_probe(*args, **kwargs)
+        phase["after_first_probe"] = True
+        return result
+
+    async def failing_dispatch(event_type, x, y, **kwargs):
+        if phase["after_first_probe"] and event_type == "mouseMoved" and kwargs.get("buttons") == 0:
+            raise RuntimeError("CDP send failed mid-reaim")
+        return await real_dispatch(event_type, x, y, **kwargs)
+
+    monkeypatch.setattr(owner, "_probe_click_target", tracking_probe)
+    monkeypatch.setattr(owner, "_dispatch_mouse", failing_dispatch)
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)  # must not raise
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "reaim_outcome=dispatch_error" in missed[0]
+    assert "dispatched_at_reaimed_point=false" in missed[0]
+    # The FIRST probe's evidence survives the lost dispatch.
+    assert "blocker_tag=div" in missed[0]
+    assert "blocker_id=ov1" in missed[0]
+    assert element.execute_script.await_count == 1  # no re-probe happened
+    # Fail-open: press AND release still dispatch at the original point.
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    (release_params,) = mouse_events(recorder, "mouseReleased")
+    assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
+    assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
+    assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])
+
+
+@pytest.mark.asyncio
+async def test_click_target_unreadable_reprobe_keeps_first_evidence_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 1 (item 5a): when the second probe reads nothing, the
+    # marker still carries attempt=2 and the FIRST probe's blocker data while
+    # the press lands on the re-aimed point — ``reaim_outcome`` is what
+    # separates that reading from ``reprobed_missed`` (re-probe saw the
+    # blocker again). The provenance must stay readable from the log alone.
+    owner, recorder, _ = make_owner(7)
+    element = scriptable(
+        [_blocked_shell("div", "ov1"), "not-a-mapping"],
+        [BUTTON_BOUNDS, SHIFTED_BUTTON_BOUNDS],
+    )
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "attempt=2" in missed[0]
+    assert "reaim_outcome=probe_unreadable" in missed[0]
+    assert "dispatched_at_reaimed_point=true" in missed[0]
+    assert "blocker_tag=div" in missed[0]
+    assert "blocker_id=ov1" in missed[0]
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    center_x = SHIFTED_BUTTON_BOUNDS["x"] + SHIFTED_BUTTON_BOUNDS["width"] / 2
+    center_y = SHIFTED_BUTTON_BOUNDS["y"] + SHIFTED_BUTTON_BOUNDS["height"] / 2
+    assert abs(float(press_params["x"]) - center_x) <= 3.5
+    assert abs(float(press_params["y"]) - center_y) <= 3.5

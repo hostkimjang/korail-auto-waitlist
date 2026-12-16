@@ -209,6 +209,23 @@ class TestPrewarmRule:
         assert rule.status == script.STATUS_FIRE
         assert "auth_required" in rule.detail
 
+    def test_request_id_suffix_on_marker_lines_keeps_parsing(self, script: ModuleType) -> None:
+        # Review round 1 (item 4): adapter handler log lines now end with a
+        # trailing request_id for sidecar correlation. The marker prefix must
+        # stay byte-identical so the scanner counts suffixed lines exactly
+        # like plain ones (append-only format change).
+        moment = minutes_ago(3)
+        sent_id = "42b41ae2322242b18e98ec989d09a994"
+        suffixed = log_line(
+            moment, f"KORAIL login prewarm completed outcome=auth_required request_id={sent_id}"
+        )
+        verdict, events, malformed = evaluate_lines(script, [suffixed])
+        assert malformed == 0
+        assert len(events) == 1
+        rule = verdict.rule(script.RULE_PREWARM)
+        assert rule.status == script.STATUS_FIRE
+        assert "auth_required" in rule.detail
+
     def test_provider_runtime_prewarm_failed_marker_fires(self, script: ModuleType) -> None:
         line = log_line(
             minutes_ago(2),

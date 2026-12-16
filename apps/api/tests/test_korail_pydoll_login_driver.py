@@ -3504,3 +3504,140 @@ async def test_pre_click_attestation_error_is_recorded_and_click_still_dispatche
         "KORAIL login pre-click value attestation field=password result=preserved" in attestations
     )
     submit.assert_awaited_once()
+
+
+# --- review round 1 (card t_6af54778): item 1 budget cap + cleanup boundary,
+# item 3 forensic-slot preservation for observation-only reads ---
+
+
+@pytest.mark.asyncio
+async def test_post_click_snapshot_budget_caps_hung_renderer_and_preserves_owner_state(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review round 1 (item 1): pydoll bounds one CDP evaluate call, but the
+    # vendor-side response wait can reach ~60s; without a caller-side cap a
+    # hung renderer would hold ``return True`` that whole time while the owner
+    # window (armed before the click) expired first. The observation must be
+    # capped, demoted to its own marker, and leave the submission verdict and
+    # owner lifecycle untouched.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver.POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS",
+        0.05,
+    )
+
+    async def hang_forever(*args, **kwargs):
+        await asyncio.sleep(30)
+        return _snapshot_shell()
+
+    monkeypatch.setattr(driver, "_execute_script", hang_forever)
+    closes: list[int] = []
+    real_close = driver.close_submission_observer
+
+    async def counting_close():
+        closes.append(1)
+        return await real_close()
+
+    monkeypatch.setattr(driver, "close_submission_observer", counting_close)
+    caplog.set_level("INFO")
+    began = asyncio.get_running_loop().time()
+
+    assert await session._submit_login_form(_credential()) is True  # verdict preserved
+
+    elapsed = asyncio.get_running_loop().time() - began
+    assert elapsed < 5.0  # bounded: the hung evaluate cannot hold the return
+    snapshots = marker_messages(caplog, "post-click DOM snapshot")
+    assert len(snapshots) == 1
+    assert "result=unavailable reason=timeout" in snapshots[0]
+    # Owner lifecycle intact: exactly the pre-open close ran — the demoted
+    # observation neither closed the submission window nor re-armed it.
+    assert len(closes) == 1
+    assert driver._submission is not None
+
+
+@pytest.mark.asyncio
+async def test_post_click_snapshot_cancellation_still_closes_the_submission_observer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review round 1 (item 1): a cancellation landing during the snapshot
+    # observation must ride the SAME cleanup boundary as a failed dispatch —
+    # the BaseException handler closes the submission observer before it
+    # propagates. Before the fix the observation sat outside that boundary.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+    inside = asyncio.Event()
+
+    async def hang_until_cancelled(*args, **kwargs):
+        inside.set()
+        await asyncio.sleep(30)
+        return _snapshot_shell()
+
+    monkeypatch.setattr(driver, "_execute_script", hang_until_cancelled)
+    closed_while_observing: list[int] = []
+    real_close = driver.close_submission_observer
+    phase = {"observing": False}
+
+    async def counting_close():
+        if phase["observing"]:
+            closed_while_observing.append(1)
+        return await real_close()
+
+    monkeypatch.setattr(driver, "close_submission_observer", counting_close)
+
+    task = asyncio.create_task(session._submit_login_form(_credential()))
+    await asyncio.wait_for(inside.wait(), timeout=5)
+    phase["observing"] = True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert len(closed_while_observing) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_error_does_not_overwrite_gate_forensics(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review round 1 (item 3): the observation-only re-attestation reads with
+    # capture=False, so its evaluation error must NOT repoint the forensic
+    # slot the rejecting gate captured — a later unrelated failure observation
+    # would otherwise quote an input stage that never gated anything.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    gate_evidence = {
+        "failure_mode": "attestation_false",
+        "stage": "login_identity_attestation",
+        "selector": "sentinel-selector",
+    }
+    driver._pending_input_forensics = dict(gate_evidence)
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(
+            side_effect=[
+                _attestation_shell(True),  # identity clear gate
+                _attestation_shell(True),  # password clear gate
+                _attestation_shell(True),  # identity attestation
+                _attestation_shell(True),  # password attestation
+                RuntimeError("reload destroyed the context"),  # re-attestation error
+                _attestation_shell(True),  # password re-attestation still runs
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
+    assert driver._pending_input_forensics == gate_evidence  # slot preserved

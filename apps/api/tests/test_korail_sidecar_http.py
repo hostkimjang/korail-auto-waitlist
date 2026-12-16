@@ -787,3 +787,68 @@ def test_readiness_recovers_when_hold_storage_becomes_available(
         assert client.get("/readyz").status_code == 503
         store_available = True
         assert client.get("/readyz").status_code == 200
+
+
+def login_verify_payload() -> dict[str, object]:
+    return {"credential": reserve_once_payload()["credential"]}
+
+
+class LoginAckReservationClient:
+    def __init__(self) -> None:
+        self.verified: list[object] = []
+        self.prewarmed: list[object] = []
+
+    async def verify_credentials(self, credential: object) -> bool:
+        self.verified.append(credential)
+        return True
+
+    async def prewarm_credentials(self, credential: object) -> bool:
+        self.prewarmed.append(credential)
+        return True
+
+
+def test_login_handlers_bind_echo_and_log_the_sidecar_request_id(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 1 (item 4): the sidecar client sends X-Rail-Request-ID on
+    # both login endpoints; the adapter handlers now bind it exactly like the
+    # sibling endpoints do, so the response echoes the id and the adapter-side
+    # login log lines carry it — the observability catalog's join claim stops
+    # being one-sided. A missing header still gets a validated fresh id back.
+    reservation_client = LoginAckReservationClient()
+    app = compatibility_service.create_adapter_app(
+        token=TOKEN,
+        readiness_probe=ready_probe,
+        reservation_client=reservation_client,
+    )
+    request_id = "42b41ae2322242b18e98ec989d09a994"
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+
+    with caplog.at_level(logging.INFO), TestClient(app) as client:
+        verified = client.post(
+            "/v1/verify-login",
+            json=login_verify_payload(),
+            headers={**auth, REQUEST_ID_HEADER: request_id},
+        )
+        generated = client.post("/v1/verify-login", json=login_verify_payload(), headers=auth)
+        prewarmed = client.post(
+            "/v1/prewarm-login",
+            json=login_verify_payload(),
+            headers={**auth, REQUEST_ID_HEADER: request_id},
+        )
+
+    assert verified.status_code == 200
+    assert verified.headers[REQUEST_ID_HEADER] == request_id
+    assert generated.status_code == 200
+    generated_id = generated.headers[REQUEST_ID_HEADER]
+    assert validated_log_id(generated_id) == generated_id
+    assert prewarmed.status_code == 200
+    assert prewarmed.headers[REQUEST_ID_HEADER] == request_id
+
+    completed = "KORAIL login verification completed outcome=authenticated"
+    assert f"{completed} request_id={request_id}" in caplog.text
+    assert f"request_id={generated_id}" in caplog.text
+    prewarm_done = "KORAIL login prewarm completed outcome=authenticated"
+    assert f"{prewarm_done} request_id={request_id}" in caplog.text
+    assert len(reservation_client.verified) == 2
+    assert len(reservation_client.prewarmed) == 1

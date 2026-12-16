@@ -386,19 +386,33 @@ class HumanizedCredentialLoginInput:
             )
             return target
         # Blocked (or empty) at the aimed point: re-aim once against fresh
-        # bounds — the page may have shifted under the hover.
+        # bounds — the page may have shifted under the hover. Review round 1
+        # (item 2): the re-aim dispatch is a NEW CDP send, so it rides under
+        # the same capture contract as the re-read — a send failure there must
+        # not become the login failure Base never had (a lost press/release
+        # would contradict "every outcome keeps the click"); it fails open to
+        # the missed marker and the press keeps the original point.
         try:
             reaimed = self._landing_target(await element.get_bounds_using_js())
         except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
-            self._log_click_target_missed(first, reaimed=False)
+            self._log_click_target_missed(first, reaim_outcome="bounds_error")
             return target
-        await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
+        try:
+            await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
+        except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
+            self._log_click_target_missed(first, reaim_outcome="dispatch_error")
+            return target
         self._mouse_position = reaimed
         second = await self._probe_click_target(script_boundary, reaimed)
         if second is not None and second[0] == "hit":
             self._event_logger.info("KORAIL login click target check result=hit attempt=2")
             return reaimed
-        self._log_click_target_missed(second if second is not None else first, reaimed=True)
+        # ``reaim_outcome`` separates an unreadable re-probe (``probe_unreadable``:
+        # the marker then carries the FIRST probe's blocker data while the press
+        # still lands on the re-aimed point) from a re-probe that saw the blocker
+        # again (``reprobed_missed``: second probe's data) — review round 1 item 5a.
+        outcome = "probe_unreadable" if second is None else "reprobed_missed"
+        self._log_click_target_missed(first if second is None else second, reaim_outcome=outcome)
         return reaimed
 
     async def _probe_click_target(
@@ -417,15 +431,27 @@ class HumanizedCredentialLoginInput:
             return None
         return parse_click_target_probe(result)
 
-    def _log_click_target_missed(self, probe: tuple[str, str, str], *, reaimed: bool) -> None:
+    def _log_click_target_missed(self, probe: tuple[str, str, str], *, reaim_outcome: str) -> None:
+        """One closed-vocabulary outcome token per fail-open path (never free text).
+
+        ``reaim_outcome`` says how the re-aim ended — ``bounds_error`` and
+        ``dispatch_error`` keep the press at the ORIGINAL point, while
+        ``probe_unreadable`` and ``reprobed_missed`` land it on the re-aimed
+        one. The token is also where the blocker evidence comes from: an
+        unreadable re-probe leaves the FIRST probe's data in the marker (the
+        provenance distinction review round 1 item 5a asked for), and a
+        re-probe that read the blocker again contributes its own data.
+        """
+
         status, blocker_tag, blocker_id = probe
         self._event_logger.info(
             "KORAIL login click target missed attempt=2 blocker_status=%s "
-            "blocker_tag=%s blocker_id=%s dispatched_at_reaimed_point=%s",
+            "blocker_tag=%s blocker_id=%s dispatched_at_reaimed_point=%s reaim_outcome=%s",
             status,
             blocker_tag,
             blocker_id,
-            str(reaimed).lower(),
+            str(reaim_outcome in {"reprobed_missed", "probe_unreadable"}).lower(),
+            reaim_outcome,
         )
 
     async def _ambient_drift_to(self, element: Any) -> None:

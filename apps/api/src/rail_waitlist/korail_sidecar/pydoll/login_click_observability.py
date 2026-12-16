@@ -23,6 +23,7 @@ from collections.abc import Mapping
 __all__ = (
     "CLICK_TARGET_PROBE_SCRIPT",
     "CLICK_TARGET_PROBE_TIMEOUT_SECONDS",
+    "POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_SCRIPT",
     "POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS",
@@ -40,6 +41,15 @@ CLICK_TARGET_PROBE_TIMEOUT_SECONDS = 2.0
 # rendered whatever the press triggered (error text, dialog, overlay).
 POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS = 1.5
 POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS = 2000
+
+# Caller-side cap for the WHOLE snapshot observation — delay included
+# (review round 1 item 1): pydoll bounds one CDP evaluate call, but the
+# vendor-side response wait can reach ~60s and the owner window is armed
+# before the click, so the evidence must never outrun its own budget.
+# Exceeding the cap demotes to the ``unavailable reason=timeout`` marker
+# instead of holding the submission return hostage; sized as the delay
+# above plus a margin, inside the ~2-3s total the review asked for.
+POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS = 2.5
 
 # Element-scoped probe: pydoll binds ``this`` to the submit button. A hit is the
 # button itself or one of its descendants (an overlay child of the button is the

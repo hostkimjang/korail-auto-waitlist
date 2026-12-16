@@ -907,83 +907,106 @@ def create_adapter_app(
         request: KorailLoginVerifyRequest,
         response: Response,
         authorization: str | None = Header(default=None),
+        rail_request_id: str | None = Header(default=None, alias=REQUEST_ID_HEADER),
     ) -> KorailLoginVerifyResult:
-        response.headers["Cache-Control"] = "no-store"
-        expected = f"Bearer {app.state.token}"
-        if authorization is None or not hmac.compare_digest(authorization, expected):
-            raise HTTPException(401, "unauthorized", headers=NO_STORE_HEADERS)
-        if not app.state.readiness.ready:
-            raise HTTPException(503, "not_ready", headers=NO_STORE_HEADERS)
-        client = app.state.reservation_client
-        prewarm = getattr(client, "prewarm_credentials", None)
-        verify = getattr(client, "verify_credentials", None)
-        if client is None or (not callable(prewarm) and not callable(verify)):
-            raise HTTPException(503, "login_verification_not_ready", headers=NO_STORE_HEADERS)
+        # Card t_6af54778 (P2-2) + review round 1 item 4: bind the sidecar's
+        # correlation id exactly like the sibling endpoints do, so the
+        # adapter-side login log lines carry the same request_id the API-side
+        # provider_sidecar_request_* lines were logged with - the join the
+        # observability catalog promises stops being one-sided. The id is a
+        # validated UUIDv4 hex or a fresh one; raw client text never reaches
+        # the logs.
+        with bind_request_id(request_id_from_header(rail_request_id)) as request_id:
+            response_headers = {**NO_STORE_HEADERS, REQUEST_ID_HEADER: request_id}
+            response.headers.update(response_headers)
+            expected = f"Bearer {app.state.token}"
+            if authorization is None or not hmac.compare_digest(authorization, expected):
+                dependencies.logger.warning(
+                    "KORAIL adapter request rejected failure=unauthorized "
+                    "operation=verify_login request_id=%s",
+                    request_id,
+                )
+                raise HTTPException(401, "unauthorized", headers=response_headers)
+            if not app.state.readiness.ready:
+                raise HTTPException(503, "not_ready", headers=response_headers)
+            client = app.state.reservation_client
+            prewarm = getattr(client, "prewarm_credentials", None)
+            verify = getattr(client, "verify_credentials", None)
+            if client is None or (not callable(prewarm) and not callable(verify)):
+                raise HTTPException(503, "login_verification_not_ready", headers=response_headers)
 
-        from .pydoll.auth_contracts import KorailCredentialInput, KorailLoginMethod
+            from .pydoll.auth_contracts import KorailCredentialInput, KorailLoginMethod
 
-        credential = KorailCredentialInput(
-            login_id=request.credential.login_id.get_secret_value(),
-            password=request.credential.password.get_secret_value(),
-            version=request.credential.version,
-            login_method=KorailLoginMethod(request.credential.login_method),
-        )
-        verify_credential = cast(Callable[[object], Awaitable[bool]], verify or prewarm)
-        try:
-            authenticated = await verify_credential(credential)
-        except ProviderCooldownDeferred as error:
-            response.headers["Retry-After"] = str(error.retry_after_seconds)
-            return KorailLoginVerifyResult(
-                outcome="failed",
-                failure_kind="provider_cooldown",
-                cooldown_reason=error.reason,
-                retry_after_seconds=error.retry_after_seconds,
+            credential = KorailCredentialInput(
+                login_id=request.credential.login_id.get_secret_value(),
+                password=request.credential.password.get_secret_value(),
+                version=request.credential.version,
+                login_method=KorailLoginMethod(request.credential.login_method),
             )
-        except (BrowserRateLimited, BrowserProtectionDetected):
-            return KorailLoginVerifyResult(outcome="provider_blocked")
-        except PydollLoginResponseUnavailable as error:
-            response.headers["Retry-After"] = str(error.retry_after_seconds)
-            dependencies.logger.warning(
-                "KORAIL login submission unavailable at stage=%s state=%s failure=%s status=%s",
-                error.stage,
-                error.submission_state or "not_observed",
-                error.submission_failure or "none",
-                error.submission_status if error.submission_status is not None else "none",
+            verify_credential = cast(Callable[[object], Awaitable[bool]], verify or prewarm)
+            try:
+                authenticated = await verify_credential(credential)
+            except ProviderCooldownDeferred as error:
+                response.headers["Retry-After"] = str(error.retry_after_seconds)
+                return KorailLoginVerifyResult(
+                    outcome="failed",
+                    failure_kind="provider_cooldown",
+                    cooldown_reason=error.reason,
+                    retry_after_seconds=error.retry_after_seconds,
+                )
+            except (BrowserRateLimited, BrowserProtectionDetected):
+                return KorailLoginVerifyResult(outcome="provider_blocked")
+            except PydollLoginResponseUnavailable as error:
+                response.headers["Retry-After"] = str(error.retry_after_seconds)
+                dependencies.logger.warning(
+                    "KORAIL login submission unavailable at stage=%s state=%s failure=%s "
+                    "status=%s request_id=%s",
+                    error.stage,
+                    error.submission_state or "not_observed",
+                    error.submission_failure or "none",
+                    error.submission_status if error.submission_status is not None else "none",
+                    request_id,
+                )
+                return KorailLoginVerifyResult(
+                    outcome="failed",
+                    failure_kind=error.failure_kind,
+                    retry_after_seconds=error.retry_after_seconds,
+                )
+            except BrowserSourceUnavailable as error:
+                # Card t_6af54778 (P1-2), documented bypass: the no-request failure
+                # shape arrives here as a PLAIN BrowserSourceUnavailable (see
+                # pydoll/login_driver.py::_login_response_failure) and never matched
+                # auth_actor._authenticate's PydollLoginResponseUnavailable catch, so
+                # provider_cooldown.login_failed stays untouched for this branch —
+                # the outcome=failed below does not reach the admission counter.
+                # Kept as is on purpose (docs/OPERATIONS.md documents how to read
+                # it): wiring the counter would be a product behavior change that
+                # could suppress the next discriminating attempt.
+                # ``stage`` is a closed, code-owned diagnostic label. Keep credentials and
+                # third-party exception text out of logs while retaining an operable signal.
+                dependencies.logger.warning(
+                    "KORAIL login verification unavailable at stage=%s request_id=%s",
+                    error.stage,
+                    request_id,
+                )
+                if error.stage == "manual_login_required":
+                    return KorailLoginVerifyResult(outcome="auth_required")
+                return KorailLoginVerifyResult(outcome="failed")
+            except Exception:  # noqa: BLE001 -- external exception text may contain secrets.
+                dependencies.logger.error(
+                    "KORAIL login verification failed with a redacted backend error request_id=%s",
+                    request_id,
+                )
+                return KorailLoginVerifyResult(outcome="failed")
+            outcome: KorailLoginVerificationOutcomeValue = (
+                "authenticated" if authenticated else "auth_required"
             )
-            return KorailLoginVerifyResult(
-                outcome="failed",
-                failure_kind=error.failure_kind,
-                retry_after_seconds=error.retry_after_seconds,
+            dependencies.logger.info(
+                "KORAIL login verification completed outcome=%s request_id=%s",
+                outcome,
+                request_id,
             )
-        except BrowserSourceUnavailable as error:
-            # Card t_6af54778 (P1-2), documented bypass: the no-request failure
-            # shape arrives here as a PLAIN BrowserSourceUnavailable (see
-            # pydoll/login_driver.py::_login_response_failure) and never matched
-            # auth_actor._authenticate's PydollLoginResponseUnavailable catch, so
-            # provider_cooldown.login_failed stays untouched for this branch —
-            # the outcome=failed below does not reach the admission counter.
-            # Kept as is on purpose (docs/OPERATIONS.md documents how to read
-            # it): wiring the counter would be a product behavior change that
-            # could suppress the next discriminating attempt.
-            # ``stage`` is a closed, code-owned diagnostic label. Keep credentials and
-            # third-party exception text out of logs while retaining an operable signal.
-            dependencies.logger.warning(
-                "KORAIL login verification unavailable at stage=%s",
-                error.stage,
-            )
-            if error.stage == "manual_login_required":
-                return KorailLoginVerifyResult(outcome="auth_required")
-            return KorailLoginVerifyResult(outcome="failed")
-        except Exception:  # noqa: BLE001 -- external exception text may contain secrets.
-            dependencies.logger.error(
-                "KORAIL login verification failed with a redacted backend error"
-            )
-            return KorailLoginVerifyResult(outcome="failed")
-        outcome: KorailLoginVerificationOutcomeValue = (
-            "authenticated" if authenticated else "auth_required"
-        )
-        dependencies.logger.info("KORAIL login verification completed outcome=%s", outcome)
-        return KorailLoginVerifyResult(outcome=outcome)
+            return KorailLoginVerifyResult(outcome=outcome)
 
     @app.post(
         "/v1/prewarm-login",
@@ -994,35 +1017,53 @@ def create_adapter_app(
         request: KorailLoginVerifyRequest,
         response: Response,
         authorization: str | None = Header(default=None),
+        rail_request_id: str | None = Header(default=None, alias=REQUEST_ID_HEADER),
     ) -> KorailLoginVerifyResult:
-        response.headers.update(NO_STORE_HEADERS)
-        expected = f"Bearer {app.state.token}"
-        if authorization is None or not hmac.compare_digest(authorization, expected):
-            raise HTTPException(401, "unauthorized", headers=NO_STORE_HEADERS)
-        if not app.state.readiness.ready:
-            raise HTTPException(503, "not_ready", headers=NO_STORE_HEADERS)
-        client = app.state.reservation_client
-        prewarm = getattr(client, "prewarm_credentials", None)
-        if client is None or not callable(prewarm):
-            raise HTTPException(503, "login_prewarm_not_ready", headers=NO_STORE_HEADERS)
+        # Card t_6af54778 (P2-2) + review round 1 item 4: bind the sidecar's
+        # correlation id exactly like the sibling endpoints do, so the
+        # adapter-side login log lines carry the same request_id the API-side
+        # provider_sidecar_request_* lines were logged with - the join the
+        # observability catalog promises stops being one-sided. The id is a
+        # validated UUIDv4 hex or a fresh one; raw client text never reaches
+        # the logs.
+        with bind_request_id(request_id_from_header(rail_request_id)) as request_id:
+            response_headers = {**NO_STORE_HEADERS, REQUEST_ID_HEADER: request_id}
+            response.headers.update(response_headers)
+            expected = f"Bearer {app.state.token}"
+            if authorization is None or not hmac.compare_digest(authorization, expected):
+                dependencies.logger.warning(
+                    "KORAIL adapter request rejected failure=unauthorized "
+                    "operation=prewarm_login request_id=%s",
+                    request_id,
+                )
+                raise HTTPException(401, "unauthorized", headers=response_headers)
+            if not app.state.readiness.ready:
+                raise HTTPException(503, "not_ready", headers=response_headers)
+            client = app.state.reservation_client
+            prewarm = getattr(client, "prewarm_credentials", None)
+            if client is None or not callable(prewarm):
+                raise HTTPException(503, "login_prewarm_not_ready", headers=response_headers)
 
-        from .pydoll.auth_contracts import KorailCredentialInput, KorailLoginMethod
+            from .pydoll.auth_contracts import KorailCredentialInput, KorailLoginMethod
 
-        credential = KorailCredentialInput(
-            login_id=request.credential.login_id.get_secret_value(),
-            password=request.credential.password.get_secret_value(),
-            version=request.credential.version,
-            login_method=KorailLoginMethod(request.credential.login_method),
-        )
-        prewarm_credential = cast(Callable[[object], Awaitable[bool]], prewarm)
-        with observe_login_submission() as observation:
-            return await _run_prewarm_login(prewarm_credential, credential, observation, response)
+            credential = KorailCredentialInput(
+                login_id=request.credential.login_id.get_secret_value(),
+                password=request.credential.password.get_secret_value(),
+                version=request.credential.version,
+                login_method=KorailLoginMethod(request.credential.login_method),
+            )
+            prewarm_credential = cast(Callable[[object], Awaitable[bool]], prewarm)
+            with observe_login_submission() as observation:
+                return await _run_prewarm_login(
+                    prewarm_credential, credential, observation, response, request_id
+                )
 
     async def _run_prewarm_login(
         prewarm: Callable[[object], Awaitable[bool]],
         credential: object,
         observation: LoginSubmissionObservation,
         response: Response,
+        request_id: str,
     ) -> KorailLoginVerifyResult:
         try:
             authenticated = await prewarm(credential)
@@ -1044,11 +1085,13 @@ def create_adapter_app(
         except PydollLoginResponseUnavailable as error:
             response.headers["Retry-After"] = str(error.retry_after_seconds)
             dependencies.logger.warning(
-                "KORAIL login submission unavailable at stage=%s state=%s failure=%s status=%s",
+                "KORAIL login submission unavailable at stage=%s state=%s failure=%s "
+                "status=%s request_id=%s",
                 error.stage,
                 error.submission_state or "not_observed",
                 error.submission_failure or "none",
                 error.submission_status if error.submission_status is not None else "none",
+                request_id,
             )
             return KorailLoginVerifyResult(
                 outcome="failed",
@@ -1058,18 +1101,27 @@ def create_adapter_app(
         except BrowserSourceUnavailable as error:
             # Card t_6af54778 (P1-2): same documented admission-counter bypass as
             # /v1/verify-login — see the comment there and pydoll/login_driver.py.
-            dependencies.logger.warning("KORAIL login prewarm unavailable at stage=%s", error.stage)
+            dependencies.logger.warning(
+                "KORAIL login prewarm unavailable at stage=%s request_id=%s",
+                error.stage,
+                request_id,
+            )
             if error.stage == "manual_login_required":
                 return KorailLoginVerifyResult(
                     outcome="auth_required", submission_dispatched=observation.submission_dispatched
                 )
         except Exception:  # noqa: BLE001 -- external exception text may contain secrets.
-            dependencies.logger.error("KORAIL login prewarm failed with a redacted backend error")
+            dependencies.logger.error(
+                "KORAIL login prewarm failed with a redacted backend error request_id=%s",
+                request_id,
+            )
         else:
             outcome: KorailLoginVerificationOutcomeValue = (
                 "authenticated" if authenticated else "auth_required"
             )
-            dependencies.logger.info("KORAIL login prewarm completed outcome=%s", outcome)
+            dependencies.logger.info(
+                "KORAIL login prewarm completed outcome=%s request_id=%s", outcome, request_id
+            )
             return KorailLoginVerifyResult(
                 outcome=outcome, submission_dispatched=observation.submission_dispatched
             )

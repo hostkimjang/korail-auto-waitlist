@@ -21,11 +21,11 @@
 
 | 마커 | 발생 지점 | 의미 |
 | --- | --- | --- |
-| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:469` | 로그인 제출 실패 관찰(`failure_layer` 토큰 포함) |
-| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:1529` | 세션 프로브 판정(`authenticated`/`logged_out`/...) |
-| `KORAIL login prewarm completed outcome=` | `korail_sidecar/http.py:1061` | 사이드카 프리워밍 판정(`authenticated`/`auth_required`) |
-| `KORAIL login prewarm unavailable at stage=` | `korail_sidecar/http.py:1050` | 프리워밍 불가(stage 토큰) |
-| `KORAIL login prewarm failed with a redacted backend error` | `korail_sidecar/http.py:1056` | 프리워밍 백엔드 오류 |
+| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:491` | 로그인 제출 실패 관찰(`failure_layer` 토큰 포함) |
+| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:1710` | 세션 프로브 판정(`authenticated`/`logged_out`/...) |
+| `KORAIL login prewarm completed outcome=` | `korail_sidecar/http.py:1123` | 사이드카 프리워밍 판정(`authenticated`/`auth_required`) |
+| `KORAIL login prewarm unavailable at stage=` | `korail_sidecar/http.py:1105` | 프리워밍 불가(stage 토큰) |
+| `KORAIL login prewarm failed with a redacted backend error` | `korail_sidecar/http.py:1115` | 프리워밍 백엔드 오류 |
 | `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:785` | 프로바이더 런타임 프리워밍 판정(outcome enum) |
 | `Provider runtime prewarm failed provider=` | `provider_account_management/runtime.py:726` | 프로바이더 런타임 프리워밍 예외 |
 | `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:780` | 프리워밍 결과 영속화 실패 |

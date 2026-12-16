@@ -1,0 +1,223 @@
+"""Card t_6af54778 contract pins: observability parsers, marker catalog, and docs.
+
+Three layers, each one a regression guard for the next production login attempt
+that has to double as discrimination material:
+
+1. the pure parser/sanitizer contracts of ``login_click_observability`` —
+   markers may only ever carry booleans, counts, and closed tokens;
+2. the marker catalog document that operations reads after an attempt;
+3. the documented admission-counter bypass notes at the two code sites and in
+   OPERATIONS.md/CHECKLIST.md (P1-2 was decided as documentation, not wiring).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
+    CLICK_TARGET_PROBE_SCRIPT,
+    POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
+    POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+    parse_click_target_probe,
+    parse_post_click_dom_snapshot,
+    sanitize_log_token,
+)
+
+API_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = API_ROOT.parents[1]
+MARKERS_DOC = REPO_ROOT / "docs" / "OBSERVABILITY_MARKERS.md"
+OPERATIONS_DOC = REPO_ROOT / "docs" / "OPERATIONS.md"
+CHECKLIST_DOC = REPO_ROOT / "CHECKLIST.md"
+DRIVER_SRC = API_ROOT / "src" / "rail_waitlist" / "korail_sidecar" / "pydoll" / "login_driver.py"
+HUMANIZATION_SRC = (
+    API_ROOT / "src" / "rail_waitlist" / "korail_sidecar" / "pydoll" / "login_input_humanization.py"
+)
+HTTP_SRC = API_ROOT / "src" / "rail_waitlist" / "korail_sidecar" / "http.py"
+CLIENT_SRC = API_ROOT / "src" / "rail_waitlist" / "korail_sidecar" / "client.py"
+
+
+# The verification image mounts only the API source and tests, so the
+# repository-level documents this contract reads are host-only; inside the
+# container they skip instead of failing (the host run covers them).
+requires_repo_docs = pytest.mark.skipif(
+    not (MARKERS_DOC.exists() and OPERATIONS_DOC.exists() and CHECKLIST_DOC.exists()),
+    reason="repository docs are not mounted in the API test image (host-only contract)",
+)
+
+
+def _shell(value: object) -> dict[str, object]:
+    return {"result": {"result": {"value": value}}}
+
+
+# --- parser contracts -------------------------------------------------------
+
+
+def test_click_target_probe_parses_hit_and_empty_statuses() -> None:
+    assert parse_click_target_probe(_shell({"status": "hit"})) == ("hit", "-", "-")
+    assert parse_click_target_probe(_shell({"status": "empty"})) == (
+        "empty",
+        "none",
+        "none",
+    )
+
+
+def test_click_target_probe_sanitizes_blocker_identifiers() -> None:
+    assert parse_click_target_probe(
+        _shell({"status": "blocked", "tag": "Span", "id": "consent-overlay"})
+    ) == ("blocked", "span", "consent-overlay")
+    # Free-form id text collapses to the closed ``other`` token; a missing tag
+    # reads as ``none``. Values never survive into the tuple.
+    assert parse_click_target_probe(
+        _shell({"status": "blocked", "tag": None, "id": "Ov Two! 9"})
+    ) == ("blocked", "none", "other")
+
+
+def test_click_target_probe_unreadable_shapes_return_none() -> None:
+    assert parse_click_target_probe(None) is None
+    assert parse_click_target_probe("not-a-mapping") is None
+    assert parse_click_target_probe(_shell(None)) is None
+    assert parse_click_target_probe(_shell({"status": "weird"})) is None
+    assert parse_click_target_probe(_shell({"status": "blocked"})) == (
+        "blocked",
+        "none",
+        "none",
+    )
+
+
+def test_sanitize_log_token_contract() -> None:
+    assert sanitize_log_token(None) == "none"
+    assert sanitize_log_token(7) == "none"
+    assert sanitize_log_token("") == "other"
+    assert sanitize_log_token("INPUT") == "input"
+    assert sanitize_log_token("a" * 40) == "a" * 40
+    assert sanitize_log_token("a" * 41) == "other"
+    assert sanitize_log_token("has space") == "other"
+    assert sanitize_log_token("한글") == "other"
+
+
+def test_snapshot_parser_is_strict_about_booleans() -> None:
+    parsed = parse_post_click_dom_snapshot(
+        _shell(
+            {
+                "form_present": True,
+                "error_text_present": False,
+                "dialog_present": False,
+                "overlay_present": True,
+                "active_element_tag": "Body",
+            }
+        )
+    )
+    assert parsed == {
+        "form_present": True,
+        "error_text_present": False,
+        "dialog_present": False,
+        "overlay_present": True,
+        "active_element_tag": "body",
+    }
+    # A null active element is readable ("none"), everything else must be a
+    # real boolean or the snapshot reads as unreadable drift.
+    assert (
+        parse_post_click_dom_snapshot(
+            _shell(
+                {
+                    "form_present": False,
+                    "error_text_present": True,
+                    "dialog_present": True,
+                    "overlay_present": False,
+                    "active_element_tag": None,
+                }
+            )
+        )
+        is not None
+    )
+    for bad_flag in ("true", 1, None, []):
+        assert (
+            parse_post_click_dom_snapshot(
+                _shell(
+                    {
+                        "form_present": bad_flag,
+                        "error_text_present": False,
+                        "dialog_present": False,
+                        "overlay_present": False,
+                        "active_element_tag": "input",
+                    }
+                )
+            )
+            is None
+        ), bad_flag
+    # Missing keys are drift too.
+    assert parse_post_click_dom_snapshot(_shell({"form_present": True})) is None
+    assert parse_post_click_dom_snapshot(None) is None
+
+
+def test_probe_scripts_keep_the_non_sensitive_shape() -> None:
+    # The click-target probe never touches field values; the snapshot script
+    # reads structure only (its ``password`` mention is the input selector,
+    # not a value read) and neither script touches storage or the URL bar.
+    assert "password" not in CLICK_TARGET_PROBE_SCRIPT.lower()
+    for script in (CLICK_TARGET_PROBE_SCRIPT, POST_CLICK_DOM_SNAPSHOT_SCRIPT):
+        assert "localStorage" not in script
+        assert "location." not in script
+    assert POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS > 0
+    assert "elementFromPoint" in CLICK_TARGET_PROBE_SCRIPT
+
+
+# --- documentation and source contracts -------------------------------------
+
+
+@requires_repo_docs
+def test_marker_catalog_documents_every_emitted_marker() -> None:
+    text = MARKERS_DOC.read_text(encoding="utf-8")
+    for needle in (
+        "click target check result=hit",
+        "click target missed",
+        "click target probe skipped",
+        "pre-click value attestation",
+        "post-click DOM snapshot",
+        "provider_sidecar_request_",
+        # Discrimination material for the t_7359451a timeline branches.
+        "t_7359451a",
+        "H-A(b)",
+        "H-B",
+        "H-C",
+        "H-D",
+        "H-E",
+        # P0-2 defers to the 계측① implementation; firing stays approval-gated.
+        "P0-2",
+        "login_submission_raw_capture",
+        "98e7b2d",
+        "사용자 승인",
+    ):
+        assert needle in text, needle
+
+
+@requires_repo_docs
+def test_operations_documents_no_access_log_and_counter_bypass_reading() -> None:
+    text = OPERATIONS_DOC.read_text(encoding="utf-8")
+    assert "--no-access-log" in text
+    assert "Caddy" in text
+    assert "OBSERVABILITY_MARKERS.md" in text
+    assert "P1-2" in text
+    assert "provider_sidecar_request_started" in text
+
+
+@requires_repo_docs
+def test_checklist_carries_the_card_entry_and_followup() -> None:
+    text = CHECKLIST_DOC.read_text(encoding="utf-8")
+    assert "t_6af54778" in text
+    assert "OBSERVABILITY_MARKERS.md" in text
+
+
+def test_admission_bypass_comments_exist_at_both_code_sites() -> None:
+    driver_text = DRIVER_SRC.read_text(encoding="utf-8")
+    http_text = HTTP_SRC.read_text(encoding="utf-8")
+    humanization_text = HUMANIZATION_SRC.read_text(encoding="utf-8")
+    client_text = CLIENT_SRC.read_text(encoding="utf-8")
+    assert "DOCUMENTED BYPASS" in driver_text
+    assert "t_6af54778 (P1-2)" in http_text
+    assert http_text.count("t_6af54778 (P1-2)") == 2
+    # The instrumentation-only contract is stated where the probes live.
+    assert "t_6af54778 (P0-1)" in humanization_text
+    assert "t_6af54778 (P2-2)" in client_text

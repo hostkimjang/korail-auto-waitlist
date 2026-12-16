@@ -183,6 +183,9 @@ async def test_activation_brings_tab_front_before_input_and_again_before_attesta
 
     # One activation before the form is touched at all, and one more after the
     # typing and before the value gate that failed in production.
+    # Card t_6af54778 (P1-1): the two trailing attest pairs after the value
+    # gate are the observation-only pre-click re-attestation — one per field —
+    # and they add no tab activation of their own.
     assert events == [
         "activate",
         "attest:identity",
@@ -190,6 +193,8 @@ async def test_activation_brings_tab_front_before_input_and_again_before_attesta
         "attest:password",
         "type:password",
         "activate",
+        "attest:identity",
+        "attest:password",
         "attest:identity",
         "attest:password",
         "click",

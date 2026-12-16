@@ -38,6 +38,11 @@ from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as page_for
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as observation_module
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
 from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import stack_stealth_probe_source
+from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
+    POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
+    POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+    POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+)
 from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import (
     LoginRequestDiagnostic,
@@ -421,6 +426,10 @@ def prepare_observed_login(
         ),
     )
     monkeypatch.setattr(session, "_confirm_authenticated_search", AsyncMock(return_value=True))
+    # Card t_6af54778 (P0-3): the post-click snapshot delay rides the
+    # evidence-only sleep seam; pin it here so no fixture test ever waits the
+    # real seconds and no existing tick-calibrated clock seam is consumed.
+    session._login_driver._evidence_sleep = AsyncMock()
     return session, tab, submit
 
 
@@ -3250,3 +3259,248 @@ async def test_window_line_counts_probes_and_keeps_terminal_behavior(
     ]
     assert len(terminals) == 1
     assert "outcome=auth_required" in terminals[0]
+# --- card t_6af54778 (P0-3 / P1-1): post-click DOM snapshot + pre-click re-attestation ---
+# The deployed failure left one blind window between the dispatched click and
+# the terminal observation: whether the page still showed the login form, an
+# error text, or a blocking dialog after the press. These markers keep booleans
+# only — never values — so the next attempt can be classified without secrets.
+
+
+def _snapshot_shell(**overrides: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "form_present": True,
+        "error_text_present": False,
+        "dialog_present": False,
+        "overlay_present": True,
+        "active_element_tag": "input",
+    }
+    value.update(overrides)
+    return {"result": {"result": {"value": value}}}
+
+
+def _attestation_shell(preserved: bool) -> dict[str, object]:
+    return {"result": {"result": {"value": preserved}}}
+
+
+def marker_messages(caplog: pytest.LogCaptureFixture, needle: str) -> list[str]:
+    return [record.getMessage() for record in caplog.records if needle in record.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_post_click_dom_snapshot_marks_booleans_only(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+    delays: list[float] = []
+
+    async def record_evidence_sleep(seconds: float) -> None:
+        delays.append(seconds)
+
+    monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
+    execute_script = AsyncMock(return_value=_snapshot_shell())
+    monkeypatch.setattr(driver, "_execute_script", execute_script)
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    # The delay rides the evidence-only seam, once, at the cataloged constant.
+    assert delays == [POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS]
+    snapshots = marker_messages(caplog, "post-click DOM snapshot")
+    assert len(snapshots) == 1
+    assert "result=observed" in snapshots[0]
+    assert "form_present=true" in snapshots[0]
+    assert "error_text_present=false" in snapshots[0]
+    assert "dialog_present=false" in snapshots[0]
+    assert "overlay_present=true" in snapshots[0]
+    assert "active_element_tag=input" in snapshots[0]
+    # One document-level probe with the cataloged script and bounded timeout.
+    assert execute_script.await_count == 1
+    probe_call = execute_script.await_args
+    assert probe_call is not None
+    assert probe_call.args[0] == POST_CLICK_DOM_SNAPSHOT_SCRIPT
+    assert probe_call.kwargs == {
+        "return_by_value": True,
+        "await_promise": False,
+        "timeout": POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+    }
+    # Boolean contract: credential values never enter the marker line.
+    for private in ("fixture-account", "fixture-password"):
+        assert private not in snapshots[0]
+
+
+@pytest.mark.asyncio
+async def test_post_click_snapshot_unavailable_degrades_to_marker(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+
+    async def record_evidence_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
+    monkeypatch.setattr(
+        driver,
+        "_execute_script",
+        AsyncMock(side_effect=RuntimeError("execution context destroyed")),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    snapshots = marker_messages(caplog, "post-click DOM snapshot")
+    assert len(snapshots) == 1
+    assert "result=unavailable" in snapshots[0]
+
+
+@pytest.mark.asyncio
+async def test_post_click_snapshot_unreadable_payload_degrades_to_marker(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+
+    async def record_evidence_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
+    monkeypatch.setattr(
+        driver, "_execute_script", AsyncMock(return_value={"result": "not-a-mapping"})
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    snapshots = marker_messages(caplog, "post-click DOM snapshot")
+    assert len(snapshots) == 1
+    assert "result=unreadable" in snapshots[0]
+
+
+@pytest.mark.asyncio
+async def test_post_click_snapshot_delay_never_consumes_injected_sleep_seam(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The product dwell/pacing sleeps stay on their injected seams; the
+    # observation delay must never masquerade as one of them.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    submit.side_effect = tab.request
+    driver = session._login_driver
+    sleep_spy = AsyncMock()
+    monkeypatch.setattr(driver, "_sleep", sleep_spy)
+    evidence_delays: list[float] = []
+
+    async def record_evidence_sleep(seconds: float) -> None:
+        evidence_delays.append(seconds)
+
+    monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
+    monkeypatch.setattr(driver, "_execute_script", AsyncMock(return_value=_snapshot_shell()))
+
+    assert await session._submit_login_form(_credential()) is True
+
+    assert evidence_delays == [POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS]
+    assert all(
+        awaited.args[0] != POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS
+        for awaited in sleep_spy.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_pre_click_value_attestation_records_preserved_for_both_fields(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = sorted(marker_messages(caplog, "pre-click value attestation"))
+    assert attestations == sorted(
+        [
+            "KORAIL login pre-click value attestation field=identity result=preserved",
+            "KORAIL login pre-click value attestation field=password result=preserved",
+        ]
+    )
+    # Observation never refuses the click.
+    submit.assert_awaited_once()
+    for private in ("fixture-account", "fixture-password"):
+        assert all(private not in message for message in attestations)
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_cleared_is_recorded_and_click_still_dispatches(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(
+            side_effect=[
+                _attestation_shell(True),  # identity clear gate
+                _attestation_shell(True),  # password clear gate
+                _attestation_shell(True),  # identity attestation
+                _attestation_shell(True),  # password attestation
+                _attestation_shell(True),  # pre-click re-attestation: identity kept
+                _attestation_shell(False),  # pre-click re-attestation: password cleared
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    assert (
+        "KORAIL login pre-click value attestation field=identity result=preserved" in attestations
+    )
+    assert "KORAIL login pre-click value attestation field=password result=cleared" in attestations
+    submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_error_is_recorded_and_click_still_dispatches(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(
+            side_effect=[
+                _attestation_shell(True),  # identity clear gate
+                _attestation_shell(True),  # password clear gate
+                _attestation_shell(True),  # identity attestation
+                _attestation_shell(True),  # password attestation
+                RuntimeError("reload destroyed the context"),  # re-attestation error
+                _attestation_shell(True),  # password re-attestation still runs
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
+    assert (
+        "KORAIL login pre-click value attestation field=password result=preserved" in attestations
+    )
+    submit.assert_awaited_once()

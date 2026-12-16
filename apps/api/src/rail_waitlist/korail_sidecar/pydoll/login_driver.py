@@ -29,6 +29,12 @@ from .dynpath_install_forensics import (
     DynpathAssetJournal,
     capture_dynpath_install_forensics,
 )
+from .login_click_observability import (
+    POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
+    POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+    POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+    parse_post_click_dom_snapshot,
+)
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
 from .login_protection_capture import capture_login_protection_screenshot
 from .login_transport_unwrap import unwrap_vendor_transport
@@ -350,6 +356,12 @@ class PydollLoginDomDriver:
         # evidence bookkeeping must never consume those ticks. The composition root
         # injects time.monotonic, which makes the two domains identical in production.
         self._evidence_monotonic: Callable[[], float] = time.monotonic
+        # Evidence-only sleep sibling of that clock domain (card t_6af54778):
+        # the post-click snapshot delay must never consume the injected
+        # ``sleep`` seam whose call sequence existing fixtures calibrate with
+        # tick iterators. The composition root keeps the default; test fixtures
+        # rebind this attribute directly instead of widening the constructor.
+        self._evidence_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
         self._capture_protection_screenshot = (
             capture_protection_screenshot or self._capture_current_login_page
         )
@@ -983,6 +995,20 @@ class PydollLoginDomDriver:
                 self._execute_script,
                 event_logger=self._event_logger,
             )
+        # Card t_6af54778 (P1-1): re-attest both values after the dwell and
+        # immediately before the observer opens, so an input cleared mid-dwell
+        # (hypothesis H-C) reads off one closed-token log line. The original
+        # fail-closed gate stays the only authority that can refuse this
+        # submission — a second refusing gate would be a product change, and
+        # this card is instrumentation only: a ``cleared`` verdict is recorded
+        # and the click proceeds either way.
+        await self._reattest_input_before_click(
+            login_id,
+            password,
+            identity_selector,
+            password_selector,
+            credential,
+        )
         await self.close_submission_observer()
         context = self._observe_submission()
         submission = await self._port._login_step("login_response", context.__aenter__())
@@ -1006,6 +1032,7 @@ class PydollLoginDomDriver:
             self._log_observation_window(window)
             await self.close_submission_observer()
             raise
+        await self._observe_post_click_dom_snapshot()
         return True
 
     async def _require_input_value(
@@ -1023,6 +1050,90 @@ class PydollLoginDomDriver:
             control, selector, expected, stage, report_positions=report_positions
         ):
             raise BrowserSourceUnavailable(stage)
+
+    async def _reattest_input_before_click(
+        self,
+        login_id: Any,
+        password_element: Any,
+        identity_selector: str,
+        password_selector: str,
+        credential: KorailCredentialInput,
+    ) -> None:
+        """Card t_6af54778 (P1-1): one bool re-attestation of both values.
+
+        Hypothesis H-C says the pre-submit dwell can lose typed input; the
+        original fail-closed gate attests BEFORE the dwell and nothing attests
+        after it. This second reading closes that observation gap with the same
+        value-comparing script and a closed verdict token — never the value —
+        and stays pure evidence: a ``cleared`` verdict is logged and the click
+        proceeds, because a second refusing gate would be a product change this
+        instrumentation-only card forbids (the single-retype recovery above
+        remains the only repair path). An evaluation error marks the forensics
+        slot with this stage and still clicks — observation never refuses.
+        """
+
+        for field, control, selector, expected in (
+            ("identity", login_id, identity_selector, credential.login_id),
+            ("password", password_element, password_selector, credential.password),
+        ):
+            try:
+                preserved = await self._attest_input_value(
+                    control,
+                    selector,
+                    expected,
+                    "pre_click_value_attestation",
+                    capture=False,
+                )
+            except Exception:  # noqa: BLE001 -- observation never refuses the submission.
+                self._event_logger.info(
+                    "KORAIL login pre-click value attestation field=%s result=error",
+                    field,
+                )
+                continue
+            self._event_logger.info(
+                "KORAIL login pre-click value attestation field=%s result=%s",
+                field,
+                "preserved" if preserved else "cleared",
+            )
+
+    async def _observe_post_click_dom_snapshot(self) -> None:
+        """Card t_6af54778 (P0-3): one post-click DOM state marker.
+
+        Booleans and the active element tag only — the harness proved wire
+        reachability from the same site while its post-click probes showed the
+        form state, and the deployed failure (click dispatched, zero credential
+        POSTs inside the owner window) needs those facts from the production
+        path to separate a dead click target from a page that reacted without
+        firing the request. The delay rides the evidence-only sleep seam so the
+        injected monotonic/sleep test clocks are never consumed, and every
+        failure mode degrades to a marker — the submission verdict is untouched.
+        """
+
+        await self._evidence_sleep(POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS)
+        try:
+            result = await self._execute_script(
+                POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+                return_by_value=True,
+                await_promise=False,
+                timeout=POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+            )
+        except Exception:  # noqa: BLE001 -- evidence logging never changes the verdict.
+            self._event_logger.info("KORAIL login post-click DOM snapshot result=unavailable")
+            return
+        snapshot = parse_post_click_dom_snapshot(result)
+        if snapshot is None:
+            self._event_logger.info("KORAIL login post-click DOM snapshot result=unreadable")
+            return
+        self._event_logger.info(
+            "KORAIL login post-click DOM snapshot result=observed "
+            "form_present=%s error_text_present=%s dialog_present=%s "
+            "overlay_present=%s active_element_tag=%s",
+            str(bool(snapshot["form_present"])).lower(),
+            str(bool(snapshot["error_text_present"])).lower(),
+            str(bool(snapshot["dialog_present"])).lower(),
+            str(bool(snapshot["overlay_present"])).lower(),
+            snapshot["active_element_tag"],
+        )
 
     async def _attest_input_value(
         self,
@@ -1487,6 +1598,16 @@ class PydollLoginDomDriver:
             and owner.authentication_verification_mode() == verification_mode
         )
 
+    # Card t_6af54778 (P1-2) — DOCUMENTED BYPASS, decided deliberately: when the
+    # owner snapshot never observed a submission response (the deployed
+    # requests=[] failure shape), this returns a plain BrowserSourceUnavailable,
+    # which does NOT match auth_actor._authenticate's PydollLoginResponseUnavailable
+    # catch — the only branch that calls provider_cooldown.login_failed. So
+    # user-facing verify-login failures in the no-request shape intentionally
+    # leave the admission counter untouched; docs/OPERATIONS.md documents how to
+    # read that gap. Wiring the counter here would be a product behavior change
+    # (cooldown accumulation could suppress the next discriminating attempt) and
+    # is a follow-up candidate after the hypotheses are settled.
     @staticmethod
     def _login_response_failure(
         submission: _submission_owner.LoginSubmissionSnapshot | None,

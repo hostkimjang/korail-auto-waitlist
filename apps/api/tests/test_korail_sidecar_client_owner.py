@@ -1050,3 +1050,133 @@ async def test_sidecar_query_deferral_preserves_retry_without_opening_another_ho
     assert failure.value.provider_deferred
     assert failure.value.cooldown_scope == "provider"
     assert failure.value.retry_after_seconds == 1
+
+
+# --- card t_6af54778 (P2-2): passive correlation for the login requests ---
+# The deployed investigation lost hours reconstructing when a verify/prewarm
+# login call started and ended: _login_request logged nothing while the API
+# container runs without access logs. These tests pin the same closed
+# lifecycle contract confirm_reservation already carries — one started line,
+# one terminal line, the request id on the wire, and no credential values.
+
+LOGIN_FIXTURE_CREDENTIAL = KorailCredentialRequest(
+    login_method="membership_number",
+    login_id="membership-secret",
+    password="password-secret",
+    version="credential:7",
+)
+
+
+def login_transport_request() -> owner.KorailLoginVerifyRequest:
+    return owner.KorailLoginVerifyRequest(credential=LOGIN_FIXTURE_CREDENTIAL)
+
+
+def login_lifecycle_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if "event=provider_sidecar_request_" in record.getMessage()
+    ]
+
+
+async def test_login_transport_logs_passive_correlated_lifecycle(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    request_id = "11111111111141118111111111111111"
+    client = FakeHttpClient(FakeResponse(200, {"outcome": "authenticated"}))
+    transport = transport_with(client)
+
+    with caplog.at_level(logging.INFO), bind_request_id(request_id):
+        result = await transport.verify_login(login_transport_request())
+
+    assert result.outcome == "authenticated"
+    assert client.request_headers == [{REQUEST_ID_HEADER: request_id}]
+    lifecycle = login_lifecycle_messages(caplog)
+    assert len(lifecycle) == 2
+    assert "event=provider_sidecar_request_started" in lifecycle[0]
+    assert "operation=verify_login " in lifecycle[0]
+    assert f"request_id={request_id}" in lifecycle[0]
+    assert "event=provider_sidecar_request_completed" in lifecycle[1]
+    assert "operation=verify_login " in lifecycle[1]
+    assert "outcome=completed terminal_outcome=authenticated" in lifecycle[1]
+    # The credential values stay inside the POST body, never in the log lines.
+    assert "membership-secret" not in caplog.text
+    assert "password-secret" not in caplog.text
+
+
+async def test_login_transport_prewarm_uses_its_own_operation_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    request_id = "22222222222242228222222222222222"
+    client = FakeHttpClient(FakeResponse(200, {"outcome": "auth_required"}))
+    transport = transport_with(client)
+
+    with caplog.at_level(logging.INFO), bind_request_id(request_id):
+        await transport.prewarm_login(login_transport_request())
+
+    assert client.requests[0][1] == "/v1/prewarm-login"
+    lifecycle = login_lifecycle_messages(caplog)
+    assert len(lifecycle) == 2
+    assert all("operation=prewarm_login " in message for message in lifecycle)
+    assert "terminal_outcome=auth_required" in lifecycle[1]
+
+
+@pytest.mark.parametrize(
+    ("response", "error", "expected_outcome", "expected_status"),
+    [
+        (FakeResponse(429, {}), None, "rate_limited", "status_code=429"),
+        (FakeResponse(403, {}), None, "provider_blocked", "status_code=403"),
+        (FakeResponse(500, {}), None, "http_status", "status_code=500"),
+        (None, httpx2.ReadTimeout("slow"), "timeout", None),
+        (None, httpx2.ConnectError("offline"), "transport_error", None),
+        (FakeResponse(200, {}), None, "validation_error", None),
+    ],
+)
+async def test_login_transport_failure_branches_log_closed_outcomes(
+    response: FakeResponse | None,
+    error: Exception | None,
+    expected_outcome: str,
+    expected_status: str | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    request_id = "33333333333343338333333333333333"
+    client = FakeHttpClient(response, error=error)
+    transport = transport_with(client)
+
+    with caplog.at_level(logging.WARNING), bind_request_id(request_id):
+        with pytest.raises(owner._AdapterFailure):
+            await transport.verify_login(login_transport_request())
+
+    lifecycle = login_lifecycle_messages(caplog)
+    failures = [message for message in lifecycle if "request failed" in message]
+    assert len(failures) == 1, lifecycle
+    assert f"outcome={expected_outcome}" in failures[0]
+    assert f"request_id={request_id}" in failures[0]
+    if expected_status is not None:
+        assert expected_status in failures[0]
+    # A failed call never emits the completed line, and never leaks values.
+    assert not any("request completed" in message for message in lifecycle)
+    assert "membership-secret" not in caplog.text
+    assert "password-secret" not in caplog.text
+
+
+async def test_login_transport_generates_fresh_ids_without_ambient_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generated_ids = iter(
+        (
+            "11111111111141118111111111111111",
+            "22222222222242228222222222222222",
+        )
+    )
+    monkeypatch.setattr(owner, "new_log_id", lambda: next(generated_ids))
+    first_client = FakeHttpClient(FakeResponse(200, {"outcome": "authenticated"}))
+    second_client = FakeHttpClient(FakeResponse(200, {"outcome": "authenticated"}))
+
+    await transport_with(first_client).verify_login(login_transport_request())
+    await transport_with(second_client).prewarm_login(login_transport_request())
+
+    all_headers = (*first_client.request_headers, *second_client.request_headers)
+    sent_ids = [headers[REQUEST_ID_HEADER] for headers in all_headers]
+    assert sent_ids == ["11111111111141118111111111111111", "22222222222242228222222222222222"]
+    assert all(validated_log_id(sent_id) == sent_id for sent_id in sent_ids)

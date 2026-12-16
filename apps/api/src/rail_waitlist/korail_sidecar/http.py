@@ -956,6 +956,15 @@ def create_adapter_app(
                 retry_after_seconds=error.retry_after_seconds,
             )
         except BrowserSourceUnavailable as error:
+            # Card t_6af54778 (P1-2), documented bypass: the no-request failure
+            # shape arrives here as a PLAIN BrowserSourceUnavailable (see
+            # pydoll/login_driver.py::_login_response_failure) and never matched
+            # auth_actor._authenticate's PydollLoginResponseUnavailable catch, so
+            # provider_cooldown.login_failed stays untouched for this branch —
+            # the outcome=failed below does not reach the admission counter.
+            # Kept as is on purpose (docs/OPERATIONS.md documents how to read
+            # it): wiring the counter would be a product behavior change that
+            # could suppress the next discriminating attempt.
             # ``stage`` is a closed, code-owned diagnostic label. Keep credentials and
             # third-party exception text out of logs while retaining an operable signal.
             dependencies.logger.warning(
@@ -1047,6 +1056,8 @@ def create_adapter_app(
                 retry_after_seconds=error.retry_after_seconds,
             )
         except BrowserSourceUnavailable as error:
+            # Card t_6af54778 (P1-2): same documented admission-counter bypass as
+            # /v1/verify-login — see the comment there and pydoll/login_driver.py.
             dependencies.logger.warning("KORAIL login prewarm unavailable at stage=%s", error.stage)
             if error.stage == "manual_login_required":
                 return KorailLoginVerifyResult(

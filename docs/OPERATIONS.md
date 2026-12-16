@@ -2488,6 +2488,37 @@ attempt의 비공개 좌석 상관 근거, watch 전체 row lock과 결제 근�
 - 비밀번호, 쿠키, 토큰
 - live trace, HAR, 브라우저 저장 상태
 
+### 로그인 제출 관측 마커 (t_6af54778)
+
+다음 운영 로그인 시도를 판별 자료로 남기기 위한 관측 마커(클릭 적중 프로브,
+클릭 직후 DOM 구조 스냅샷, 클릭 직전 입력 재증빙, 사이드카 로그인 호출 상관
+로그)의 형식·출처·분기 판별 결정 테이블은
+[관측 마커 카탈로그](OBSERVABILITY_MARKERS.md)에 고정했다. 마커는 관측 전용이며
+제품 동작(제출 로직·재시도 정책·어드미션 판단)을 바꾸지 않는다.
+
+- **API 컨테이너 접근 로그는 끄는 구성을 유지한다.** uvicorn은 `--no-access-log`로
+  뜬다(`compose.yml`의 api command, `apps/api/Dockerfile` CMD). HTTP 요청 줄의
+  권위 기록원은 Caddy 리버스 프록시이고, API 컨테이너의 애플리케이션 이벤트는
+  파일 로그(`/logs/api/current.log*`)가 기록한다(위 "로그와 상태 확인" 단락과
+  같은 기준). 로그인 시도 상관 분석은 uvicorn 접근 로그에 의존하지 않고
+  `provider_sidecar_request_started|failed|completed`(operation=`verify_login|prewarm_login`,
+  `request_id`) 파일 로그 축을 사용한다 — 이 축은 어댑터 측 로그인 마커와 같은
+  시도의 양쪽 끝을 잇는 조인 기준이다.
+- **어드미션 카운터 독해 가이드(P1-2, 의도적 우회):** 요청이 관측기 창 안에서
+  하나도 관측되지 않는 실패 서명(`requests=[]`)은 드라이버가 일반
+  `BrowserSourceUnavailable("login_response")`로 변환하기 때문에 액터의
+  `PydollLoginResponseUnavailable` catch(`provider_cooldown.login_failed` 증가
+  지점)를 지나치지 않는다. 즉 이 실패 모드는 드미션·어드미션 카운터를 태우지
+  않으며 엔드포인트가 200으로 변환한다. 응답이 관찰된 실패(state≠missing)는
+  카운터에 도달한다. 우회는 코드 주석(`pydoll/login_driver.py`의
+  `_login_response_failure` 위 DOCUMENTED BYPASS, `korail_sidecar/http.py`의
+  verify-login/prewarm-login 엔드포인트 catch)에 명시했고 이번 카드에서
+  배선하지 않았다 — 배선은 쿨다운 누적이 차기 판별 시도를 억제할 수 있는 제품
+  동작 변경이라 판별 뒤 후속 후보로 남긴다. 따라서 드미션 게이트 단계 수치를
+  이 실패 모드의 원인으로 읽지 말 것.
+- 관측 창 생존 카운터·필터 드롭 요약·pydoll 버퍼 교차검증은 계측①(t_f53ba897)
+  소이다. 이 절은 로그인 제출 마커 전담이며 중복 계측하지 않는다.
+
 ## 백업과 복원
 
 백업은 PostgreSQL 덤프를 만든 뒤 age로 암호화합니다. 암호화용 공개키와 복호화용 비밀키는 서로 다른 위치에 보관하세요.

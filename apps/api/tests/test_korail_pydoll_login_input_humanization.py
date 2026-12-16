@@ -594,21 +594,24 @@ def prepared_session(
     )
     if humanized_login_input:
         controls: tuple[SimpleNamespace, ...] = (
-            typed_control([True, True]),
-            typed_control([True, True]),
+            # Card t_6af54778 (P1-1): the third shell answers the pre-click
+            # re-attestation so fixtures observe "preserved", not exhaustion.
+            typed_control([True, True, True]),
+            typed_control([True, True, True]),
             submit,
         )
     else:
         controls = (
             SimpleNamespace(
                 execute_script=AsyncMock(
-                    side_effect=[{"result": {"result": {"value": True}}} for _ in range(2)]
+                    # Third shell: card t_6af54778 (P1-1) pre-click re-attestation.
+                    side_effect=[{"result": {"result": {"value": True}}} for _ in range(3)]
                 ),
                 type_text=AsyncMock(),
             ),
             SimpleNamespace(
                 execute_script=AsyncMock(
-                    side_effect=[{"result": {"result": {"value": True}}} for _ in range(2)]
+                    side_effect=[{"result": {"result": {"value": True}}} for _ in range(3)]
                 ),
                 type_text=AsyncMock(),
             ),
@@ -632,6 +635,9 @@ def prepared_session(
         yield submission
 
     monkeypatch.setattr(session._login_driver, "_observe_submission", observe)
+    # Card t_6af54778 (P0-3): pin the evidence-only sleep seam so the
+    # post-click snapshot delay never costs a fixture test real seconds.
+    session._login_driver._evidence_sleep = AsyncMock()
     return session, tab, controls
 
 
@@ -795,3 +801,214 @@ def test_path_geometry_is_a_bezier_not_a_line() -> None:
     assert points[0] == start
     assert points[-1] == target
     assert not math.isclose(points[1][1], 0.0)
+
+
+# --- card t_6af54778 (P0-1): pre-dispatch click-target verification ---
+# The deployed failure was a click with zero credential POSTs inside the owner
+# window while the harness that DID reach the wire proved its aim with
+# elementFromPoint before pressing. These tests pin the ported proof: probe
+# before the press, at most one re-aim retry, explicit markers, and the press
+# surviving every probe outcome (observation never refuses the click).
+
+SHIFTED_BUTTON_BOUNDS = {"x": 430.0, "y": 310.0, "width": 160.0, "height": 48.0}
+
+
+def _hit_shell() -> dict[str, object]:
+    return {"result": {"result": {"value": {"status": "hit"}}}}
+
+
+def _blocked_shell(tag: str, element_id: str) -> dict[str, object]:
+    return {"result": {"result": {"value": {"status": "blocked", "tag": tag, "id": element_id}}}}
+
+
+def _empty_shell() -> dict[str, object]:
+    return {"result": {"result": {"value": {"status": "empty"}}}}
+
+
+def scriptable(
+    probe_results: list[object], bounds_sequence: list[dict[str, float]]
+) -> SimpleNamespace:
+    element = clickable(bounds_sequence[0])
+    if len(bounds_sequence) > 1:
+        element.get_bounds_using_js = AsyncMock(side_effect=list(bounds_sequence))
+    element.execute_script = AsyncMock(side_effect=list(probe_results))
+    return element
+
+
+def click_target_markers(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage() for record in caplog.records if "click target" in record.getMessage()
+    ]
+
+
+def mouse_events(recorder: EventRecorder, event_type: str) -> list[dict[str, object]]:
+    return [params for params, _ in recorder.mouse() if params["type"] == event_type]
+
+
+@pytest.mark.asyncio
+async def test_click_target_hit_marker_precedes_press_without_changing_landing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = scriptable([_hit_shell()], [BUTTON_BOUNDS])
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert click_target_markers(caplog) == ["KORAIL login click target check result=hit attempt=1"]
+    assert element.execute_script.await_count == 1
+    # The probe fired before the humanized click line, i.e. before dispatch.
+    assert messages.index(click_target_markers(caplog)[0]) < next(
+        index for index, message in enumerate(messages) if "click humanized" in message
+    )
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    (release_params,) = mouse_events(recorder, "mouseReleased")
+    assert len(mouse_events(recorder, "mousePressed")) == 1
+    assert len(mouse_events(recorder, "mouseReleased")) == 1
+    # The probe aimed at the same landing point the press dispatches.
+    probe_call = element.execute_script.await_args
+    assert probe_call is not None
+    aimed = [entry["value"] for entry in probe_call.kwargs["arguments"]]
+    assert abs(float(aimed[0]) - float(press_params["x"])) <= 1.0
+    assert abs(float(aimed[1]) - float(press_params["y"])) <= 1.0
+    assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])
+
+
+@pytest.mark.asyncio
+async def test_click_target_blocked_reaims_once_and_marks_hit_attempt_two(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = scriptable(
+        [_blocked_shell("div", "ov1"), _hit_shell()],
+        [BUTTON_BOUNDS, SHIFTED_BUTTON_BOUNDS],
+    )
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    assert click_target_markers(caplog) == ["KORAIL login click target check result=hit attempt=2"]
+    assert element.get_bounds_using_js.await_count == 2
+    assert element.execute_script.await_count == 2
+    moves = mouse_events(recorder, "mouseMoved")
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    # Exactly one re-aim hop separates the path from the press, at the fresh
+    # bounds' center within the landing-jitter band.
+    assert (press_params["x"], press_params["y"]) == (moves[-1]["x"], moves[-1]["y"])
+    center_x = SHIFTED_BUTTON_BOUNDS["x"] + SHIFTED_BUTTON_BOUNDS["width"] / 2
+    center_y = SHIFTED_BUTTON_BOUNDS["y"] + SHIFTED_BUTTON_BOUNDS["height"] / 2
+    assert abs(float(press_params["x"]) - center_x) <= 3.5
+    assert abs(float(press_params["y"]) - center_y) <= 3.5
+    second_probe = element.execute_script.await_args_list[1]
+    aimed = [entry["value"] for entry in second_probe.kwargs["arguments"]]
+    assert abs(float(aimed[0]) - float(press_params["x"])) <= 1.0
+    assert abs(float(aimed[1]) - float(press_params["y"])) <= 1.0
+
+
+@pytest.mark.asyncio
+async def test_click_target_missed_after_reaim_still_dispatches_and_names_blocker(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = scriptable(
+        [_blocked_shell("div", "ov1"), _blocked_shell("Span", "Ov Two!")],
+        [BUTTON_BOUNDS, SHIFTED_BUTTON_BOUNDS],
+    )
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    # The blocker descriptor is sanitized onto closed tokens: the lowercased
+    # tag survives, the free-form id collapses to ``other``.
+    assert "blocker_status=blocked" in missed[0]
+    assert "blocker_tag=span" in missed[0]
+    assert "blocker_id=other" in missed[0]
+    assert "dispatched_at_reaimed_point=true" in missed[0]
+    assert not any("result=hit" in message for message in click_target_markers(caplog))
+    # Observation never refuses the click: press and release still dispatched.
+    assert len(mouse_events(recorder, "mousePressed")) == 1
+    assert len(mouse_events(recorder, "mouseReleased")) == 1
+
+
+@pytest.mark.asyncio
+async def test_click_target_empty_point_counts_as_miss_after_reaim(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = scriptable([_empty_shell(), _empty_shell()], [BUTTON_BOUNDS, SHIFTED_BUTTON_BOUNDS])
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "blocker_status=empty" in missed[0]
+    assert "blocker_tag=none" in missed[0]
+    assert "blocker_id=none" in missed[0]
+    assert len(mouse_events(recorder, "mousePressed")) == 1
+
+
+@pytest.mark.asyncio
+async def test_click_target_probe_without_script_boundary_skips_and_clicks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = clickable()  # No execute_script attribute at all.
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    assert click_target_markers(caplog) == [
+        "KORAIL login click target probe skipped reason=no_script_boundary"
+    ]
+    assert len(mouse_events(recorder, "mousePressed")) == 1
+    assert len(mouse_events(recorder, "mouseReleased")) == 1
+
+
+@pytest.mark.asyncio
+async def test_click_target_probe_evaluation_error_skips_and_clicks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = clickable()
+    element.execute_script = AsyncMock(side_effect=RuntimeError("context destroyed"))
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    assert click_target_markers(caplog) == [
+        "KORAIL login click target probe skipped reason=evaluation_error"
+    ]
+    assert element.execute_script.await_count == 1
+    assert len(mouse_events(recorder, "mousePressed")) == 1
+    assert len(mouse_events(recorder, "mouseReleased")) == 1
+
+
+@pytest.mark.asyncio
+async def test_click_target_reaim_failure_keeps_original_point_and_marks_miss(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    element = clickable(BUTTON_BOUNDS)
+    element.get_bounds_using_js = AsyncMock(
+        side_effect=[BUTTON_BOUNDS, RuntimeError("detached handle")]
+    )
+    element.execute_script = AsyncMock(side_effect=[_blocked_shell("div", "ov1")])
+
+    with caplog.at_level(logging.INFO):
+        await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "blocker_tag=div" in missed[0]
+    assert "blocker_id=ov1" in missed[0]
+    assert "dispatched_at_reaimed_point=false" in missed[0]
+    # A lost re-aim must not re-probe nor move the cursor again; the press
+    # keeps the original landing point.
+    assert element.execute_script.await_count == 1
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
+    assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5

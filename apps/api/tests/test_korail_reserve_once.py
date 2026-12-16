@@ -1473,7 +1473,9 @@ async def test_session_selects_login_method_and_uses_one_scoped_login_button(
     assert login_id.typed_values == ["fixture-login"]
     assert password.typed_values == ["fixture-password"]
     assert login_id.clear_calls == password.clear_calls == 0
-    assert login_id.attestations == password.attestations == [True, True]
+    # Card t_6af54778 (P1-1): the third per-field call is the observation-only
+    # pre-click re-attestation; the verdict contract is unchanged.
+    assert login_id.attestations == password.attestations == [True, True, True]
     assert scoped_login.clicks == 1
     assert duplicate_outside_form.clicks == 0
 
@@ -1515,7 +1517,9 @@ async def test_login_submit_waits_for_method_tab_to_render_then_clicks_once(
     assert tab_queries == 2
     assert method_tab.clicks == 1
     assert login_id.clear_calls == password.clear_calls == 0
-    assert login_id.attestations == password.attestations == [True, True]
+    # Card t_6af54778 (P1-1): the third per-field call is the observation-only
+    # pre-click re-attestation; the verdict contract is unchanged.
+    assert login_id.attestations == password.attestations == [True, True, True]
     assert submit.clicks == 1
     assert login_id.typed_values == ["fixture-login"]
     assert password.typed_values == ["fixture-password"]
@@ -1610,7 +1614,9 @@ async def test_session_in_place_login_submits_once_without_navigation(
     assert login_id.typed_values == ["fixture-login"]
     assert password.typed_values == ["fixture-password"]
     assert login_id.clear_calls == password.clear_calls == 0
-    assert login_id.attestations == password.attestations == [True, True]
+    # Card t_6af54778 (P1-1): the third per-field call is the observation-only
+    # pre-click re-attestation; the verdict contract is unchanged.
+    assert login_id.attestations == password.attestations == [True, True, True]
     assert submit.clicks == 1
 
 
@@ -1674,7 +1680,9 @@ async def test_session_rejects_transient_logout_that_does_not_persist_on_search(
     assert authenticated is False
     assert method_tab.clicks == 1
     assert login_id.clear_calls == password.clear_calls == 0
-    assert login_id.attestations == password.attestations == [True, True]
+    # Card t_6af54778 (P1-1): the third per-field call is the observation-only
+    # pre-click re-attestation; the verdict contract is unchanged.
+    assert login_id.attestations == password.attestations == [True, True, True]
     assert submit.clicks == 1
     assert session._tab.go_to.await_count == 3  # main entry + login + return to search
 
@@ -1734,7 +1742,9 @@ async def test_session_accepts_official_session_before_login_header_hydrates(
 
     assert authenticated is True
     assert login_id.clear_calls == password.clear_calls == 0
-    assert login_id.attestations == password.attestations == [True, True]
+    # Card t_6af54778 (P1-1): the third per-field call is the observation-only
+    # pre-click re-attestation; the verdict contract is unchanged.
+    assert login_id.attestations == password.attestations == [True, True, True]
     assert submit.clicks == 1
     official_session_probe.assert_awaited_once_with()
     assert session._tab.go_to.await_count == 3  # main entry + login + return to search

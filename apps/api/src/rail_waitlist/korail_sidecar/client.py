@@ -543,6 +543,15 @@ class HttpBrowserAdapterTransport:
         path: str,
         request: KorailLoginVerifyRequest,
     ) -> KorailLoginVerifyResult:
+        # Card t_6af54778 (P2-2): this call once left zero start/end records —
+        # the observation gap that cost hours to reconstruct during the t_a2165599
+        # investigation while the API container runs without access logs. Same
+        # passive correlation contract as confirm_reservation below: one started
+        # line, one completed/failed line, and the request id riding the header
+        # so adapter-side logs can be joined by the same id later. The credential
+        # values stay inside the POST body and never enter these lines.
+        operation = "prewarm_login" if path == "/v1/prewarm-login" else "verify_login"
+        request_id = self._begin_correlated_request(operation)
         payload = {
             "credential": {
                 "login_method": request.credential.login_method,
@@ -552,9 +561,17 @@ class HttpBrowserAdapterTransport:
             }
         }
         try:
-            response = await self._client.post(path, json=payload)
-        except (httpx2.TimeoutException, httpx2.TransportError) as error:
+            response = await self._client.post(
+                path, json=payload, headers={REQUEST_ID_HEADER: request_id}
+            )
+        except httpx2.TimeoutException as error:
+            self._log_correlated_failure(operation, request_id, "timeout")
             raise _AdapterFailure("source_unavailable") from error
+        except httpx2.TransportError as error:
+            self._log_correlated_failure(operation, request_id, "transport_error")
+            raise _AdapterFailure("source_unavailable") from error
+        if response.status_code != 200:
+            self._log_correlated_http_failure(operation, request_id, response.status_code)
         if response.status_code == 429:
             raise _AdapterFailure("provider_access_restricted", rate_limited=True)
         if response.status_code in {403, 423}:
@@ -562,9 +579,12 @@ class HttpBrowserAdapterTransport:
         if response.status_code != 200:
             raise _AdapterFailure("source_unavailable")
         try:
-            return KorailLoginVerifyResult.model_validate(response.json())
+            result = KorailLoginVerifyResult.model_validate(response.json())
         except (ValueError, ValidationError) as error:
+            self._log_correlated_failure(operation, request_id, "validation_error")
             raise _AdapterFailure("source_unavailable") from error
+        self._log_correlated_completion(operation, request_id, result.outcome)
+        return result
 
     async def session_state(self) -> KorailSessionStateResult:
         try:

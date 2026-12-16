@@ -40,6 +40,12 @@ from logging import Logger
 from string import ascii_uppercase
 from typing import Any
 
+from .login_click_observability import (
+    CLICK_TARGET_PROBE_SCRIPT,
+    CLICK_TARGET_PROBE_TIMEOUT_SECONDS,
+    parse_click_target_probe,
+)
+
 __all__ = (
     "HumanizedCredentialLoginInput",
     "HumanizedLoginInputTiming",
@@ -279,21 +285,16 @@ class HumanizedCredentialLoginInput:
         is never a straight line (``_pointer_path``). The tracked cursor
         position persists across calls and across the pre-typing ambient drifts,
         like a real pointer that never teleports between actions.
+
+        Card t_6af54778 (P0-1) adds the harness-proven aim proof: one
+        ``elementFromPoint`` probe at the landing point immediately before the
+        press, with at most one re-aim retry. Every probe outcome keeps the
+        click — the check is observation and never refuses the submission.
         """
 
         timing = self._timing
         bounds = await element.get_bounds_using_js()
-        left, top = float(bounds["x"]), float(bounds["y"])
-        width, height = float(bounds["width"]), float(bounds["height"])
-        if width <= 0 or height <= 0:
-            raise ValueError("humanized login click requires visible bounds")
-        center_x, center_y = left + width / 2, top + height / 2
-        target = (
-            center_x
-            + self._rand.uniform(-timing.landing_jitter_max_px, timing.landing_jitter_max_px),
-            center_y
-            + self._rand.uniform(-timing.landing_jitter_max_px, timing.landing_jitter_max_px),
-        )
+        target = self._landing_target(bounds)
         start = self._mouse_position
         if start is None:
             start = self._offscreen_start(target)
@@ -304,6 +305,7 @@ class HumanizedCredentialLoginInput:
         )
         await self._pointer_path(start, target, point_count=point_count, duration_seconds=duration)
         await self._sleep(self._rand.uniform(timing.hover_min_seconds, timing.hover_max_seconds))
+        target = await self._confirm_click_target(element, target)
         await self._dispatch_mouse(
             "mousePressed",
             target[0],
@@ -328,6 +330,102 @@ class HumanizedCredentialLoginInput:
             "KORAIL login click humanized points=%d move_ms=%d",
             point_count,
             round(duration * 1000),
+        )
+
+    def _landing_target(self, bounds: Any) -> tuple[float, float]:
+        """Center of one reported box plus the landing jitter; closed formula.
+
+        Extracted verbatim from ``move_and_click`` so the re-aim retry samples
+        the same random sequence (x jitter then y jitter) in the same order as
+        the first aim. Zero-size boxes stay a hard input error exactly where
+        they were before the extraction.
+        """
+
+        timing = self._timing
+        left, top = float(bounds["x"]), float(bounds["y"])
+        width, height = float(bounds["width"]), float(bounds["height"])
+        if width <= 0 or height <= 0:
+            raise ValueError("humanized login click requires visible bounds")
+        center_x, center_y = left + width / 2, top + height / 2
+        return (
+            center_x
+            + self._rand.uniform(-timing.landing_jitter_max_px, timing.landing_jitter_max_px),
+            center_y
+            + self._rand.uniform(-timing.landing_jitter_max_px, timing.landing_jitter_max_px),
+        )
+
+    async def _confirm_click_target(
+        self, element: Any, target: tuple[float, float]
+    ) -> tuple[float, float]:
+        """Prove the landing point still belongs to the button before the press.
+
+        Card t_6af54778 (P0-1): the deployed failure was a click with zero
+        credential POSTs inside the owner window, while the harness that DID
+        reach the wire proved its aim with ``elementFromPoint`` before pressing
+        (``isSubmit``/``isDescendant``). This ports that proof into the
+        production dispatch: one probe per aim, at most one re-aim retry
+        against fresh bounds when an overlay stands in front, and an explicit
+        ``click_target_missed`` marker when the retry still misses. The probe
+        is observation — every outcome keeps the press, so losing the probe
+        (missing boundary, evaluation error, timeout) never fails the login.
+        """
+
+        script_boundary = getattr(element, "execute_script", None)
+        if not callable(script_boundary):
+            self._event_logger.info(
+                "KORAIL login click target probe skipped reason=no_script_boundary"
+            )
+            return target
+        first = await self._probe_click_target(script_boundary, target)
+        if first is not None and first[0] == "hit":
+            self._event_logger.info("KORAIL login click target check result=hit attempt=1")
+            return target
+        if first is None:
+            self._event_logger.info(
+                "KORAIL login click target probe skipped reason=evaluation_error"
+            )
+            return target
+        # Blocked (or empty) at the aimed point: re-aim once against fresh
+        # bounds — the page may have shifted under the hover.
+        try:
+            reaimed = self._landing_target(await element.get_bounds_using_js())
+        except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
+            self._log_click_target_missed(first, reaimed=False)
+            return target
+        await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
+        self._mouse_position = reaimed
+        second = await self._probe_click_target(script_boundary, reaimed)
+        if second is not None and second[0] == "hit":
+            self._event_logger.info("KORAIL login click target check result=hit attempt=2")
+            return reaimed
+        self._log_click_target_missed(second if second is not None else first, reaimed=True)
+        return reaimed
+
+    async def _probe_click_target(
+        self, script_boundary: Any, point: tuple[float, float]
+    ) -> tuple[str, str, str] | None:
+        """One element-scoped hit probe; ``None`` means unreadable, never fatal."""
+
+        try:
+            async with asyncio.timeout(CLICK_TARGET_PROBE_TIMEOUT_SECONDS):
+                result = await script_boundary(
+                    CLICK_TARGET_PROBE_SCRIPT,
+                    arguments=[{"value": point[0]}, {"value": point[1]}],
+                    return_by_value=True,
+                )
+        except Exception:  # noqa: BLE001 -- probe trouble is evidence, not a verdict.
+            return None
+        return parse_click_target_probe(result)
+
+    def _log_click_target_missed(self, probe: tuple[str, str, str], *, reaimed: bool) -> None:
+        status, blocker_tag, blocker_id = probe
+        self._event_logger.info(
+            "KORAIL login click target missed attempt=2 blocker_status=%s "
+            "blocker_tag=%s blocker_id=%s dispatched_at_reaimed_point=%s",
+            status,
+            blocker_tag,
+            blocker_id,
+            str(reaimed).lower(),
         )
 
     async def _ambient_drift_to(self, element: Any) -> None:

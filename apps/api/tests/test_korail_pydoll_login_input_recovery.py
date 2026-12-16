@@ -275,7 +275,9 @@ async def test_single_dropped_character_is_cleared_and_retyped_once_then_submits
     # The identity field was typed, attested false, cleared, typed once more.
     assert identity.type_calls == 2
     assert identity.clear_calls == 1
-    assert identity.attestations == [True, False, True, True]  # clear, value, re-clear, value
+    # The fifth attestation is the observation-only pre-click re-attestation
+    # from card t_6af54778 (P1-1); the recovery verdict is unchanged.
+    assert identity.attestations == [True, False, True, True, True]
     # The password field never entered recovery.
     assert password.type_calls == 1
     assert password.clear_calls == 0

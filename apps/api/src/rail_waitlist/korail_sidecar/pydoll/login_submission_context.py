@@ -644,16 +644,12 @@ async def observe_login_submission(
                 nonlocal crosscheck_requests
                 if buffer_start is not None and id(event) not in baseline_entry_ids:
                     crosscheck_requests += 1
-                # Review round 1 F1: snapshot the armed-window origin BEFORE
-                # the first await below. The async-stack resolution can
-                # suspend across an ``arm()`` (the getStackTrace round-trip);
-                # the emission counters then require this same window and
-                # refuse attribution for requests that merely resume into a
-                # newer one. Diagnostics keep their existing call-time gate.
-                entry_epoch = owner.armed_window_epoch()
+                # Prove occurrence before resolving the stack, which can
+                # suspend across an arm(). Keep diagnostics on the old gate.
+                emission_epoch = owner.emission_window_for_request(event)
                 owner.on_request_will_be_sent(
                     await _resolve_async_initiator(tab, event, event_logger),
-                    armed_window_epoch=entry_epoch,
+                    armed_window_epoch=emission_epoch,
                 )
 
             callbacks = (

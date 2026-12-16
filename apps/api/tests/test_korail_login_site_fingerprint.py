@@ -10,7 +10,7 @@ from rail_waitlist.korail_sidecar.pydoll import dynpath_install_forensics as dyn
 
 
 def _envelope(value: object) -> dict[str, object]:
-    return {"result": {"result": {"value": value}}}
+    return {"result": {"result": {"type": "object", "value": value}}}
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,10 @@ async def test_probe_failure_is_not_an_empty_resource_sample() -> None:
 @pytest.mark.parametrize("failed_envelope", ["error", "exceptionDetails"])
 async def test_faulty_envelope_does_not_echo_asset_tokens(failed_envelope: str) -> None:
     inner: dict[str, object] = {
-        "result": {"value": {"siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]}}},
+        "result": {
+            "type": "object",
+            "value": {"siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]}},
+        },
     }
     response: dict[str, object] = {"result": inner}
     (response if failed_envelope == "error" else inner)[failed_envelope] = {}
@@ -110,8 +113,29 @@ async def test_faulty_envelope_does_not_echo_asset_tokens(failed_envelope: str) 
                 }
             }
         },
+        {
+            "result": {
+                "result": {
+                    "value": {
+                        "dpType": "object",
+                        "siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]},
+                    }
+                }
+            }
+        },
+        {
+            "result": {
+                "result": {
+                    "type": None,
+                    "value": {
+                        "dpType": "object",
+                        "siteAssets": {"main": ["aabbccdd"], "agent": ["41p"]},
+                    },
+                }
+            }
+        },
     ],
-    ids=["flattened-fallback", "contradicting-remote-type"],
+    ids=["flattened-fallback", "contradicting-remote-type", "type-omitted", "type-null"],
 )
 async def test_variant_envelope_is_not_a_measured_fingerprint(
     response: dict[str, object],

@@ -915,6 +915,21 @@ def _http_status(value: object) -> int | None:
     return int(value)
 
 
+def _emission_clock_sample() -> tuple[float, float] | None:
+    """Read local clocks without consulting the injected submission deadline clock."""
+    try:
+        ticks, wall = time.monotonic(), time.time()
+    except Exception:  # noqa: BLE001 -- an evidence clock failure cannot stop login.
+        return None
+    if math.isfinite(ticks) and math.isfinite(wall):
+        return ticks, wall
+    return None
+
+
+def _emission_time_in_range(value: object, start: float, end: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and start < value <= end
+
+
 class PydollLoginSubmission:
     """Correlate bounded official POSTs from one normal UI submit window.
 
@@ -958,6 +973,7 @@ class PydollLoginSubmission:
         self._telemetry_excluded_other = 0
         self._emission_evidence = LoginEmissionEvidence()
         self._armed_window_epoch = 0
+        self._emission_window_start: tuple[float, float] | None = None
 
     @property
     def group_revision(self) -> int:
@@ -980,9 +996,23 @@ class PydollLoginSubmission:
         """Return bounded counters without touching the submission deadline."""
         return self._emission_evidence
 
-    def armed_window_epoch(self) -> int:
-        """Return the current armed-window origin for callback-entry snapshots."""
-        return self._armed_window_epoch
+    def emission_window_for_request(self, event: object) -> int | None:
+        """Prove that a local Chromium event occurred in the current window."""
+        start = self._emission_window_start
+        params = _event_params(event)
+        if not self._active or start is None or params is None:
+            return None
+        now = _emission_clock_sample()
+        # CDP gives the occurrence time in both clock domains. Local Chromium
+        # and the adapter share these clocks; requiring both prevents a wall
+        # clock adjustment alone from making an older request look current.
+        if (
+            now is not None
+            and _emission_time_in_range(params.get("timestamp"), start[0], now[0])
+            and _emission_time_in_range(params.get("wallTime"), start[1], now[1])
+        ):
+            return self._armed_window_epoch
+        return None
 
     def arm(self) -> None:
         if self._active:
@@ -1002,6 +1032,7 @@ class PydollLoginSubmission:
         self._diagnostic_evidence_complete = True
         self._snapshot = LoginSubmissionSnapshot("missing")
         self._deadline = self._monotonic() + self._timeout_seconds
+        self._emission_window_start = _emission_clock_sample()
         self._active = True
 
     def close(self) -> None:
@@ -1270,14 +1301,10 @@ class PydollLoginSubmission:
             self._group_revision += 1
             self._refresh()
             self._telemetry_accepted += 1
-            # Review round 1 F1: the request callback can suspend across an
-            # ``arm()`` while resolving the async stack. A request whose
-            # callback entered under an earlier window must not become
-            # positive evidence for the newer one; diagnostics keep their
-            # existing call-time scope and only these counters refuse the
-            # attribution. Direct callers that predate the token keep the
-            # unrestricted behaviour.
-            if armed_window_epoch is None or armed_window_epoch == self._armed_window_epoch:
+            # Require occurrence proof from callback entry for this very
+            # window. Async stack resolution may have crossed into a new one.
+            # Only emission counters use the proof, not classification.
+            if armed_window_epoch == self._armed_window_epoch:
                 previous = self._emission_evidence
                 self._emission_evidence = LoginEmissionEvidence(
                     verified_handler_requests=previous.verified_handler_requests

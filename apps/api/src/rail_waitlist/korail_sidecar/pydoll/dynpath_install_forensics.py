@@ -277,9 +277,8 @@ def _strict_by_value_mapping(response: object) -> Mapping[str, object] | None:
     Review round 1 F2: the tolerant ``_probe_value`` unwrap exists for the
     install parser, which degrades to ``None`` on any unreadable shape. The
     site fingerprint instead labels ``None`` as "not measured", so a
-    malformed envelope must fail closed here: require the nested RemoteObject
-    layer (no flattened fallback) and refuse replies whose declared remote
-    type contradicts the returned by-value mapping.
+    malformed envelope must fail closed here: require a nested RemoteObject
+    explicitly declaring type "object" as well as the by-value mapping.
     """
 
     if not isinstance(response, Mapping):
@@ -288,15 +287,10 @@ def _strict_by_value_mapping(response: object) -> Mapping[str, object] | None:
     if not isinstance(outer, Mapping) or "error" in response or "exceptionDetails" in outer:
         return None
     remote = outer.get("result")
-    if not isinstance(remote, Mapping):
+    if not isinstance(remote, Mapping) or remote.get("type") != "object":
         return None
     value = remote.get("value")
-    if not isinstance(value, Mapping):
-        return None
-    declared_type = remote.get("type")
-    if declared_type is not None and declared_type != "object":
-        return None
-    return value
+    return value if isinstance(value, Mapping) else None
 
 
 def _wrapper_evidence(value: object) -> dict[str, object] | None:

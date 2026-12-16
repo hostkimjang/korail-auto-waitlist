@@ -416,7 +416,8 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # Login transport unwrap adds 7 lines (card t_879c514e): the flag
     # passthrough through the factory/session/client signatures and the driver
     # kwarg wiring (unwrap logic itself lives in login_transport_unwrap).
-    assert len(source.splitlines()) <= 1_625
+    # Login observation adds 4 lines of constructor-local wiring only.
+    assert len(source.splitlines()) <= 1_629
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

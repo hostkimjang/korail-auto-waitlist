@@ -9,12 +9,18 @@ import base64
 import hashlib
 import re
 import stat
+import threading
+from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from rail_waitlist.korail_sidecar.pydoll import login_screenshot_observability as obs
+from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
 
 FIXTURE_PNG = b"\x89PNG\r\n\x1a\nfixture-pixels"
 NAME_RE = re.compile(r"login-observation-(pre_input|post_click|give_up)-\d{8}-\d{6}-\d{6}\.png")
@@ -169,18 +175,17 @@ async def test_retention_prunes_oldest_and_keeps_the_newest(log_bind: Path) -> N
         return png_response()
 
     base = datetime(2026, 12, 16, 5, 0, 0, tzinfo=timezone.utc)
-    for index in range(3):
+    for offset, moment in enumerate(("pre_input", "give_up", "post_click"), start=1):
         await obs.capture_login_observation_screenshot(
-            moment="pre_input",
+            moment=moment,
             execute_command=command,
-            now=lambda offset=index: base.replace(microsecond=offset + 1),
+            now=lambda index=offset: base.replace(microsecond=index),
             keep=2,
         )
-    names = saved_names(log_bind)
-    assert len(names) == 2
-    # The oldest (microsecond=1) was pruned; the two newest survive.
-    assert names[0] == obs.observation_screenshot_filename("pre_input", base.replace(microsecond=2))
-    assert names[1] == obs.observation_screenshot_filename("pre_input", base.replace(microsecond=3))
+    assert set(saved_names(log_bind)) == {
+        obs.observation_screenshot_filename("give_up", base.replace(microsecond=2)),
+        obs.observation_screenshot_filename("post_click", base.replace(microsecond=3)),
+    }
 
 
 @pytest.mark.asyncio
@@ -199,3 +204,110 @@ async def test_external_cancellation_propagates_and_writes_nothing(log_bind: Pat
     with pytest.raises(asyncio.CancelledError):
         await task
     assert saved_names(log_bind) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["preflight", "write", "prune"])
+async def test_slow_storage_preserves_owner_window_and_capture_budget(
+    log_bind: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    loop = asyncio.get_running_loop()
+    tick = 0.0
+    owner = PydollLoginSubmission(timeout_seconds=1.0, monotonic=lambda: tick)
+    owner.arm()
+    started = asyncio.Event()
+    release = threading.Event()
+    completed = asyncio.Event()
+    fallback = threading.Event()
+    capture_deadline: asyncio.Timeout | None = None
+    hook = {
+        "preflight": "observation_screenshot_directory",
+        "write": "_write_private_png",
+        "prune": "_prune",
+    }[operation]
+    original = getattr(obs, hook)
+
+    @asynccontextmanager
+    async def controlled_timeout(seconds: float) -> AsyncIterator[None]:
+        nonlocal capture_deadline
+        assert seconds == obs.LOGIN_SCREENSHOT_BUDGET_SECONDS
+        # Trigger real asyncio cancellation only after the targeted operation starts.
+        async with asyncio.timeout(None) as deadline:
+            capture_deadline = deadline
+            try:
+                yield
+            finally:
+                capture_deadline = None
+
+    def slow_storage(*args: object) -> object:
+        try:
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(10):  # Deadman switch for the synchronous baseline.
+                fallback.set()
+            return original(*args)
+        finally:
+            loop.call_soon_threadsafe(completed.set)
+
+    monkeypatch.setattr(obs, hook, slow_storage)
+    monkeypatch.setattr(
+        obs, "asyncio", SimpleNamespace(timeout=controlled_timeout, wrap_future=asyncio.wrap_future)
+    )
+    monkeypatch.setattr(obs, "time", SimpleNamespace(monotonic=lambda: 0.0), raising=False)
+
+    async def command(payload: dict[str, object]) -> object:
+        return png_response()
+
+    def deliver_response() -> None:
+        request = {"requestId": "fixture", "type": "XHR"}
+        url = "https://www.korail.com/synthetic-login"
+        owner.on_request_will_be_sent(
+            {"params": {**request, "request": {"method": "POST", "url": url}}}
+        )
+        owner.on_response_received({"params": {**request, "response": {"status": 200, "url": url}}})
+        owner.on_loading_finished({"params": {**request, "encodedDataLength": 512}})
+
+    with ThreadPoolExecutor(max_workers=1) as storage, caplog.at_level("INFO"):
+        monkeypatch.setattr(obs, "_STORAGE_WORKER", storage, raising=False)
+        capture = asyncio.create_task(
+            obs.capture_login_observation_screenshot(moment="post_click", execute_command=command)
+        )
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            tick = 2.0 if fallback.is_set() else 0.9
+            deliver_response()
+            tick = 2.0
+            assert owner.snapshot().state == "completed"
+            assert capture_deadline is not None, "storage must be inside the capture budget"
+            capture_deadline.reschedule(loop.time())
+            await asyncio.wait_for(asyncio.shield(capture), timeout=10)
+            assert not completed.is_set(), "capture waited for stalled storage beyond its budget"
+            assert "moment=post_click outcome=failed reason=timeout" in marker_text(caplog)
+            assert "outcome=saved" not in marker_text(caplog)
+        finally:
+            release.set()
+            if not capture.done():
+                capture.cancel()
+            await asyncio.gather(capture, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_retention_failure_cannot_replace_saved_capture_result(
+    log_bind: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def prune_failed(*args: object) -> None:
+        raise RuntimeError("non-public prune detail")
+
+    monkeypatch.setattr(obs, "_prune", prune_failed)
+
+    async def command(payload: dict[str, object]) -> object:
+        return png_response()
+
+    with caplog.at_level("INFO"):
+        await obs.capture_login_observation_screenshot(moment="post_click", execute_command=command)
+    assert len(saved_names(log_bind)) == 1
+    assert "outcome=saved" in marker_text(caplog)
+    assert "retention failed" in marker_text(caplog)
+    assert "non-public prune detail" not in marker_text(caplog)

@@ -248,6 +248,14 @@ def test_checklist_carries_the_card_entry_and_followup() -> None:
     assert "스크린샷 관측" in text
 
 
+@requires_repo_docs
+def test_screenshot_rollout_docs_keep_real_account_pixels_out() -> None:
+    for path in (MARKERS_DOC, OPERATIONS_DOC, CHECKLIST_DOC):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        assert "이미지 픽셀에 로그인 식별자" in text, path
+        assert "실계정 스크린샷은 켜지 않는다" in text, path
+
+
 def test_screenshot_observation_budget_stays_bounded() -> None:
     # Round 2: shots are evidence, never a blocker — the cap keeps a wedged
     # renderer off the login critical path inside review discipline.

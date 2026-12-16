@@ -918,7 +918,7 @@ def _fasten_login_pacing(session: _PydollSession) -> None:
 async def test_login_diag_off_sends_no_stack_stealth_probes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the switch off the login path is byte-for-byte the pre-diagnosis flow."""
+    """With the switch off, only the independent observations evaluate the page."""
 
     session, tab, submit = prepare_observed_login(monkeypatch)
     monkeypatch.delenv("KORAIL_BROWSER_LOGIN_DIAG", raising=False)
@@ -936,7 +936,7 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
     # re-reads; they belong to the tab-activation contract, not to the diag
     # switch. t_b439f1cc added the dynapath install probe and t_d4c8a242 the
     # page-environment probe on the same capture; both are contract calls, not
-    # diag probes. With diag off, no OTHER Runtime.evaluate may reach the page.
+    # diag probes. The post-click DOM snapshot is also independent of this switch.
     def _is_visibility_reread(command: dict[str, object]) -> bool:
         params = command.get("params")
         return (
@@ -956,10 +956,20 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
             )
         )
 
+    def _is_post_click_snapshot(command: dict[str, object]) -> bool:
+        params = command.get("params")
+        return (
+            isinstance(params, dict) and params.get("expression") == POST_CLICK_DOM_SNAPSHOT_SCRIPT
+        )
+
     evaluates = [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"]
-    assert all(_is_visibility_reread(c) or _is_dynpath_capture(c) for c in evaluates)
+    assert all(
+        _is_visibility_reread(c) or _is_dynpath_capture(c) or _is_post_click_snapshot(c)
+        for c in evaluates
+    )
     assert sum(1 for c in evaluates if _is_visibility_reread(c)) == 4  # 2 points x before/after
     assert sum(1 for c in evaluates if _is_dynpath_capture(c)) == 2  # install + env, after navigate
+    assert sum(1 for c in evaluates if _is_post_click_snapshot(c)) == 1
 
 
 @pytest.mark.asyncio
@@ -3299,8 +3309,8 @@ async def test_post_click_dom_snapshot_marks_booleans_only(
         delays.append(seconds)
 
     monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
-    execute_script = AsyncMock(return_value=_snapshot_shell())
-    monkeypatch.setattr(driver, "_execute_script", execute_script)
+    evaluate = AsyncMock(return_value=_snapshot_shell())
+    monkeypatch.setattr(driver, "_execute_observation_command", evaluate)
     caplog.set_level("INFO")
 
     assert await session._submit_login_form(_credential()) is True
@@ -3316,15 +3326,17 @@ async def test_post_click_dom_snapshot_marks_booleans_only(
     assert "overlay_present=true" in snapshots[0]
     assert "active_element_tag=input" in snapshots[0]
     # One document-level probe with the cataloged script and bounded timeout.
-    assert execute_script.await_count == 1
-    probe_call = execute_script.await_args
-    assert probe_call is not None
-    assert probe_call.args[0] == POST_CLICK_DOM_SNAPSHOT_SCRIPT
-    assert probe_call.kwargs == {
-        "return_by_value": True,
-        "await_promise": False,
-        "timeout": POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
-    }
+    evaluate.assert_awaited_once_with(
+        {
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+                "returnByValue": True,
+                "awaitPromise": False,
+                "timeout": POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+            },
+        }
+    )
     # Boolean contract: credential values never enter the marker line.
     for private in ("fixture-account", "fixture-password"):
         assert private not in snapshots[0]
@@ -3344,7 +3356,7 @@ async def test_post_click_snapshot_unavailable_degrades_to_marker(
     monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
     monkeypatch.setattr(
         driver,
-        "_execute_script",
+        "_execute_observation_command",
         AsyncMock(side_effect=RuntimeError("execution context destroyed")),
     )
     caplog.set_level("INFO")
@@ -3369,7 +3381,7 @@ async def test_post_click_snapshot_unreadable_payload_degrades_to_marker(
 
     monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
     monkeypatch.setattr(
-        driver, "_execute_script", AsyncMock(return_value={"result": "not-a-mapping"})
+        driver, "_execute_observation_command", AsyncMock(return_value={"result": "not-a-mapping"})
     )
     caplog.set_level("INFO")
 
@@ -3397,7 +3409,9 @@ async def test_post_click_snapshot_delay_never_consumes_injected_sleep_seam(
         evidence_delays.append(seconds)
 
     monkeypatch.setattr(driver, "_evidence_sleep", record_evidence_sleep)
-    monkeypatch.setattr(driver, "_execute_script", AsyncMock(return_value=_snapshot_shell()))
+    monkeypatch.setattr(
+        driver, "_execute_observation_command", AsyncMock(return_value=_snapshot_shell())
+    )
 
     assert await session._submit_login_form(_credential()) is True
 
@@ -3532,7 +3546,7 @@ async def test_post_click_snapshot_budget_caps_hung_renderer_and_preserves_owner
         await asyncio.sleep(30)
         return _snapshot_shell()
 
-    monkeypatch.setattr(driver, "_execute_script", hang_forever)
+    monkeypatch.setattr(driver, "_execute_observation_command", hang_forever)
     closes: list[int] = []
     real_close = driver.close_submission_observer
 
@@ -3575,7 +3589,7 @@ async def test_post_click_snapshot_cancellation_still_closes_the_submission_obse
         await asyncio.sleep(30)
         return _snapshot_shell()
 
-    monkeypatch.setattr(driver, "_execute_script", hang_until_cancelled)
+    monkeypatch.setattr(driver, "_execute_observation_command", hang_until_cancelled)
     closed_while_observing: list[int] = []
     real_close = driver.close_submission_observer
     phase = {"observing": False}
@@ -3666,7 +3680,7 @@ async def test_login_screenshot_wiring_fires_pre_input_and_post_click(
     _enable_screenshot_observation(monkeypatch, tmp_path)
     session, tab, submit = prepare_observed_login(monkeypatch)
     driver = session._login_driver
-    original_command = driver._execute_command
+    original_command = driver._execute_observation_command
     png_data = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode("ascii")
 
     async def recording_command(command: dict[str, object]) -> object:
@@ -3674,7 +3688,7 @@ async def test_login_screenshot_wiring_fires_pre_input_and_post_click(
             return {"result": {"data": png_data}}
         return await original_command(command)
 
-    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    monkeypatch.setattr(driver, "_execute_observation_command", recording_command)
     caplog.set_level("INFO")
 
     assert await session._submit_login_form(_credential()) is True
@@ -3697,7 +3711,7 @@ async def test_give_up_moment_fires_only_with_terminal_failure_observation(
     _enable_screenshot_observation(monkeypatch, tmp_path)
     session, tab, submit = prepare_observed_login(monkeypatch)
     driver = session._login_driver
-    original_command = driver._execute_command
+    original_command = driver._execute_observation_command
     png_data = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode("ascii")
 
     async def recording_command(command: dict[str, object]) -> object:
@@ -3705,7 +3719,7 @@ async def test_give_up_moment_fires_only_with_terminal_failure_observation(
             return {"result": {"data": png_data}}
         return await original_command(command)
 
-    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    monkeypatch.setattr(driver, "_execute_observation_command", recording_command)
     caplog.set_level("INFO")
 
     await driver._observe_terminal_screenshot(True, [{"sequence": 1}])
@@ -3729,7 +3743,7 @@ async def test_gate_off_adds_no_screenshot_command_traffic(
     monkeypatch.setenv("APP_LOG_FILE", str(tmp_path / "current.log"))
     session, tab, submit = prepare_observed_login(monkeypatch)
     driver = session._login_driver
-    original_command = driver._execute_command
+    original_command = driver._execute_observation_command
     screenshots: list[dict[str, object]] = []
 
     async def recording_command(command: dict[str, object]) -> object:
@@ -3737,7 +3751,7 @@ async def test_gate_off_adds_no_screenshot_command_traffic(
             screenshots.append(command)
         return await original_command(command)
 
-    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    monkeypatch.setattr(driver, "_execute_observation_command", recording_command)
     caplog.set_level("INFO")
 
     assert await session._submit_login_form(_credential()) is True
@@ -3745,3 +3759,88 @@ async def test_gate_off_adds_no_screenshot_command_traffic(
     assert screenshots == []
     assert "screenshot observation" not in caplog.text
     assert list(tmp_path.glob("login-observation-*.png")) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observation", ["dom", "screenshot"])
+@pytest.mark.parametrize("termination", ["budget", "cancel", "cancel_during_send"])
+async def test_cancelled_observation_removes_only_its_pydoll_pending_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    observation: str,
+    termination: str,
+) -> None:
+    from pydoll.browser.tab import Tab
+    from pydoll.connection.connection_handler import ConnectionHandler
+
+    gate_on = observation == "screenshot"
+    if gate_on:
+        _enable_screenshot_observation(monkeypatch, tmp_path)
+    else:
+        monkeypatch.delenv("KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION", raising=False)
+    session, tab, _ = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver.POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS",
+        0.15 if termination == "budget" else 5,
+    )
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver.LOGIN_SCREENSHOT_BUDGET_SECONDS",
+        0.15 if termination == "budget" else 5,
+    )
+
+    manager_handler = ConnectionHandler()
+    vendor_tab = Tab(browser=cast(Any, None), target_id="fixture")
+    monkeypatch.setattr(vendor_tab, "_routing_session_handler", manager_handler, raising=False)
+    monkeypatch.setattr(vendor_tab, "_routing_session_id", "fixture-route", raising=False)
+    manager = manager_handler._command_manager
+    unrelated = cast(Any, {"method": "Page.getFrameTree"})
+    unrelated_future = manager.create_command_future(unrelated)
+    sent = asyncio.Event()
+    hanging = asyncio.Event()
+    wire: list[dict[str, Any]] = []
+
+    async def send(message: str) -> None:
+        wire.append(json.loads(message))
+        sent.set()
+        if termination == "cancel_during_send":
+            await hanging.wait()
+
+    monkeypatch.setattr(manager_handler, "_ensure_active_connection", AsyncMock())
+    monkeypatch.setattr(manager_handler, "_ws_connection", SimpleNamespace(send=send))
+    monkeypatch.setattr(tab, "_execute_command", vendor_tab._execute_command)
+    monkeypatch.setattr(tab, "_resolve_routing", vendor_tab._resolve_routing, raising=False)
+    caplog.set_level("INFO")
+    operation = (
+        driver._capture_login_screenshot("post_click")
+        if gate_on
+        else driver._observe_post_click_dom_snapshot()
+    )
+    task = asyncio.create_task(operation)
+    try:
+        await asyncio.wait_for(sent.wait(), timeout=2)
+        assert len(wire) == 1
+        assert wire[0]["method"] == ("Page.captureScreenshot" if gate_on else "Runtime.evaluate")
+        assert wire[0]["sessionId"] == "fixture-route"
+        observation_id = wire[0]["id"]
+        observation_future = manager._pending_commands[observation_id]
+        assert set(manager._pending_commands) == {unrelated["id"], observation_id}
+        if termination == "budget":
+            await task
+            assert "reason=timeout" in caplog.text
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert manager._pending_commands == {unrelated["id"]: unrelated_future}
+        assert observation_future.cancelled()
+        manager.resolve_command(observation_id, "{}")  # Late reply cannot touch the sibling.
+        assert not unrelated_future.done()
+        assert sorted(tmp_path.glob("login-observation-*.png")) == []
+    finally:
+        manager.remove_pending_command(unrelated["id"])
+        unrelated_future.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

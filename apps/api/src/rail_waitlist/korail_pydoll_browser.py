@@ -777,6 +777,7 @@ class _PydollSession:
         login_transport_unwrap: bool = False,
         notice_report_sink: _NoticeReportSink | None = None,
     ) -> None:
+        from .korail_sidecar.pydoll.login_observation_cdp import execute_observation_command
         from .korail_sidecar.pydoll.search_response_protection import (
             PydollSearchResponseProtectionObserver,
         )
@@ -819,6 +820,9 @@ class _PydollSession:
             go_to=self._login_go_to,
             execute_script=self._login_execute_script,
             execute_command=lambda command: self._tab._execute_command(command),
+            execute_observation_command=lambda command: execute_observation_command(
+                self._tab, command
+            ),
             snapshot=lambda: self._snapshot(),
             visible_elements=lambda selector, **options: self._visible_elements(
                 selector,

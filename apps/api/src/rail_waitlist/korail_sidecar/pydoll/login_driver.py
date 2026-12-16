@@ -287,6 +287,7 @@ class PydollLoginDomDriver:
         go_to: LoginGoTo,
         execute_script: LoginExecuteScript,
         execute_command: _LoginExecuteCommand,
+        execute_observation_command: _LoginExecuteCommand,
         snapshot: SnapshotReader,
         visible_elements: VisibleElements,
         has_exact_visible: ExactVisibleReader,
@@ -317,6 +318,7 @@ class PydollLoginDomDriver:
         self._go_to = go_to
         self._execute_script = execute_script
         self._execute_command = execute_command
+        self._execute_observation_command = execute_observation_command
         self._snapshot = snapshot
         self._visible_elements = visible_elements
         self._has_exact_visible = has_exact_visible
@@ -702,13 +704,9 @@ class PydollLoginDomDriver:
         )
 
     async def _capture_login_screenshot(self, moment: str) -> None:
-        # Round-2 evidence shot (card t_6af54778): the same injected raw CDP
-        # command port as the protection capture, bounded like the stealth
-        # probe and gated off by default — fixtures and production pay nothing
-        # until the observation switch is deliberately enabled.
         await capture_login_observation_screenshot(
             moment=moment,
-            execute_command=self._execute_command,
+            execute_command=self._execute_observation_command,
             event_logger=self._event_logger,
             budget_seconds=min(LOGIN_SCREENSHOT_BUDGET_SECONDS, self._timeout_seconds),
         )
@@ -1067,8 +1065,7 @@ class PydollLoginDomDriver:
             # window expires first. Evidence only: every snapshot failure
             # demotes to a marker and never changes this verdict.
             await self._observe_post_click_dom_snapshot()
-            # Round-2 evidence shot, riding the same cleanup boundary: the page
-            # right after the dispatch succeeded, beside the boolean markers.
+            # Sample after the delayed DOM observation, inside the same cleanup boundary.
             await self._capture_login_screenshot("post_click")
         except BaseException as error:
             # The click can generate requests before it fails or is cancelled.
@@ -1171,11 +1168,16 @@ class PydollLoginDomDriver:
         try:
             async with asyncio.timeout(POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS):
                 await self._evidence_sleep(POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS)
-                result = await self._execute_script(
-                    POST_CLICK_DOM_SNAPSHOT_SCRIPT,
-                    return_by_value=True,
-                    await_promise=False,
-                    timeout=POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+                result = await self._execute_observation_command(
+                    {
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+                            "returnByValue": True,
+                            "awaitPromise": False,
+                            "timeout": POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+                        },
+                    }
                 )
         except TimeoutError:
             # Distinct from the generic guard on purpose: an observation that

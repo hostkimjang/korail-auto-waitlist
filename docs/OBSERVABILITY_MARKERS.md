@@ -24,6 +24,9 @@
 | `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
 
+DOM 스냅샷과 관측 스크린샷의 CDP 호출은 호출측 시간 초과나 외부 취소 시 해당 명령 ID의
+pydoll 대기 등록만 정리한다. 늦은 응답은 무시하며 같은 연결의 다른 명령과 제출 창은 건드리지 않는다.
+
 기존 마커(이번 카드에서 추가 없음, 결정 테이블에서 참조만 함):
 
 - `KORAIL login session marker stage=restored_session present=true|false|unavailable`
@@ -67,10 +70,12 @@
 ## 라운드 2 관측 스크린샷 — 게이트 기본 off (하네스 우선)
 
 사용자 지시(12-16)에 따른 적극적 시각 관측이다. 로그인 시도의 고정 시점 3곳에서
-CDP `Page.captureScreenshot`(PNG, 뷰포트만)을 유한 예산(상한 3초·시도 타임아웃과 최솟값)으로
-캡처한다. 판독(폼 값 유지 여부·제출 버튼 활성/누른 흔적·모달/오버레이/챌린지 출현·
-리다이렉트 흔적)은 저장된 이미지를 오프라인 비전/휴먼 패스로 읽고, 아래 마커가 어느
-시점에 무엇이 저장되었음을 증명한다.
+CDP `Page.captureScreenshot`으로 뷰포트만 PNG로 캡처한다. 디렉터리 확인부터 캡처, 디코딩,
+저장, 보존 정리까지 시점별로 시도 타임아웃과 3초 중 짧은 시간을 기다린다. 파일 I/O는 이벤트
+루프 밖의 전용 작업자 하나에 맡기며, 사용 중이면 다음 관측을 대기열에 넣지 않고 건너뛴다.
+이미 시작된 파일 작업은 취소할 수 없으므로 시간 초과 마커 뒤에 파일이 남을 수 있다. 그러한
+파일에는 `saved` 마커가 보장되지 않는다. 저장이 확인된 이미지는 폼·버튼 상태, 모달·오버레이,
+챌린지 UI 및 문서 전환 흔적의 오프라인 판독에 사용한다.
 
 - 스위치: `KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION`(정확히 true/false, 기본 off —
   꺼진 상태는 마커도 파일도 없이 비용 0). 저장 위치는 서비스 로그 바인드와 동일
@@ -82,23 +87,22 @@ CDP `Page.captureScreenshot`(PNG, 뷰포트만)을 유한 예산(상한 3초·�
 
 | 마커 | 출처 | 의미 |
 |---|---|---|
-| `KORAIL login screenshot observation moment=pre_input\|post_click\|give_up outcome=saved name=<파일> bytes=<n> sha256=<hex> path=<경로>` | `pydoll/login_screenshot_observability.py` | 시점별 증거 이미지 저장. 메타만, 값·비밀 없음 |
+| `KORAIL login screenshot observation moment=pre_input\|post_click\|give_up outcome=saved name=<파일> bytes=<n> sha256=<hex> path=<경로>` | `pydoll/login_screenshot_observability.py` | 시점별 증거 이미지 저장. **마커는** 파일 메타데이터만 기록한다 |
 | 같은 앞부분에 `outcome=disabled reason=no_writable_log_dir` | 같은 곳 | 스위치는 켜졌으나 로그 바인드 사용 불가 |
 | 같은 앞부분에 `outcome=failed reason=timeout` | 같은 곳 | 유한 예산 초과 강등 — 로그인 경로가 붙잡히지 않는다 |
 | 같은 앞부분에 `outcome=failed reason=invalid_moment` | 같은 곳 | 프로그래밍 오류(닫힌 시점 어휘 밖) |
-| 같은 앞부분에 `outcome=failed`(사유 없음) | 같은 곳 | 페이로드·쓰기 실패 — 원문 예외는 로그에 올리지 않는다 |
+| 같은 앞부분에 `outcome=failed`(사유 없음) | 같은 곳 | 작업자 사용 중, 페이로드 또는 저장 실패 — 예외 원문은 기록하지 않는다 |
 
 - 시점 어휘(닫힌 목록): `pre_input`=컨트롤 확인 후·입력 시작 전(기준 이미지),
-  `post_click`=클릭 디스패치 성공 직후(DOM 스냅샷 마커와 같은 정리 경계 안),
-  `give_up`=종단 실패 관찰 직전(관찰 창 만료·응답 실패 포함, 성공 경로는 침묵).
-- 판별 활용: 다음 운영 시도에서 H-C(드미션 중 입력 소실)는 pre_input과 post_click
-  이미지 비교로, H-A(b)/H-D(무반응 페이지·사이트 채널 변경)는 post_click 이미지와
-  정적 조합 시그니처로, H-E(캡처 사각지대)는 give_up 이미지로 교차 확인한다. 이미지
-  판독은 결정 테이블의 마커 조합 판정을 대체하지 않고 보강한다(동일 원칙).
-- 전개: 더미 자격 증명 하네스에서 먼저 검증하고(실계정 소진 0), 확신 생긴 것만 운영
-  경로에 상시화한다. 라이브 발화·운영 상시화(compose 환경변수 추가·재배포)는 모두
-  별도 승인 대상이며 이번 카드에서 발화시키지 않는다. 호스트 Chromium 금지, 컨테이너
-  캡처 후 워크스페이스 회수 관례를 유지한다.
+  `post_click`=클릭 성공 후 지연된 DOM 스냅샷 평가 뒤(같은 정리 경계 안),
+  `give_up`=정상 반환하는 종단 실패의 관측 로그 직전(성공 및 예외 종료는 제외).
+- 판독: 하네스에서 이미지로 입력창·버튼과 페이지 상태를 비교한다. 입력의 실제 보존 여부는
+  재증빙 마커가, 요청 발송은 제출 관측 마커가 판단한다. 이미지는 이 판정들을 대체하지 않는다.
+- 전개: **마스킹하지 않은 이미지 픽셀에 로그인 식별자 등 화면에 보이는 민감정보가 남을 수
+  있다.** `0600`은 파일 접근을 제한할 뿐이며 메타데이터 전용 로그도 픽셀을 가리지 않는다. 더미 계정의 격리
+  컨테이너 하네스에서만 사용하며, 민감정보가 픽셀에 남지 않는 방법을 검증하고 별도 승인을
+  받기 전에는 실계정 스크린샷은 켜지 않는다. 비밀이 들어 있는 이미지는 첨부하거나 공유하지
+  않는다. 이 카드에서 운영 활성화나 호스트 Chromium 실행은 하지 않는다.
 
 ## P0-2 원시 CDP 병행 캡처 — 계측① 구현 기반, 라이브 발화 검증만 (별도 승인)
 

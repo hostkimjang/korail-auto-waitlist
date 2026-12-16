@@ -76,12 +76,12 @@ RUN uv sync --locked --no-dev --extra test --extra browser --no-editable --no-ca
     && playwright install --with-deps chromium \
     && chown -R pwuser:pwuser /ms-playwright
 
-# Contract tests for the standalone daily-booking-check script load it through
-# parents[3] (repo-root layout mirrored under /app), so bake the one root
-# script they reference. Keep in sync with the allowlist in
-# Dockerfile.test.dockerignore; the korail-test-container.sh runner mounts the
-# same file read-only.
+# Contract tests for the standalone root scripts load them through parents[3]
+# (repo-root layout mirrored under /app), so bake the root scripts they
+# reference. Keep in sync with the allowlist in Dockerfile.test.dockerignore;
+# the korail-test-container.sh runner mounts the same files read-only.
 COPY scripts/daily_booking_check.py /app/scripts/daily_booking_check.py
+COPY scripts/login_anomaly_scan.py /app/scripts/login_anomaly_scan.py
 
 # Isolated no-sandbox launch wrapper, identical to the korail-browser-adapter-test
 # profile. Tests never reach real rail accounts: fixtures/mocks only and the

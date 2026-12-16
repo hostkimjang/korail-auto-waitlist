@@ -1,9 +1,162 @@
 {
- "success-window-1212": [
+ "_meta": {
+  "generated_at_utc": "2026-12-16T10:53:20+00:00",
+  "generator": "regenerate_evidence.py — t_29351d94 수정 라운드 1 (리뷰 R5: 실패 7건 전부 커버 + 이벤트별 ts/파일:라인)",
+  "sources": {
+   "current.log": {
+    "lines": 17643,
+    "jsonl_unparsable_skipped": 0,
+    "sha256": "2fbfeb9c79814b2faa072ff4ca242d843e8b383bb521fa2da0663f842267065b"
+   },
+   "current.log.1": {
+    "lines": 27033,
+    "jsonl_unparsable_skipped": 0,
+    "sha256": "fbf587a61ebb7d229634a6495fcdcda64b63ed1c4221be93f8f163ee9bd4b1f5"
+   },
+   "current.log.2": {
+    "lines": 26953,
+    "jsonl_unparsable_skipped": 0,
+    "sha256": "61548b088b686ddc4fe9bcef4f47513996082c61a888dba3eb34ee78eb8d06cd"
+   },
+   "current.log.3": {
+    "lines": 23885,
+    "jsonl_unparsable_skipped": 0,
+    "sha256": "6c717fb6e6c13fc60a0d01956b1b05beeee1550573b16722d022e7a99ddf31df"
+   },
+   "current.log.4": {
+    "lines": 17191,
+    "jsonl_unparsable_skipped": 0,
+    "sha256": "94bdd81d2733ace34b8bcaee8777558bef53ad3d66d06cae1686d7c1d0e801d9"
+   }
+  },
+  "method": "보존 로그 전 파일(current.log~.4)을 회차 창(시작 포함·끝 미포함)으로 스캔(JSONL 파싱, 파싱 불가 라인은 제외 — 건수는 sources 참조). JSON=마커 라인(KORAIL 로거 메시지)+제출 관련 API 접근 라인(POST /v1/prewarm-login, /v1/verify-login). TXT=실패 회차 창 안의 전 라인(헬스체크 폴링 포함 — 재시도 지연 등록 후 유령 시각 대역에 이벤트 부재를 증명하기 위함). 회차 경계는 원시 앵커(콜드 기동 argv, 실패 관찰, 다음 회차 argv) 측정값 기준. 신규 네트워크·런타임 로드 0회.",
+  "episode_windows": {
+   "success-1212": {
+    "start_incl": "2026-12-12T06:16:00+00:00",
+    "end_excl": "2026-12-12T06:20:00+00:00"
+   },
+   "fail-01-1122": {
+    "start_incl": "2026-12-15T11:21:55+00:00",
+    "end_excl": "2026-12-15T11:26:50+00:00"
+   },
+   "fail-02-1200": {
+    "start_incl": "2026-12-15T11:59:50+00:00",
+    "end_excl": "2026-12-15T12:04:40+00:00"
+   },
+   "fail-03-1536": {
+    "start_incl": "2026-12-15T15:35:50+00:00",
+    "end_excl": "2026-12-15T15:37:40+00:00"
+   },
+   "fail-04-1538": {
+    "start_incl": "2026-12-15T15:37:40+00:00",
+    "end_excl": "2026-12-15T15:41:50+00:00"
+   },
+   "fail-05-1610": {
+    "start_incl": "2026-12-15T16:09:45+00:00",
+    "end_excl": "2026-12-15T16:14:20+00:00"
+   },
+   "fail-06-0154": {
+    "start_incl": "2026-12-16T01:53:40+00:00",
+    "end_excl": "2026-12-16T01:55:14.310000+00:00"
+   },
+   "fail-07-0155": {
+    "start_incl": "2026-12-16T01:55:14.320623+00:00",
+    "end_excl": "2026-12-16T01:59:30+00:00"
+   }
+  },
+  "old_group_mapping": {
+   "success-window-1212": "success-1212",
+   "night-1536": "fail-03-1536 + fail-04-1538 (구본 22건은 두 회차 혼합)",
+   "night-154x": "제거 — 빈 창(독립 이벤트 없음, 유령 아님)",
+   "night-160x": "제거 — 빈 창(독립 이벤트 없음, 유령 아님)",
+   "night-161x": "fail-05-1610",
+   "exp-015x": "fail-06-0154 + fail-07-0155 (구본 22건은 두 회차 혼합)",
+   "fail-01-1122 / fail-02-1200": "신규 — 구본 JSON에서 통째 누락됐던 실패 회차"
+  },
+  "counts": {
+   "success-1212": 22,
+   "fail-01-1122": 25,
+   "fail-02-1200": 18,
+   "fail-03-1536": 18,
+   "fail-04-1538": 18,
+   "fail-05-1610": 18,
+   "fail-06-0154": 19,
+   "fail-07-0155": 19
+  },
+  "checks_per_group": [
+   {
+    "group": "success-1212",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 0,
+    "terminal": 1
+   },
+   {
+    "group": "fail-01-1122",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-02-1200",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-03-1536",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-04-1538",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-05-1610",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-06-0154",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   },
+   {
+    "group": "fail-07-0155",
+    "journal": 1,
+    "install_probe": 1,
+    "failure": 1,
+    "terminal": 0
+   }
+  ]
+ },
+ "success-1212": [
+  {
+   "ts": "2026-12-12T06:16:32.247762+00:00",
+   "src": "current.log.2:20248",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=55265 --disable-save-password-bubble --disable-blink-features=AutomationControlled --no-first-run --no-default-browser-check --user-data-dir=[REDACTED]"
+  },
   {
    "ts": "2026-12-12T06:16:33.337474+00:00",
    "src": "current.log.2:20249",
    "msg": "KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH"
+  },
+  {
+   "ts": "2026-12-12T06:16:38.421140+00:00",
+   "src": "current.log.2:20254",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=33487 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
   },
   {
    "ts": "2026-12-12T06:16:39.434573+00:00",
@@ -21,9 +174,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-12T06:17:01.852093+00:00",
+   "src": "current.log.2:20258",
+   "msg": "KORAIL dynapath asset journal flow=background payload={\"assets\": [{\"age_ms\": 24, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 24, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 63, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/fcgnlUZ7kZO7TBIAFXOtaaUWldy5t91C.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 20676, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 20676, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 20733, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/fcgnlUZ7kZO7TBIAFXOtaaUWldy5t91C.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-12T06:17:03.916260+00:00",
    "src": "current.log.2:20259",
    "msg": "KORAIL dynapath install probe flow=background payload={\"env\": {\"has_focus\": false, \"raf_count\": 121, \"raf_max_ms\": 23.4, \"raf_mean_ms\": 16.61, \"timer_deltas_ms\": [514.2, 514.1, 513.2, 514.0], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 596}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 278}}}"
+  },
+  {
+   "ts": "2026-12-12T06:17:03.926694+00:00",
+   "src": "current.log.2:20260",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-12T06:17:03.935464+00:00",
+   "src": "current.log.2:20261",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-12T06:17:04.857058+00:00",
@@ -46,14 +214,29 @@
    "msg": "KORAIL login input humanized chars=14 duration_ms=2842"
   },
   {
+   "ts": "2026-12-12T06:17:10.472196+00:00",
+   "src": "current.log.2:20267",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
    "ts": "2026-12-12T06:17:45.876314+00:00",
    "src": "current.log.2:20269",
    "msg": "KORAIL login click humanized points=29 move_ms=645"
   },
   {
+   "ts": "2026-12-12T06:17:46.311604+00:00",
+   "src": "current.log.2:20270",
+   "msg": "KORAIL login session marker stage=login_page present=true"
+  },
+  {
    "ts": "2026-12-12T06:17:47.247151+00:00",
    "src": "current.log.2:20271",
    "msg": "KORAIL login session probe completed outcome=authenticated"
+  },
+  {
+   "ts": "2026-12-12T06:17:47.250616+00:00",
+   "src": "current.log.2:20272",
+   "msg": "KORAIL login session marker stage=official_session present=true"
   },
   {
    "ts": "2026-12-12T06:17:47.251211+00:00",
@@ -64,9 +247,238 @@
    "ts": "2026-12-12T06:17:47.253047+00:00",
    "src": "current.log.2:20274",
    "msg": "KORAIL login prewarm completed outcome=authenticated"
+  },
+  {
+   "ts": "2026-12-12T06:17:47.254708+00:00",
+   "src": "current.log.2:20275",
+   "msg": "172.18.0.9:57284 - \"POST /v1/prewarm-login HTTP/1.1\" 200"
   }
  ],
- "night-1536": [
+ "fail-01-1122": [
+  {
+   "ts": "2026-12-15T11:22:25.172370+00:00",
+   "src": "current.log:5957",
+   "msg": "KORAIL login session probe completed outcome=logged_out"
+  },
+  {
+   "ts": "2026-12-15T11:22:25.836853+00:00",
+   "src": "current.log:5958",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=35465 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
+  {
+   "ts": "2026-12-15T11:22:27.918604+00:00",
+   "src": "current.log:5959",
+   "msg": "KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH"
+  },
+  {
+   "ts": "2026-12-15T11:22:28.879171+00:00",
+   "src": "current.log:5960",
+   "msg": "KORAIL login session probe completed outcome=logged_out"
+  },
+  {
+   "ts": "2026-12-15T11:22:28.879933+00:00",
+   "src": "current.log:5961",
+   "msg": "KORAIL login session marker stage=restored_session present=false"
+  },
+  {
+   "ts": "2026-12-15T11:22:48.231668+00:00",
+   "src": "current.log:5963",
+   "msg": "KORAIL dynapath asset journal flow=background payload={\"assets\": [{\"age_ms\": 26, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 26, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 49, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 18734, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 18734, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 18783, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
+   "ts": "2026-12-15T11:22:50.300730+00:00",
+   "src": "current.log:5964",
+   "msg": "KORAIL dynapath install probe flow=background payload={\"env\": {\"has_focus\": false, \"raf_count\": 121, \"raf_max_ms\": 23.1, \"raf_mean_ms\": 16.66, \"timer_deltas_ms\": [515.0, 513.8, 518.5, 513.2], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 113}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 585}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 211}}}"
+  },
+  {
+   "ts": "2026-12-15T11:22:50.324766+00:00",
+   "src": "current.log:5965",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T11:22:50.339997+00:00",
+   "src": "current.log:5966",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
+  },
+  {
+   "ts": "2026-12-15T11:22:51.320993+00:00",
+   "src": "current.log:5967",
+   "msg": "KORAIL login ambient drift dispatched points=28 move_ms=625"
+  },
+  {
+   "ts": "2026-12-15T11:22:53.509615+00:00",
+   "src": "current.log:5968",
+   "msg": "KORAIL login input humanized chars=10 duration_ms=2050"
+  },
+  {
+   "ts": "2026-12-15T11:22:54.266118+00:00",
+   "src": "current.log:5969",
+   "msg": "KORAIL login ambient drift dispatched points=23 move_ms=507"
+  },
+  {
+   "ts": "2026-12-15T11:22:57.515515+00:00",
+   "src": "current.log:5970",
+   "msg": "KORAIL login input humanized chars=14 duration_ms=3093"
+  },
+  {
+   "ts": "2026-12-15T11:22:57.518845+00:00",
+   "src": "current.log:5971",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T11:23:21.468390+00:00",
+   "src": "current.log:5973",
+   "msg": "KORAIL login click humanized points=22 move_ms=388"
+  },
+  {
+   "ts": "2026-12-15T11:23:45.889189+00:00",
+   "src": "current.log:5975",
+   "msg": "KORAIL login submission failure observation flow=background header=absent failure_layer=page_load_failed requests=[]"
+  },
+  {
+   "ts": "2026-12-15T11:23:45.896055+00:00",
+   "src": "current.log:5976",
+   "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 77011, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 58443, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 58434, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-15T11:23:46.115984+00:00",
+   "src": "current.log:5977",
+   "msg": "KORAIL login prewarm unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-15T11:23:46.119769+00:00",
+   "src": "current.log:5978",
+   "msg": "172.18.0.10:51740 - \"POST /v1/prewarm-login HTTP/1.1\" 200"
+  },
+  {
+   "ts": "2026-12-15T11:23:56.187254+00:00",
+   "src": "current.log:5980",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=56505 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
+  {
+   "ts": "2026-12-15T11:23:57.225825+00:00",
+   "src": "current.log:5981",
+   "msg": "KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH"
+  },
+  {
+   "ts": "2026-12-15T11:23:58.268714+00:00",
+   "src": "current.log:5982",
+   "msg": "KORAIL login session probe completed outcome=logged_out"
+  },
+  {
+   "ts": "2026-12-15T11:23:58.270101+00:00",
+   "src": "current.log:5983",
+   "msg": "KORAIL login session marker stage=restored_session present=false"
+  },
+  {
+   "ts": "2026-12-15T11:23:58.271300+00:00",
+   "src": "current.log:5984",
+   "msg": "KORAIL login submission deferred reason=provider_access_restricted retry_after_seconds=2175"
+  },
+  {
+   "ts": "2026-12-15T11:23:58.413131+00:00",
+   "src": "current.log:5985",
+   "msg": "172.18.0.10:36954 - \"POST /v1/prewarm-login HTTP/1.1\" 200"
+  }
+ ],
+ "fail-02-1200": [
+  {
+   "ts": "2026-12-15T12:00:21.948879+00:00",
+   "src": "current.log:6277",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=53997 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
+  {
+   "ts": "2026-12-15T12:00:22.962305+00:00",
+   "src": "current.log:6278",
+   "msg": "KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH"
+  },
+  {
+   "ts": "2026-12-15T12:00:24.025695+00:00",
+   "src": "current.log:6279",
+   "msg": "KORAIL login session probe completed outcome=logged_out"
+  },
+  {
+   "ts": "2026-12-15T12:00:24.026384+00:00",
+   "src": "current.log:6280",
+   "msg": "KORAIL login session marker stage=restored_session present=false"
+  },
+  {
+   "ts": "2026-12-15T12:00:33.444510+00:00",
+   "src": "current.log:6281",
+   "msg": "KORAIL dynapath asset journal flow=background payload={\"assets\": [{\"age_ms\": 19, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 19, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 47, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 8644, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 8644, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 8683, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
+   "ts": "2026-12-15T12:00:35.531314+00:00",
+   "src": "current.log:6282",
+   "msg": "KORAIL dynapath install probe flow=background payload={\"env\": {\"has_focus\": false, \"raf_count\": 120, \"raf_max_ms\": 23.7, \"raf_mean_ms\": 16.67, \"timer_deltas_ms\": [513.8, 513.3, 513.2, 513.2], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 113}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 585}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 211}}}"
+  },
+  {
+   "ts": "2026-12-15T12:00:35.537196+00:00",
+   "src": "current.log:6283",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T12:00:35.540256+00:00",
+   "src": "current.log:6284",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
+  },
+  {
+   "ts": "2026-12-15T12:00:36.481758+00:00",
+   "src": "current.log:6285",
+   "msg": "KORAIL login ambient drift dispatched points=29 move_ms=486"
+  },
+  {
+   "ts": "2026-12-15T12:00:38.620441+00:00",
+   "src": "current.log:6287",
+   "msg": "KORAIL login input humanized chars=10 duration_ms=2022"
+  },
+  {
+   "ts": "2026-12-15T12:00:39.458937+00:00",
+   "src": "current.log:6288",
+   "msg": "KORAIL login ambient drift dispatched points=24 move_ms=496"
+  },
+  {
+   "ts": "2026-12-15T12:00:42.451958+00:00",
+   "src": "current.log:6289",
+   "msg": "KORAIL login input humanized chars=14 duration_ms=2850"
+  },
+  {
+   "ts": "2026-12-15T12:00:42.455548+00:00",
+   "src": "current.log:6290",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T12:01:14.131459+00:00",
+   "src": "current.log:6292",
+   "msg": "KORAIL login click humanized points=29 move_ms=501"
+  },
+  {
+   "ts": "2026-12-15T12:01:38.361195+00:00",
+   "src": "current.log:6294",
+   "msg": "KORAIL login submission failure observation flow=background header=absent failure_layer=page_load_failed requests=[]"
+  },
+  {
+   "ts": "2026-12-15T12:01:38.362950+00:00",
+   "src": "current.log:6295",
+   "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 74336, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 65812, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 65804, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-15T12:01:38.568748+00:00",
+   "src": "current.log:6296",
+   "msg": "KORAIL login prewarm unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-15T12:01:38.569995+00:00",
+   "src": "current.log:6297",
+   "msg": "172.18.0.10:49864 - \"POST /v1/prewarm-login HTTP/1.1\" 200"
+  }
+ ],
+ "fail-03-1536": [
+  {
+   "ts": "2026-12-15T15:36:19.794928+00:00",
+   "src": "current.log:8013",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=56927 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
   {
    "ts": "2026-12-15T15:36:21.272271+00:00",
    "src": "current.log:8016",
@@ -83,9 +495,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-15T15:36:36.330342+00:00",
+   "src": "current.log:8022",
+   "msg": "KORAIL dynapath asset journal flow=required payload={\"assets\": [{\"age_ms\": 23, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 23, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 50, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 10723, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 10723, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 10854, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-15T15:36:38.392218+00:00",
    "src": "current.log:8023",
    "msg": "KORAIL dynapath install probe flow=required payload={\"env\": {\"has_focus\": false, \"raf_count\": 120, \"raf_max_ms\": 22.2, \"raf_mean_ms\": 16.67, \"timer_deltas_ms\": [513.3, 513.3, 513.4, 514.7], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 563}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 226}}}"
+  },
+  {
+   "ts": "2026-12-15T15:36:38.406979+00:00",
+   "src": "current.log:8024",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T15:36:38.417795+00:00",
+   "src": "current.log:8025",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-15T15:36:39.457764+00:00",
@@ -108,6 +535,11 @@
    "msg": "KORAIL login input humanized chars=10 duration_ms=1960"
   },
   {
+   "ts": "2026-12-15T15:36:44.665615+00:00",
+   "src": "current.log:8030",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
    "ts": "2026-12-15T15:37:09.012292+00:00",
    "src": "current.log:8037",
    "msg": "KORAIL login click humanized points=28 move_ms=542"
@@ -121,6 +553,23 @@
    "ts": "2026-12-15T15:37:33.211825+00:00",
    "src": "current.log:8043",
    "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 70464, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 59890, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 59884, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-15T15:37:33.488980+00:00",
+   "src": "current.log:8044",
+   "msg": "KORAIL login verification unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-15T15:37:33.492237+00:00",
+   "src": "current.log:8045",
+   "msg": "172.18.0.10:60344 - \"POST /v1/verify-login HTTP/1.1\" 200"
+  }
+ ],
+ "fail-04-1538": [
+  {
+   "ts": "2026-12-15T15:37:48.199811+00:00",
+   "src": "current.log:8049",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=53611 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
   },
   {
    "ts": "2026-12-15T15:37:49.212467+00:00",
@@ -138,9 +587,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-15T15:38:01.461217+00:00",
+   "src": "current.log:8056",
+   "msg": "KORAIL dynapath asset journal flow=required payload={\"assets\": [{\"age_ms\": 8, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 8, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 31, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 10950, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 10950, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 11045, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-15T15:38:03.534357+00:00",
    "src": "current.log:8057",
    "msg": "KORAIL dynapath install probe flow=required payload={\"env\": {\"has_focus\": false, \"raf_count\": 120, \"raf_max_ms\": 25.5, \"raf_mean_ms\": 16.68, \"timer_deltas_ms\": [513.6, 515.7, 514.0, 513.5], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 563}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 226}}}"
+  },
+  {
+   "ts": "2026-12-15T15:38:03.549912+00:00",
+   "src": "current.log:8058",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T15:38:03.555926+00:00",
+   "src": "current.log:8059",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-15T15:38:04.354152+00:00",
@@ -163,6 +627,11 @@
    "msg": "KORAIL login input humanized chars=14 duration_ms=2866"
   },
   {
+   "ts": "2026-12-15T15:38:10.494234+00:00",
+   "src": "current.log:8066",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
    "ts": "2026-12-15T15:38:24.539516+00:00",
    "src": "current.log:8070",
    "msg": "KORAIL login click humanized points=29 move_ms=363"
@@ -176,11 +645,24 @@
    "ts": "2026-12-15T15:38:48.933508+00:00",
    "src": "current.log:8077",
    "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 58878, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 47964, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 47958, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-15T15:38:49.126717+00:00",
+   "src": "current.log:8078",
+   "msg": "KORAIL login verification unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-15T15:38:49.128156+00:00",
+   "src": "current.log:8079",
+   "msg": "172.18.0.10:33834 - \"POST /v1/verify-login HTTP/1.1\" 200"
   }
  ],
- "night-154x": [],
- "night-160x": [],
- "night-161x": [
+ "fail-05-1610": [
+  {
+   "ts": "2026-12-15T16:10:13.267344+00:00",
+   "src": "current.log:8343",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=42413 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
   {
    "ts": "2026-12-15T16:10:14.296072+00:00",
    "src": "current.log:8344",
@@ -197,9 +679,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-15T16:10:31.582949+00:00",
+   "src": "current.log:8351",
+   "msg": "KORAIL dynapath asset journal flow=required payload={\"assets\": [{\"age_ms\": 21, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 21, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 45, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 15590, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 15590, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 15629, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-15T16:10:33.642869+00:00",
    "src": "current.log:8353",
    "msg": "KORAIL dynapath install probe flow=required payload={\"env\": {\"has_focus\": false, \"raf_count\": 121, \"raf_max_ms\": 20.8, \"raf_mean_ms\": 16.66, \"timer_deltas_ms\": [514.8, 513.1, 513.2, 513.6], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 563}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 226}}}"
+  },
+  {
+   "ts": "2026-12-15T16:10:33.658314+00:00",
+   "src": "current.log:8354",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-15T16:10:33.669863+00:00",
+   "src": "current.log:8355",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-15T16:10:34.644676+00:00",
@@ -222,6 +719,11 @@
    "msg": "KORAIL login input humanized chars=14 duration_ms=3181"
   },
   {
+   "ts": "2026-12-15T16:10:41.035668+00:00",
+   "src": "current.log:8360",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
    "ts": "2026-12-15T16:10:55.000664+00:00",
    "src": "current.log:8364",
    "msg": "KORAIL login click humanized points=25 move_ms=569"
@@ -235,9 +737,24 @@
    "ts": "2026-12-15T16:11:19.249613+00:00",
    "src": "current.log:8371",
    "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 63808, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 48366, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 48350, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-15T16:11:19.799632+00:00",
+   "src": "current.log:8372",
+   "msg": "KORAIL login verification unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-15T16:11:19.803744+00:00",
+   "src": "current.log:8373",
+   "msg": "172.18.0.10:36596 - \"POST /v1/verify-login HTTP/1.1\" 200"
   }
  ],
- "exp-015x": [
+ "fail-06-0154": [
+  {
+   "ts": "2026-12-16T01:54:06.715238+00:00",
+   "src": "current.log:13047",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=47675 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
+  },
   {
    "ts": "2026-12-16T01:54:07.843413+00:00",
    "src": "current.log:13048",
@@ -254,9 +771,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-16T01:54:29.055992+00:00",
+   "src": "current.log:13055",
+   "msg": "KORAIL dynapath asset journal flow=required payload={\"assets\": [{\"age_ms\": 70, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 70, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 233, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 18023, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 18023, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 18068, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-16T01:54:31.177016+00:00",
    "src": "current.log:13056",
    "msg": "KORAIL dynapath install probe flow=required payload={\"env\": {\"has_focus\": false, \"raf_count\": 115, \"raf_max_ms\": 65.4, \"raf_mean_ms\": 17.53, \"timer_deltas_ms\": [567.8, 514.6, 513.5, 516.1], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 563}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 226}}}"
+  },
+  {
+   "ts": "2026-12-16T01:54:31.194345+00:00",
+   "src": "current.log:13057",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-16T01:54:31.202964+00:00",
+   "src": "current.log:13058",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-16T01:54:32.040970+00:00",
@@ -279,6 +811,16 @@
    "msg": "KORAIL login input humanized chars=14 duration_ms=3006"
   },
   {
+   "ts": "2026-12-16T01:54:38.369493+00:00",
+   "src": "current.log:13065",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-16T01:54:48.440283+00:00",
+   "src": "current.log:13068",
+   "msg": "KORAIL login transport unwrap stage=pre_submit outcome=restored"
+  },
+  {
    "ts": "2026-12-16T01:54:49.726599+00:00",
    "src": "current.log:13069",
    "msg": "KORAIL login click humanized points=31 move_ms=635"
@@ -292,6 +834,23 @@
    "ts": "2026-12-16T01:55:13.760287+00:00",
    "src": "current.log:13076",
    "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 63245, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 45340, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 45303, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-16T01:55:14.303265+00:00",
+   "src": "current.log:13077",
+   "msg": "KORAIL login verification unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-16T01:55:14.307586+00:00",
+   "src": "current.log:13078",
+   "msg": "172.18.0.10:40424 - \"POST /v1/verify-login HTTP/1.1\" 200"
+  }
+ ],
+ "fail-07-0155": [
+  {
+   "ts": "2026-12-16T01:55:14.320623+00:00",
+   "src": "current.log:13079",
+   "msg": "KORAIL Chromium launch argv: google-chrome --remote-debugging-port=47257 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check"
   },
   {
    "ts": "2026-12-16T01:55:15.549812+00:00",
@@ -309,9 +868,24 @@
    "msg": "KORAIL login session marker stage=restored_session present=false"
   },
   {
+   "ts": "2026-12-16T01:55:36.221623+00:00",
+   "src": "current.log:13087",
+   "msg": "KORAIL dynapath asset journal flow=required payload={\"assets\": [{\"age_ms\": 31, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 1}, {\"age_ms\": 31, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 2}, {\"age_ms\": 96, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 3}, {\"age_ms\": 18134, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/dp.helper.js\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 4}, {\"age_ms\": 18134, \"host\": \"www.korail.com\", \"path\": \"/dynaPath.do\", \"query_present\": false, \"resource_type\": \"script\", \"sequence\": 5}, {\"age_ms\": 18223, \"host\": \"cdn.korail.com\", \"path\": \"/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js\", \"query_present\": false, \"resource_type\": \"xhr\", \"sequence\": 6}], \"dyna_request_count\": 6, \"truncated\": false}"
+  },
+  {
    "ts": "2026-12-16T01:55:38.311478+00:00",
    "src": "current.log:13088",
    "msg": "KORAIL dynapath install probe flow=required payload={\"env\": {\"has_focus\": false, \"raf_count\": 121, \"raf_max_ms\": 23.6, \"raf_mean_ms\": 16.63, \"timer_deltas_ms\": [516.5, 521.9, 513.6, 514.0], \"visible\": true}, \"install\": {\"dp_serial_typeof\": \"function\", \"dp_submit_typeof\": \"function\", \"dp_symbol_key_typeof\": \"function\", \"dp_typeof\": \"object\", \"dynapath_window_keys\": [\"DynamicsCompressorNode\", \"dp\"], \"window_fetch\": {\"arg_count\": 2, \"native\": false, \"present\": true, \"to_string_length\": 37}, \"xhr_open\": {\"arg_count\": 5, \"native\": false, \"present\": true, \"to_string_length\": 563}, \"xhr_send\": {\"arg_count\": 1, \"native\": false, \"present\": true, \"to_string_length\": 226}}}"
+  },
+  {
+   "ts": "2026-12-16T01:55:38.319834+00:00",
+   "src": "current.log:13089",
+   "msg": "KORAIL login tab activation observation stage=pre_control_scan payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-16T01:55:38.327745+00:00",
+   "src": "current.log:13090",
+   "msg": "KORAIL login control marker stage=login_method_tab outcome=ready"
   },
   {
    "ts": "2026-12-16T01:55:39.270655+00:00",
@@ -334,6 +908,16 @@
    "msg": "KORAIL login input humanized chars=14 duration_ms=3068"
   },
   {
+   "ts": "2026-12-16T01:55:45.377192+00:00",
+   "src": "current.log:13097",
+   "msg": "KORAIL login tab activation observation stage=pre_value_attestation payload={\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}"
+  },
+  {
+   "ts": "2026-12-16T01:56:18.625741+00:00",
+   "src": "current.log:13102",
+   "msg": "KORAIL login transport unwrap stage=pre_submit outcome=restored"
+  },
+  {
    "ts": "2026-12-16T01:56:19.840145+00:00",
    "src": "current.log:13103",
    "msg": "KORAIL login click humanized points=24 move_ms=418"
@@ -347,6 +931,16 @@
    "ts": "2026-12-16T01:56:44.201905+00:00",
    "src": "current.log:13108",
    "msg": "KORAIL login page load forensics stage=login_response payload={\"issued_by_us\": [{\"age_ms\": 86672, \"label\": \"login_main_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/\"}}, {\"age_ms\": 68611, \"label\": \"login_page_navigate\", \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}}], \"navigation\": {\"current_index\": 4, \"current_url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"entry_count\": 5, \"has_reload_entry\": false, \"reload_entry_count\": 0, \"transition_types\": [\"unknown\", \"unknown\", \"unknown\", \"unknown\", \"unknown\"]}, \"page\": {\"document_age_ms\": 68589, \"document_reload_detected\": false, \"navigation_type\": \"navigate\", \"ready_state\": \"complete\", \"redirect_count\": 0, \"url\": {\"fragment_present\": false, \"query_present\": false, \"url\": \"https://www.korail.com/ticket/login\"}, \"visibility\": \"visible\"}, \"tab_activation\": [{\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_control_scan\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}, {\"hidden_to_visible\": false, \"outcome\": \"activated\", \"stage\": \"pre_value_attestation\", \"visibility_after\": \"visible\", \"visibility_before\": \"visible\"}]}"
+  },
+  {
+   "ts": "2026-12-16T01:56:44.473041+00:00",
+   "src": "current.log:13109",
+   "msg": "KORAIL login verification unavailable at stage=login_response"
+  },
+  {
+   "ts": "2026-12-16T01:56:44.473996+00:00",
+   "src": "current.log:13110",
+   "msg": "172.18.0.10:46168 - \"POST /v1/verify-login HTTP/1.1\" 200"
   }
  ]
 }

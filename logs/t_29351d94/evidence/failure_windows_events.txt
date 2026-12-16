@@ -1,24 +1,15 @@
-2026-12-15T11:02:22.854804+00:00 current.log:5785 KORAIL login session probe completed outcome=authenticated
-2026-12-15T11:02:22.857631+00:00 current.log:5786 KORAIL login prewarm completed outcome=authenticated
-2026-12-15T11:02:22.858958+00:00 current.log:5787 172.18.0.10:41776 - "POST /v1/prewarm-login HTTP/1.1" 200
-2026-12-15T11:05:13.105087+00:00 current.log:5810 172.18.0.10:55036 - "GET /v1/session-state HTTP/1.1" 200
-2026-12-15T11:07:23.459096+00:00 current.log:5828 KORAIL login session probe completed outcome=authenticated
-2026-12-15T11:07:23.461889+00:00 current.log:5829 KORAIL login prewarm completed outcome=authenticated
-2026-12-15T11:07:23.463100+00:00 current.log:5830 172.18.0.10:39038 - "POST /v1/prewarm-login HTTP/1.1" 200
-2026-12-15T11:07:43.503939+00:00 current.log:5833 172.18.0.10:50740 - "GET /v1/session-state HTTP/1.1" 200
-2026-12-15T11:12:24.003199+00:00 current.log:5871 KORAIL login session probe completed outcome=authenticated
-2026-12-15T11:12:24.006895+00:00 current.log:5872 KORAIL login prewarm completed outcome=authenticated
-2026-12-15T11:12:24.008173+00:00 current.log:5873 172.18.0.10:44130 - "POST /v1/prewarm-login HTTP/1.1" 200
-2026-12-15T11:12:44.040705+00:00 current.log:5876 172.18.0.10:50336 - "GET /v1/session-state HTTP/1.1" 200
-2026-12-15T11:17:24.601997+00:00 current.log:5914 KORAIL login session probe completed outcome=authenticated
-2026-12-15T11:17:24.604040+00:00 current.log:5915 KORAIL login prewarm completed outcome=authenticated
-2026-12-15T11:17:24.605188+00:00 current.log:5916 172.18.0.10:58468 - "POST /v1/prewarm-login HTTP/1.1" 200
-2026-12-15T11:19:30.531153+00:00 current.log:5933 127.0.0.1:50304 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:22:00.906669+00:00 current.log:5953 127.0.0.1:47074 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:22:04.999010+00:00 current.log:5954 172.18.0.10:47334 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:22:15.014153+00:00 current.log:5955 172.18.0.10:46858 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:22:25.027683+00:00 current.log:5956 172.18.0.10:51740 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-15T11:22:25.172370+00:00 current.log:5957 KORAIL login session probe completed outcome=logged_out
+2026-12-15T11:22:25.836853+00:00 current.log:5958 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=35465 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
 2026-12-15T11:22:27.918604+00:00 current.log:5959 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
 2026-12-15T11:22:28.879171+00:00 current.log:5960 KORAIL login session probe completed outcome=logged_out
 2026-12-15T11:22:28.879933+00:00 current.log:5961 KORAIL login session marker stage=restored_session present=false
-2026-12-15T11:22:50.300730+00:00 current.log:5964 KORAIL dynapath install probe flow=background payload={"env": {"has_focus": false, "raf_count": 121, "raf_max_ms": 23.1, "raf_mean_ms": 16.66, "timer_deltas_ms": [515.0, 513.8, 518.5, 513.2], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"
+2026-12-15T11:22:31.088892+00:00 current.log:5962 127.0.0.1:47324 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:22:48.231668+00:00 current.log:5963 KORAIL dynapath asset journal flow=background payload={"assets": [{"age_ms": 26, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 26, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 49, "host": "cdn.korail.com", "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 18734, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 18734, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 18783, "host": "cdn.korail.com", "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-15T11:22:50.300730+00:00 current.log:5964 KORAIL dynapath install probe flow=background payload={"env": {"has_focus": false, "raf_count": 121, "raf_max_ms": 23.1, "raf_mean_ms": 16.66, "timer_deltas_ms": [515.0, 513.8, 518.5, 513.2], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 113}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 585}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 211}}}
 2026-12-15T11:22:50.324766+00:00 current.log:5965 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
 2026-12-15T11:22:50.339997+00:00 current.log:5966 KORAIL login control marker stage=login_method_tab outcome=ready
 2026-12-15T11:22:51.320993+00:00 current.log:5967 KORAIL login ambient drift dispatched points=28 move_ms=625
@@ -26,71 +17,351 @@
 2026-12-15T11:22:54.266118+00:00 current.log:5969 KORAIL login ambient drift dispatched points=23 move_ms=507
 2026-12-15T11:22:57.515515+00:00 current.log:5970 KORAIL login input humanized chars=14 duration_ms=3093
 2026-12-15T11:22:57.518845+00:00 current.log:5971 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T11:23:01.179935+00:00 current.log:5972 127.0.0.1:33220 - "GET /readyz HTTP/1.1" 200
 2026-12-15T11:23:21.468390+00:00 current.log:5973 KORAIL login click humanized points=22 move_ms=388
+2026-12-15T11:23:31.260557+00:00 current.log:5974 127.0.0.1:41838 - "GET /readyz HTTP/1.1" 200
 2026-12-15T11:23:45.889189+00:00 current.log:5975 KORAIL login submission failure observation flow=background header=absent failure_layer=page_load_failed requests=[]
-2026-12-15T11:23:45.896055+00:00 current.log:5976 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 77011, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 58443, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"c
+2026-12-15T11:23:45.896055+00:00 current.log:5976 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 77011, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 58443, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 58434, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
 2026-12-15T11:23:46.115984+00:00 current.log:5977 KORAIL login prewarm unavailable at stage=login_response
 2026-12-15T11:23:46.119769+00:00 current.log:5978 172.18.0.10:51740 - "POST /v1/prewarm-login HTTP/1.1" 200
+2026-12-15T11:23:56.159331+00:00 current.log:5979 172.18.0.10:36954 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:23:56.187254+00:00 current.log:5980 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=56505 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
 2026-12-15T11:23:57.225825+00:00 current.log:5981 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
 2026-12-15T11:23:58.268714+00:00 current.log:5982 KORAIL login session probe completed outcome=logged_out
 2026-12-15T11:23:58.270101+00:00 current.log:5983 KORAIL login session marker stage=restored_session present=false
 2026-12-15T11:23:58.271300+00:00 current.log:5984 KORAIL login submission deferred reason=provider_access_restricted retry_after_seconds=2175
 2026-12-15T11:23:58.413131+00:00 current.log:5985 172.18.0.10:36954 - "POST /v1/prewarm-login HTTP/1.1" 200
+2026-12-15T11:24:01.348357+00:00 current.log:5986 127.0.0.1:42258 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:24:08.437628+00:00 current.log:5987 172.18.0.10:51376 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:24:18.471548+00:00 current.log:5988 172.18.0.10:40724 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:24:28.488715+00:00 current.log:5989 172.18.0.10:38704 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:24:31.442650+00:00 current.log:5990 127.0.0.1:38584 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:24:38.500192+00:00 current.log:5991 172.18.0.10:35080 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:24:48.537291+00:00 current.log:5992 172.18.0.10:45134 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:24:58.549829+00:00 current.log:5993 172.18.0.10:41428 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:01.615315+00:00 current.log:5994 127.0.0.1:43320 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:25:08.564844+00:00 current.log:5995 172.18.0.10:45124 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:18.575443+00:00 current.log:5996 172.18.0.10:51870 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:28.586908+00:00 current.log:5997 172.18.0.10:38014 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:31.702255+00:00 current.log:5998 127.0.0.1:53086 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:25:38.595178+00:00 current.log:5999 172.18.0.10:51950 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:48.606635+00:00 current.log:6000 172.18.0.10:52660 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:25:58.615231+00:00 current.log:6001 172.18.0.10:54856 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:26:01.801346+00:00 current.log:6002 127.0.0.1:49334 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:26:08.627984+00:00 current.log:6003 172.18.0.10:46716 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:26:18.636224+00:00 current.log:6004 172.18.0.10:53356 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-15T11:26:28.650701+00:00 current.log:6005 172.18.0.10:50324 - "GET /v1/session-state HTTP/1.1" 200
-2026-12-15T11:28:38.805038+00:00 current.log:6023 172.18.0.10:60820 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:26:31.864305+00:00 current.log:6006 127.0.0.1:45306 - "GET /readyz HTTP/1.1" 200
+2026-12-15T11:26:38.669626+00:00 current.log:6007 172.18.0.10:50988 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:26:48.687835+00:00 current.log:6008 172.18.0.10:41214 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T11:59:51.903986+00:00 current.log:6272 172.18.0.10:48906 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:00:01.911590+00:00 current.log:6273 172.18.0.10:46514 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:00:07.785047+00:00 current.log:6274 127.0.0.1:52338 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:00:11.919820+00:00 current.log:6275 172.18.0.10:45586 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:00:21.928292+00:00 current.log:6276 172.18.0.10:49864 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:00:21.948879+00:00 current.log:6277 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=53997 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
 2026-12-15T12:00:22.962305+00:00 current.log:6278 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
 2026-12-15T12:00:24.025695+00:00 current.log:6279 KORAIL login session probe completed outcome=logged_out
 2026-12-15T12:00:24.026384+00:00 current.log:6280 KORAIL login session marker stage=restored_session present=false
-2026-12-15T12:00:35.531314+00:00 current.log:6282 KORAIL dynapath install probe flow=background payload={"env": {"has_focus": false, "raf_count": 120, "raf_max_ms": 23.7, "raf_mean_ms": 16.67, "timer_deltas_ms": [513.8, 513.3, 513.2, 513.2], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"
+2026-12-15T12:00:33.444510+00:00 current.log:6281 KORAIL dynapath asset journal flow=background payload={"assets": [{"age_ms": 19, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 19, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 47, "host": "cdn.korail.com", "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 8644, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 8644, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 8683, "host": "cdn.korail.com", "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-15T12:00:35.531314+00:00 current.log:6282 KORAIL dynapath install probe flow=background payload={"env": {"has_focus": false, "raf_count": 120, "raf_max_ms": 23.7, "raf_mean_ms": 16.67, "timer_deltas_ms": [513.8, 513.3, 513.2, 513.2], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 113}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 585}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 211}}}
 2026-12-15T12:00:35.537196+00:00 current.log:6283 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
 2026-12-15T12:00:35.540256+00:00 current.log:6284 KORAIL login control marker stage=login_method_tab outcome=ready
 2026-12-15T12:00:36.481758+00:00 current.log:6285 KORAIL login ambient drift dispatched points=29 move_ms=486
+2026-12-15T12:00:37.857426+00:00 current.log:6286 127.0.0.1:36536 - "GET /readyz HTTP/1.1" 200
 2026-12-15T12:00:38.620441+00:00 current.log:6287 KORAIL login input humanized chars=10 duration_ms=2022
 2026-12-15T12:00:39.458937+00:00 current.log:6288 KORAIL login ambient drift dispatched points=24 move_ms=496
 2026-12-15T12:00:42.451958+00:00 current.log:6289 KORAIL login input humanized chars=14 duration_ms=2850
 2026-12-15T12:00:42.455548+00:00 current.log:6290 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T12:01:07.940809+00:00 current.log:6291 127.0.0.1:59944 - "GET /readyz HTTP/1.1" 200
 2026-12-15T12:01:14.131459+00:00 current.log:6292 KORAIL login click humanized points=29 move_ms=501
+2026-12-15T12:01:38.014079+00:00 current.log:6293 127.0.0.1:55604 - "GET /readyz HTTP/1.1" 200
 2026-12-15T12:01:38.361195+00:00 current.log:6294 KORAIL login submission failure observation flow=background header=absent failure_layer=page_load_failed requests=[]
-2026-12-15T12:01:38.362950+00:00 current.log:6295 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 74336, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 65812, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"c
+2026-12-15T12:01:38.362950+00:00 current.log:6295 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 74336, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 65812, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 65804, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
 2026-12-15T12:01:38.568748+00:00 current.log:6296 KORAIL login prewarm unavailable at stage=login_response
 2026-12-15T12:01:38.569995+00:00 current.log:6297 172.18.0.10:49864 - "POST /v1/prewarm-login HTTP/1.1" 200
-2026-12-16T01:53:34.146246+00:00 current.log:13037 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
-2026-12-16T01:53:38.017567+00:00 current.log:13038 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:01:48.610149+00:00 current.log:6298 172.18.0.10:56858 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:01:58.628277+00:00 current.log:6299 172.18.0.10:34644 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:08.080518+00:00 current.log:6300 127.0.0.1:48712 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:02:08.645212+00:00 current.log:6301 172.18.0.10:57998 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:18.664245+00:00 current.log:6302 172.18.0.10:50792 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:28.675919+00:00 current.log:6303 172.18.0.10:36586 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:38.146535+00:00 current.log:6304 127.0.0.1:60834 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:02:38.694574+00:00 current.log:6305 172.18.0.10:34280 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:48.708870+00:00 current.log:6306 172.18.0.10:49322 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:02:58.725514+00:00 current.log:6307 172.18.0.10:46514 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:08.210987+00:00 current.log:6308 127.0.0.1:56216 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:03:08.735527+00:00 current.log:6309 172.18.0.10:53082 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:18.746097+00:00 current.log:6310 172.18.0.10:38222 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:28.762004+00:00 current.log:6311 172.18.0.10:34340 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:38.290455+00:00 current.log:6312 127.0.0.1:55182 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:03:38.780388+00:00 current.log:6313 172.18.0.10:38138 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:48.808679+00:00 current.log:6314 172.18.0.10:54844 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:03:58.829237+00:00 current.log:6315 172.18.0.10:46704 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:04:08.366613+00:00 current.log:6316 127.0.0.1:51554 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:04:08.856711+00:00 current.log:6317 172.18.0.10:59464 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:04:18.870489+00:00 current.log:6318 172.18.0.10:34080 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:04:28.896187+00:00 current.log:6319 172.18.0.10:44992 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T12:04:38.451272+00:00 current.log:6320 127.0.0.1:44986 - "GET /readyz HTTP/1.1" 200
+2026-12-15T12:04:38.917846+00:00 current.log:6321 172.18.0.10:41822 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:35:50.688496+00:00 current.log:8008 127.0.0.1:33774 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:35:56.134831+00:00 current.log:8009 172.18.0.10:58542 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:05.170883+00:00 current.log:8010 172.18.0.10:60592 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:06.162559+00:00 current.log:8011 172.18.0.10:60592 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:16.183973+00:00 current.log:8012 172.18.0.10:60344 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:19.794928+00:00 current.log:8013 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=56927 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
+2026-12-15T15:36:20.137666+00:00 current.log:8014 172.18.0.10:60350 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:20.768710+00:00 current.log:8015 127.0.0.1:45924 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:36:21.272271+00:00 current.log:8016 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
+2026-12-15T15:36:22.745772+00:00 current.log:8017 KORAIL login session probe completed outcome=logged_out
+2026-12-15T15:36:22.746822+00:00 current.log:8018 KORAIL login session marker stage=restored_session present=false
+2026-12-15T15:36:26.197645+00:00 current.log:8019 172.18.0.10:47150 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:35.161960+00:00 current.log:8020 172.18.0.10:39718 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:36.203475+00:00 current.log:8021 172.18.0.10:39718 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:36.330342+00:00 current.log:8022 KORAIL dynapath asset journal flow=required payload={"assets": [{"age_ms": 23, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 23, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 50, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 10723, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 10723, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 10854, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-15T15:36:38.392218+00:00 current.log:8023 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 120, "raf_max_ms": 22.2, "raf_mean_ms": 16.67, "timer_deltas_ms": [513.3, 513.3, 513.4, 514.7], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 37}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 563}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 226}}}
+2026-12-15T15:36:38.406979+00:00 current.log:8024 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T15:36:38.417795+00:00 current.log:8025 KORAIL login control marker stage=login_method_tab outcome=ready
+2026-12-15T15:36:39.457764+00:00 current.log:8026 KORAIL login ambient drift dispatched points=31 move_ms=630
+2026-12-15T15:36:41.633536+00:00 current.log:8027 KORAIL login input humanized chars=10 duration_ms=2035
+2026-12-15T15:36:42.557878+00:00 current.log:8028 KORAIL login ambient drift dispatched points=27 move_ms=613
+2026-12-15T15:36:44.657890+00:00 current.log:8029 KORAIL login input humanized chars=10 duration_ms=1960
+2026-12-15T15:36:44.665615+00:00 current.log:8030 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T15:36:46.212933+00:00 current.log:8031 172.18.0.10:48976 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:49.544093+00:00 current.log:8032 172.18.0.10:48976 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:36:50.842060+00:00 current.log:8033 127.0.0.1:35560 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:36:56.227503+00:00 current.log:8034 172.18.0.10:33102 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:04.370290+00:00 current.log:8035 172.18.0.10:45058 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:06.236136+00:00 current.log:8036 172.18.0.10:45058 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:09.012292+00:00 current.log:8037 KORAIL login click humanized points=28 move_ms=542
+2026-12-15T15:37:16.246536+00:00 current.log:8038 172.18.0.10:51974 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:19.366803+00:00 current.log:8039 172.18.0.10:51974 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:20.918829+00:00 current.log:8040 127.0.0.1:58936 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:37:26.254976+00:00 current.log:8041 172.18.0.10:36756 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:33.205266+00:00 current.log:8042 KORAIL login submission failure observation flow=required header=absent failure_layer=page_load_failed requests=[]
+2026-12-15T15:37:33.211825+00:00 current.log:8043 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 70464, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 59890, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 59884, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
+2026-12-15T15:37:33.488980+00:00 current.log:8044 KORAIL login verification unavailable at stage=login_response
+2026-12-15T15:37:33.492237+00:00 current.log:8045 172.18.0.10:60344 - "POST /v1/verify-login HTTP/1.1" 200
+2026-12-15T15:37:34.373594+00:00 current.log:8046 172.18.0.10:60344 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:36.264947+00:00 current.log:8047 172.18.0.10:60344 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:46.272908+00:00 current.log:8048 172.18.0.10:33834 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:48.199811+00:00 current.log:8049 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=53611 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
+2026-12-15T15:37:49.212467+00:00 current.log:8050 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
+2026-12-15T15:37:49.346148+00:00 current.log:8051 172.18.0.10:33840 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:37:50.054450+00:00 current.log:8052 KORAIL login session probe completed outcome=logged_out
+2026-12-15T15:37:50.055104+00:00 current.log:8053 KORAIL login session marker stage=restored_session present=false
+2026-12-15T15:37:51.011618+00:00 current.log:8054 127.0.0.1:38452 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:37:56.281194+00:00 current.log:8055 172.18.0.10:47590 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:01.461217+00:00 current.log:8056 KORAIL dynapath asset journal flow=required payload={"assets": [{"age_ms": 8, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 8, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 31, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 10950, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 10950, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 11045, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-15T15:38:03.534357+00:00 current.log:8057 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 120, "raf_max_ms": 25.5, "raf_mean_ms": 16.68, "timer_deltas_ms": [513.6, 515.7, 514.0, 513.5], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 37}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 563}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 226}}}
+2026-12-15T15:38:03.549912+00:00 current.log:8058 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T15:38:03.555926+00:00 current.log:8059 KORAIL login control marker stage=login_method_tab outcome=ready
+2026-12-15T15:38:04.354152+00:00 current.log:8060 KORAIL login ambient drift dispatched points=24 move_ms=489
+2026-12-15T15:38:04.367176+00:00 current.log:8061 172.18.0.10:57010 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:06.287400+00:00 current.log:8062 172.18.0.10:57010 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:06.673118+00:00 current.log:8063 KORAIL login input humanized chars=10 duration_ms=2179
+2026-12-15T15:38:07.454231+00:00 current.log:8064 KORAIL login ambient drift dispatched points=23 move_ms=514
+2026-12-15T15:38:10.488235+00:00 current.log:8065 KORAIL login input humanized chars=14 duration_ms=2866
+2026-12-15T15:38:10.494234+00:00 current.log:8066 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T15:38:16.306016+00:00 current.log:8067 172.18.0.10:40794 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:19.370335+00:00 current.log:8068 172.18.0.10:40794 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:21.146755+00:00 current.log:8069 127.0.0.1:55180 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:38:24.539516+00:00 current.log:8070 KORAIL login click humanized points=29 move_ms=363
+2026-12-15T15:38:26.322257+00:00 current.log:8071 172.18.0.10:45918 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:32.421746+00:00 current.log:8072 172.18.0.10:45932 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:36.333697+00:00 current.log:8073 172.18.0.10:45932 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:46.367233+00:00 current.log:8074 172.18.0.10:38980 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:47.213971+00:00 current.log:8075 172.18.0.10:38980 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:38:48.931786+00:00 current.log:8076 KORAIL login submission failure observation flow=required header=absent failure_layer=page_load_failed requests=[]
+2026-12-15T15:38:48.933508+00:00 current.log:8077 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 58878, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 47964, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 47958, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
+2026-12-15T15:38:49.126717+00:00 current.log:8078 KORAIL login verification unavailable at stage=login_response
+2026-12-15T15:38:49.128156+00:00 current.log:8079 172.18.0.10:33834 - "POST /v1/verify-login HTTP/1.1" 200
+2026-12-15T15:38:51.256332+00:00 current.log:8080 127.0.0.1:57240 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:38:56.384546+00:00 current.log:8081 172.18.0.10:54032 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:02.206654+00:00 current.log:8082 172.18.0.10:54048 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:06.413205+00:00 current.log:8083 172.18.0.10:54048 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:16.436127+00:00 current.log:8084 172.18.0.10:38292 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:17.210305+00:00 current.log:8085 172.18.0.10:38292 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:21.341705+00:00 current.log:8086 127.0.0.1:40442 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:39:26.451982+00:00 current.log:8087 172.18.0.10:42378 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:32.244797+00:00 current.log:8088 172.18.0.10:42380 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:36.469509+00:00 current.log:8089 172.18.0.10:42380 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:46.495926+00:00 current.log:8090 172.18.0.10:45680 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:47.219213+00:00 current.log:8091 172.18.0.10:45680 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:39:51.423091+00:00 current.log:8092 127.0.0.1:59100 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:39:56.521892+00:00 current.log:8093 172.18.0.10:34124 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:02.244401+00:00 current.log:8094 172.18.0.10:34138 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:06.554316+00:00 current.log:8095 172.18.0.10:34138 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:16.579531+00:00 current.log:8096 172.18.0.10:48648 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:17.230178+00:00 current.log:8097 172.18.0.10:48648 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:21.668997+00:00 current.log:8098 127.0.0.1:53278 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:40:26.604292+00:00 current.log:8099 172.18.0.10:54060 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:36.625674+00:00 current.log:8100 172.18.0.10:33856 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:46.644946+00:00 current.log:8101 172.18.0.10:44220 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:40:51.882640+00:00 current.log:8102 127.0.0.1:56080 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:40:56.682110+00:00 current.log:8103 172.18.0.10:36198 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:41:06.737121+00:00 current.log:8104 172.18.0.10:55122 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:41:16.764661+00:00 current.log:8105 172.18.0.10:50504 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:41:22.014390+00:00 current.log:8106 127.0.0.1:54104 - "GET /readyz HTTP/1.1" 200
+2026-12-15T15:41:26.799958+00:00 current.log:8107 172.18.0.10:56432 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:41:36.834595+00:00 current.log:8108 172.18.0.10:35522 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T15:41:46.865066+00:00 current.log:8109 172.18.0.10:39384 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:48.424450+00:00 current.log:8334 172.18.0.10:41546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:49.996004+00:00 current.log:8335 172.18.0.10:41546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:51.379525+00:00 current.log:8336 172.18.0.10:41546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:53.461336+00:00 current.log:8337 172.18.0.10:41546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:55.469054+00:00 current.log:8338 172.18.0.10:41546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:09:58.073877+00:00 current.log:8339 127.0.0.1:59826 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:10:01.392588+00:00 current.log:8340 172.18.0.10:59080 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:02.382972+00:00 current.log:8341 172.18.0.10:59080 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:11.401344+00:00 current.log:8342 172.18.0.10:36596 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:13.267344+00:00 current.log:8343 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=42413 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
+2026-12-15T16:10:14.296072+00:00 current.log:8344 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
+2026-12-15T16:10:15.439547+00:00 current.log:8345 KORAIL login session probe completed outcome=logged_out
+2026-12-15T16:10:15.440356+00:00 current.log:8346 KORAIL login session marker stage=restored_session present=false
+2026-12-15T16:10:17.355448+00:00 current.log:8347 172.18.0.10:56330 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:21.408626+00:00 current.log:8348 172.18.0.10:56330 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:28.148126+00:00 current.log:8349 127.0.0.1:59432 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:10:31.416559+00:00 current.log:8350 172.18.0.10:42408 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:31.582949+00:00 current.log:8351 KORAIL dynapath asset journal flow=required payload={"assets": [{"age_ms": 21, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 21, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 45, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 15590, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 15590, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 15629, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-15T16:10:32.381335+00:00 current.log:8352 172.18.0.10:42408 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:33.642869+00:00 current.log:8353 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 121, "raf_max_ms": 20.8, "raf_mean_ms": 16.66, "timer_deltas_ms": [514.8, 513.1, 513.2, 513.6], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 37}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 563}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 226}}}
+2026-12-15T16:10:33.658314+00:00 current.log:8354 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T16:10:33.669863+00:00 current.log:8355 KORAIL login control marker stage=login_method_tab outcome=ready
+2026-12-15T16:10:34.644676+00:00 current.log:8356 KORAIL login ambient drift dispatched points=24 move_ms=645
+2026-12-15T16:10:36.819140+00:00 current.log:8357 KORAIL login input humanized chars=10 duration_ms=2065
+2026-12-15T16:10:37.542651+00:00 current.log:8358 KORAIL login ambient drift dispatched points=22 move_ms=477
+2026-12-15T16:10:41.030051+00:00 current.log:8359 KORAIL login input humanized chars=14 duration_ms=3181
+2026-12-15T16:10:41.035668+00:00 current.log:8360 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-15T16:10:41.454035+00:00 current.log:8361 172.18.0.10:33922 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:47.379083+00:00 current.log:8362 172.18.0.10:59418 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:51.493759+00:00 current.log:8363 172.18.0.10:59418 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:10:55.000664+00:00 current.log:8364 KORAIL login click humanized points=25 move_ms=569
+2026-12-15T16:10:58.253242+00:00 current.log:8365 127.0.0.1:38174 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:11:01.517895+00:00 current.log:8366 172.18.0.10:46640 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:02.325150+00:00 current.log:8367 172.18.0.10:46640 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:11.527172+00:00 current.log:8368 172.18.0.10:34844 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:17.350557+00:00 current.log:8369 172.18.0.10:42028 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:19.082741+00:00 current.log:8370 KORAIL login submission failure observation flow=required header=absent failure_layer=page_load_failed requests=[]
+2026-12-15T16:11:19.249613+00:00 current.log:8371 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 63808, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 48366, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 48350, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
+2026-12-15T16:11:19.799632+00:00 current.log:8372 KORAIL login verification unavailable at stage=login_response
+2026-12-15T16:11:19.803744+00:00 current.log:8373 172.18.0.10:36596 - "POST /v1/verify-login HTTP/1.1" 200
+2026-12-15T16:11:21.547221+00:00 current.log:8374 172.18.0.10:36596 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:23.086878+00:00 current.log:8375 172.18.0.10:36596 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:28.398786+00:00 current.log:8376 127.0.0.1:52602 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:11:31.569180+00:00 current.log:8377 172.18.0.10:36878 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:41.597596+00:00 current.log:8378 172.18.0.10:54482 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:51.626525+00:00 current.log:8379 172.18.0.10:60546 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:11:58.481598+00:00 current.log:8380 127.0.0.1:50260 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:12:01.642703+00:00 current.log:8381 172.18.0.10:58858 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:11.661222+00:00 current.log:8382 172.18.0.10:43128 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:21.679688+00:00 current.log:8383 172.18.0.10:43904 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:28.557097+00:00 current.log:8384 127.0.0.1:53366 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:12:31.700022+00:00 current.log:8385 172.18.0.10:54764 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:41.718036+00:00 current.log:8386 172.18.0.10:40834 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:51.731578+00:00 current.log:8387 172.18.0.10:36278 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:12:58.634847+00:00 current.log:8388 127.0.0.1:38898 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:13:01.745892+00:00 current.log:8389 172.18.0.10:38624 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:11.761117+00:00 current.log:8390 172.18.0.10:55182 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:21.772064+00:00 current.log:8391 172.18.0.10:51490 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:28.723728+00:00 current.log:8392 127.0.0.1:57674 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:13:31.790084+00:00 current.log:8393 172.18.0.10:38440 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:41.804764+00:00 current.log:8394 172.18.0.10:33048 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:51.862773+00:00 current.log:8395 172.18.0.10:51518 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:13:58.826374+00:00 current.log:8396 127.0.0.1:36716 - "GET /readyz HTTP/1.1" 200
+2026-12-15T16:14:01.907940+00:00 current.log:8397 172.18.0.10:59498 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-15T16:14:11.935918+00:00 current.log:8398 172.18.0.10:48302 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:53:40.047343+00:00 current.log:13039 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:53:41.449880+00:00 current.log:13040 127.0.0.1:35364 - "GET /readyz HTTP/1.1" 200
 2026-12-16T01:53:41.607767+00:00 current.log:13041 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:53:43.473926+00:00 current.log:13042 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:53:44.170305+00:00 current.log:13043 172.18.0.10:50360 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:53:54.197271+00:00 current.log:13044 172.18.0.10:34686 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:53:55.637507+00:00 current.log:13045 172.18.0.10:34686 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:04.223226+00:00 current.log:13046 172.18.0.10:40424 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:06.715238+00:00 current.log:13047 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=47675 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
 2026-12-16T01:54:07.843413+00:00 current.log:13048 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
 2026-12-16T01:54:10.513448+00:00 current.log:13049 KORAIL login session probe completed outcome=logged_out
 2026-12-16T01:54:10.514526+00:00 current.log:13050 KORAIL login session marker stage=restored_session present=false
-2026-12-16T01:54:31.177016+00:00 current.log:13056 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 115, "raf_max_ms": 65.4, "raf_mean_ms": 17.53, "timer_deltas_ms": [567.8, 514.6, 513.5, 516.1], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"],
+2026-12-16T01:54:10.652392+00:00 current.log:13051 172.18.0.10:40438 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:11.563237+00:00 current.log:13052 127.0.0.1:42934 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:54:14.234226+00:00 current.log:13053 172.18.0.10:40438 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:24.254092+00:00 current.log:13054 172.18.0.10:38200 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:29.055992+00:00 current.log:13055 KORAIL dynapath asset journal flow=required payload={"assets": [{"age_ms": 70, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 70, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 233, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 18023, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 18023, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 18068, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-16T01:54:31.177016+00:00 current.log:13056 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 115, "raf_max_ms": 65.4, "raf_mean_ms": 17.53, "timer_deltas_ms": [567.8, 514.6, 513.5, 516.1], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 37}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 563}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 226}}}
 2026-12-16T01:54:31.194345+00:00 current.log:13057 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
 2026-12-16T01:54:31.202964+00:00 current.log:13058 KORAIL login control marker stage=login_method_tab outcome=ready
 2026-12-16T01:54:32.040970+00:00 current.log:13059 KORAIL login ambient drift dispatched points=24 move_ms=548
 2026-12-16T01:54:34.287654+00:00 current.log:13060 KORAIL login input humanized chars=10 duration_ms=2113
+2026-12-16T01:54:34.309991+00:00 current.log:13061 172.18.0.10:54218 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:54:35.176267+00:00 current.log:13062 KORAIL login ambient drift dispatched points=28 move_ms=422
+2026-12-16T01:54:36.721419+00:00 current.log:13063 172.18.0.10:54218 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:54:38.363242+00:00 current.log:13064 KORAIL login input humanized chars=14 duration_ms=3006
 2026-12-16T01:54:38.369493+00:00 current.log:13065 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-16T01:54:41.644450+00:00 current.log:13066 127.0.0.1:53258 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:54:44.327443+00:00 current.log:13067 172.18.0.10:46168 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:54:48.440283+00:00 current.log:13068 KORAIL login transport unwrap stage=pre_submit outcome=restored
 2026-12-16T01:54:49.726599+00:00 current.log:13069 KORAIL login click humanized points=31 move_ms=635
+2026-12-16T01:54:51.338611+00:00 current.log:13070 172.18.0.10:46170 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:54:54.344380+00:00 current.log:13071 172.18.0.10:46170 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:04.361926+00:00 current.log:13072 172.18.0.10:49936 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:10.397813+00:00 current.log:13073 172.18.0.10:49940 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:11.773548+00:00 current.log:13074 127.0.0.1:43418 - "GET /readyz HTTP/1.1" 200
 2026-12-16T01:55:13.754510+00:00 current.log:13075 KORAIL login submission failure observation flow=required header=absent failure_layer=page_load_failed requests=[]
-2026-12-16T01:55:13.760287+00:00 current.log:13076 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 63245, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 45340, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"c
+2026-12-16T01:55:13.760287+00:00 current.log:13076 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 63245, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 45340, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 45303, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
 2026-12-16T01:55:14.303265+00:00 current.log:13077 KORAIL login verification unavailable at stage=login_response
 2026-12-16T01:55:14.307586+00:00 current.log:13078 172.18.0.10:40424 - "POST /v1/verify-login HTTP/1.1" 200
+2026-12-16T01:55:14.320623+00:00 current.log:13079 KORAIL Chromium launch argv: google-chrome --remote-debugging-port=47257 --disable-save-password-bubble --disable-blink-features=AutomationControlled --user-data-dir=[REDACTED] --profile-directory=Default --disable-sync --restore-last-session --no-first-run --no-default-browser-check
+2026-12-16T01:55:14.390570+00:00 current.log:13080 172.18.0.10:40424 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:15.535478+00:00 current.log:13081 172.18.0.10:40424 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:55:15.549812+00:00 current.log:13082 KORAIL CDP stack stealth disabled by KORAIL_BROWSER_CDP_STEALTH
 2026-12-16T01:55:17.526455+00:00 current.log:13083 KORAIL login session probe completed outcome=logged_out
 2026-12-16T01:55:17.528408+00:00 current.log:13084 KORAIL login session marker stage=restored_session present=false
-2026-12-16T01:55:38.311478+00:00 current.log:13088 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 121, "raf_max_ms": 23.6, "raf_mean_ms": 16.63, "timer_deltas_ms": [516.5, 521.9, 513.6, 514.0], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"],
+2026-12-16T01:55:24.412941+00:00 current.log:13085 172.18.0.10:58106 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:34.429570+00:00 current.log:13086 172.18.0.10:51400 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:55:36.221623+00:00 current.log:13087 KORAIL dynapath asset journal flow=required payload={"assets": [{"age_ms": 31, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 1}, {"age_ms": 31, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 2}, {"age_ms": 96, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 3}, {"age_ms": 18134, "host": "cdn.korail.com", "path": "/dyna/dp.helper.js", "query_present": false, "resource_type": "script", "sequence": 4}, {"age_ms": 18134, "host": "www.korail.com", "path": "/dynaPath.do", "query_present": false, "resource_type": "script", "sequence": 5}, {"age_ms": 18223, "host": "cdn.korail.com", "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js", "query_present": false, "resource_type": "xhr", "sequence": 6}], "dyna_request_count": 6, "truncated": false}
+2026-12-16T01:55:38.311478+00:00 current.log:13088 KORAIL dynapath install probe flow=required payload={"env": {"has_focus": false, "raf_count": 121, "raf_max_ms": 23.6, "raf_mean_ms": 16.63, "timer_deltas_ms": [516.5, 521.9, 513.6, 514.0], "visible": true}, "install": {"dp_serial_typeof": "function", "dp_submit_typeof": "function", "dp_symbol_key_typeof": "function", "dp_typeof": "object", "dynapath_window_keys": ["DynamicsCompressorNode", "dp"], "window_fetch": {"arg_count": 2, "native": false, "present": true, "to_string_length": 37}, "xhr_open": {"arg_count": 5, "native": false, "present": true, "to_string_length": 563}, "xhr_send": {"arg_count": 1, "native": false, "present": true, "to_string_length": 226}}}
 2026-12-16T01:55:38.319834+00:00 current.log:13089 KORAIL login tab activation observation stage=pre_control_scan payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}
 2026-12-16T01:55:38.327745+00:00 current.log:13090 KORAIL login control marker stage=login_method_tab outcome=ready
 2026-12-16T01:55:39.270655+00:00 current.log:13091 KORAIL login ambient drift dispatched points=30 move_ms=472
 2026-12-16T01:55:41.370386+00:00 current.log:13092 KORAIL login input humanized chars=10 duration_ms=1966
+2026-12-16T01:55:41.894042+00:00 current.log:13093 127.0.0.1:47638 - "GET /readyz HTTP/1.1" 200
 2026-12-16T01:55:42.155654+00:00 current.log:13094 KORAIL login ambient drift dispatched points=23 move_ms=562
+2026-12-16T01:55:44.444965+00:00 current.log:13095 172.18.0.10:48992 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:55:45.372838+00:00 current.log:13096 KORAIL login input humanized chars=14 duration_ms=3068
 2026-12-16T01:55:45.377192+00:00 current.log:13097 KORAIL login tab activation observation stage=pre_value_attestation payload={"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}
+2026-12-16T01:55:54.470376+00:00 current.log:13098 172.18.0.10:42280 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:56:04.490645+00:00 current.log:13099 172.18.0.10:46008 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:56:12.626229+00:00 current.log:13100 127.0.0.1:56394 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:56:14.548620+00:00 current.log:13101 172.18.0.10:46130 - "GET /v1/session-state HTTP/1.1" 200
 2026-12-16T01:56:18.625741+00:00 current.log:13102 KORAIL login transport unwrap stage=pre_submit outcome=restored
 2026-12-16T01:56:19.840145+00:00 current.log:13103 KORAIL login click humanized points=24 move_ms=418
+2026-12-16T01:56:24.584592+00:00 current.log:13104 172.18.0.10:33040 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:56:34.613225+00:00 current.log:13105 172.18.0.10:52794 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:56:42.740063+00:00 current.log:13106 127.0.0.1:38642 - "GET /readyz HTTP/1.1" 200
 2026-12-16T01:56:44.199608+00:00 current.log:13107 KORAIL login submission failure observation flow=required header=absent failure_layer=page_load_failed requests=[]
-2026-12-16T01:56:44.201905+00:00 current.log:13108 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 86672, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 68611, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"c
+2026-12-16T01:56:44.201905+00:00 current.log:13108 KORAIL login page load forensics stage=login_response payload={"issued_by_us": [{"age_ms": 86672, "label": "login_main_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/"}}, {"age_ms": 68611, "label": "login_page_navigate", "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}}], "navigation": {"current_index": 4, "current_url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "entry_count": 5, "has_reload_entry": false, "reload_entry_count": 0, "transition_types": ["unknown", "unknown", "unknown", "unknown", "unknown"]}, "page": {"document_age_ms": 68589, "document_reload_detected": false, "navigation_type": "navigate", "ready_state": "complete", "redirect_count": 0, "url": {"fragment_present": false, "query_present": false, "url": "https://www.korail.com/ticket/login"}, "visibility": "visible"}, "tab_activation": [{"hidden_to_visible": false, "outcome": "activated", "stage": "pre_control_scan", "visibility_after": "visible", "visibility_before": "visible"}, {"hidden_to_visible": false, "outcome": "activated", "stage": "pre_value_attestation", "visibility_after": "visible", "visibility_before": "visible"}]}
 2026-12-16T01:56:44.473041+00:00 current.log:13109 KORAIL login verification unavailable at stage=login_response
 2026-12-16T01:56:44.473996+00:00 current.log:13110 172.18.0.10:46168 - "POST /v1/verify-login HTTP/1.1" 200
+2026-12-16T01:56:44.638762+00:00 current.log:13111 172.18.0.10:46168 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:56:54.663422+00:00 current.log:13112 172.18.0.10:56990 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:04.702948+00:00 current.log:13113 172.18.0.10:34350 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:12.864568+00:00 current.log:13114 127.0.0.1:57382 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:57:14.744170+00:00 current.log:13115 172.18.0.10:51956 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:24.764392+00:00 current.log:13116 172.18.0.10:36074 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:34.809847+00:00 current.log:13117 172.18.0.10:50184 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:43.064650+00:00 current.log:13118 127.0.0.1:42722 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:57:44.855141+00:00 current.log:13119 172.18.0.10:56634 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:57:54.892047+00:00 current.log:13120 172.18.0.10:39898 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:04.927902+00:00 current.log:13121 172.18.0.10:57292 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:13.156083+00:00 current.log:13122 127.0.0.1:34908 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:58:14.978794+00:00 current.log:13123 172.18.0.10:36692 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:25.007426+00:00 current.log:13124 172.18.0.10:34792 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:35.040614+00:00 current.log:13125 172.18.0.10:37804 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:43.251325+00:00 current.log:13126 127.0.0.1:58720 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:58:45.066424+00:00 current.log:13127 172.18.0.10:40156 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:58:55.091857+00:00 current.log:13128 172.18.0.10:52304 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:59:05.113101+00:00 current.log:13129 172.18.0.10:38434 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:59:13.345767+00:00 current.log:13130 127.0.0.1:59596 - "GET /readyz HTTP/1.1" 200
+2026-12-16T01:59:15.134686+00:00 current.log:13131 172.18.0.10:52410 - "GET /v1/session-state HTTP/1.1" 200
+2026-12-16T01:59:25.153626+00:00 current.log:13132 172.18.0.10:58936 - "GET /v1/session-state HTTP/1.1" 200

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import subprocess
 import sys
 from collections import deque
@@ -408,7 +409,13 @@ async def test_cleanup_failures_do_not_skip_other_callbacks_or_expose_errors(
         pass
     assert all(f"remove:{index}" in tab.events for index in range(1, 5))
     assert "disable" in tab.events
-    assert len(caplog.records) == 2
+    # The armed/crosscheck evidence lines log at INFO through the same module
+    # logger; a co-scheduled test can leave the effective level below WARNING,
+    # which would pull those INFO rows into caplog. The contract counts its own
+    # WARNING channel instead of the raw record list (fragility reproduced on
+    # the unchanged base too — card t_7a94fc76).
+    cleanup_warnings = [row for row in caplog.records if row.levelno >= logging.WARNING]
+    assert len(cleanup_warnings) == 2
     assert "fixture-sensitive-browser-error" not in caplog.text
     assert "login observation callback cleanup failed" in caplog.text
     assert "login observation network cleanup failed" in caplog.text

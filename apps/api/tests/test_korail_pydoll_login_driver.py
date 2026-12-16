@@ -3641,3 +3641,107 @@ async def test_pre_click_attestation_error_does_not_overwrite_gate_forensics(
     attestations = marker_messages(caplog, "pre-click value attestation")
     assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
     assert driver._pending_input_forensics == gate_evidence  # slot preserved
+
+
+# --- round 2 (card t_6af54778): evidence screenshot observation wiring ---
+
+
+def _enable_screenshot_observation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Switch on + log bind inside tmp_path, mirroring the service convention."""
+
+    from rail_waitlist.korail_sidecar.pydoll import login_screenshot_observability as obs
+
+    monkeypatch.setenv(obs.LOGIN_SCREENSHOT_ENV, "true")
+    monkeypatch.setenv("APP_LOG_FILE", str(tmp_path / "current.log"))
+
+
+@pytest.mark.asyncio
+async def test_login_screenshot_wiring_fires_pre_input_and_post_click(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Round 2 (user-directed active observation): with the switch on, the
+    # submit path fires exactly the pre_input and post_click evidence shots
+    # through the injected raw CDP command port; every other command keeps
+    # passing through to the fixture fake untouched.
+    _enable_screenshot_observation(monkeypatch, tmp_path)
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    original_command = driver._execute_command
+    png_data = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode("ascii")
+
+    async def recording_command(command: dict[str, object]) -> object:
+        if command.get("method") == "Page.captureScreenshot":
+            return {"result": {"data": png_data}}
+        return await original_command(command)
+
+    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    names = sorted(path.name for path in tmp_path.glob("login-observation-*.png"))
+    assert len(names) == 2
+    moments = sorted(name[len("login-observation-") :].split("-")[0] for name in names)
+    assert moments == ["post_click", "pre_input"]
+    text = caplog.text
+    assert "moment=pre_input outcome=saved" in text
+    assert "moment=post_click outcome=saved" in text
+
+
+@pytest.mark.asyncio
+async def test_give_up_moment_fires_only_with_terminal_failure_observation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The give-up shot pairs pixels with the terminal failure observation and
+    # stays silent on success paths (which keep pre_input + post_click only).
+    _enable_screenshot_observation(monkeypatch, tmp_path)
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    original_command = driver._execute_command
+    png_data = base64.b64encode(b"\x89PNG\r\n\x1a\nfixture").decode("ascii")
+
+    async def recording_command(command: dict[str, object]) -> object:
+        if command.get("method") == "Page.captureScreenshot":
+            return {"result": {"data": png_data}}
+        return await original_command(command)
+
+    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    caplog.set_level("INFO")
+
+    await driver._observe_terminal_screenshot(True, [{"sequence": 1}])
+    assert list(tmp_path.glob("login-observation-*.png")) == []
+    assert "screenshot observation" not in caplog.text
+
+    await driver._observe_terminal_screenshot(False, [{"sequence": 1}])
+    names = [path.name for path in tmp_path.glob("login-observation-*.png")]
+    assert len(names) == 1
+    assert names[0].startswith("login-observation-give_up-")
+    assert "moment=give_up outcome=saved" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gate_off_adds_no_screenshot_command_traffic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Switch off is the product default: the submit path issues zero
+    # Page.captureScreenshot commands and writes zero observation files.
+    monkeypatch.delenv("KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION", raising=False)
+    monkeypatch.setenv("APP_LOG_FILE", str(tmp_path / "current.log"))
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    original_command = driver._execute_command
+    screenshots: list[dict[str, object]] = []
+
+    async def recording_command(command: dict[str, object]) -> object:
+        if command.get("method") == "Page.captureScreenshot":
+            screenshots.append(command)
+        return await original_command(command)
+
+    monkeypatch.setattr(driver, "_execute_command", recording_command)
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    assert screenshots == []
+    assert "screenshot observation" not in caplog.text
+    assert list(tmp_path.glob("login-observation-*.png")) == []

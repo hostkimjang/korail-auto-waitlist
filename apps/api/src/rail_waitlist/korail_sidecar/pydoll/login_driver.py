@@ -38,6 +38,10 @@ from .login_click_observability import (
 )
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
 from .login_protection_capture import capture_login_protection_screenshot
+from .login_screenshot_observability import (
+    LOGIN_SCREENSHOT_BUDGET_SECONDS,
+    capture_login_observation_screenshot,
+)
 from .login_transport_unwrap import unwrap_vendor_transport
 from .page_contracts import PydollPageSnapshot
 
@@ -377,6 +381,7 @@ class PydollLoginDomDriver:
             authenticated = await self._ensure_authenticated(credential)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
             await self.close_submission_observer()
+            await self._observe_terminal_screenshot(authenticated, diagnostics)
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
         except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
@@ -696,6 +701,29 @@ class PydollLoginDomDriver:
             event_logger=self._event_logger,
         )
 
+    async def _capture_login_screenshot(self, moment: str) -> None:
+        # Round-2 evidence shot (card t_6af54778): the same injected raw CDP
+        # command port as the protection capture, bounded like the stealth
+        # probe and gated off by default — fixtures and production pay nothing
+        # until the observation switch is deliberately enabled.
+        await capture_login_observation_screenshot(
+            moment=moment,
+            execute_command=self._execute_command,
+            event_logger=self._event_logger,
+            budget_seconds=min(LOGIN_SCREENSHOT_BUDGET_SECONDS, self._timeout_seconds),
+        )
+
+    async def _observe_terminal_screenshot(
+        self, authenticated: bool, diagnostics: list[dict[str, Any]] | None
+    ) -> None:
+        # The give-up moment: the terminal failure observation is about to log
+        # what the page produced (or did not), so capture the page state first
+        # and let vision reading pair pixels with that observation. Failure
+        # paths only — success keeps its two shots and stays silent here.
+        if diagnostics is None or authenticated:
+            return
+        await self._capture_login_screenshot("give_up")
+
     def _log_submission_terminal(
         self,
         authenticated: bool,
@@ -802,6 +830,7 @@ class PydollLoginDomDriver:
         diagnostics = self._terminal_submission_diagnostics(self._submission)
         await self.close_submission_observer()
         authenticated = await self._port._confirm_authenticated_search(attempt)
+        await self._observe_terminal_screenshot(authenticated, diagnostics)
         self._log_submission_terminal(authenticated, diagnostics)
         return authenticated
 
@@ -816,6 +845,7 @@ class PydollLoginDomDriver:
             authenticated = await self._authenticate_in_place(credential, attempt)
             diagnostics = self._terminal_submission_diagnostics(self._submission)
             await self.close_submission_observer()
+            await self._observe_terminal_screenshot(authenticated, diagnostics)
             self._log_submission_terminal(authenticated, diagnostics)
             return authenticated
         except (BrowserProtectionDetected, BrowserRateLimited, BrowserSourceUnavailable) as error:
@@ -937,6 +967,9 @@ class PydollLoginDomDriver:
             return False
         login_id, password, submit = controls
         credential_input = self._credential_input
+        # Round-2 evidence shot: the form as initialized, before any typing —
+        # the baseline a vision pass compares the post-click shot against.
+        await self._capture_login_screenshot("pre_input")
 
         identity_selector = credential.login_method.identity_selector
         password_selector = "input#password[name='password'][type='password']"
@@ -1034,6 +1067,9 @@ class PydollLoginDomDriver:
             # window expires first. Evidence only: every snapshot failure
             # demotes to a marker and never changes this verdict.
             await self._observe_post_click_dom_snapshot()
+            # Round-2 evidence shot, riding the same cleanup boundary: the page
+            # right after the dispatch succeeded, beside the boolean markers.
+            await self._capture_login_screenshot("post_click")
         except BaseException as error:
             # The click can generate requests before it fails or is cancelled.
             # The wait never starts, so report its zero counters before teardown.

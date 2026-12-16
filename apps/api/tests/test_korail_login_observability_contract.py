@@ -25,6 +25,9 @@ from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
     parse_post_click_dom_snapshot,
     sanitize_log_token,
 )
+from rail_waitlist.korail_sidecar.pydoll.login_screenshot_observability import (
+    LOGIN_SCREENSHOT_BUDGET_SECONDS,
+)
 
 API_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = API_ROOT.parents[1]
@@ -194,6 +197,14 @@ def test_marker_catalog_documents_every_emitted_marker() -> None:
         "login_submission_raw_capture",
         "98e7b2d",
         "사용자 승인",
+        # Round 2 evidence screenshots: gate switch, closed moment vocabulary,
+        # artifact naming and the harness-first rollout must stay cataloged.
+        "KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION",
+        "login-observation-",
+        "pre_input",
+        "post_click",
+        "give_up",
+        "별도 승인",
     ):
         assert needle in text, needle
 
@@ -217,6 +228,8 @@ def test_catalog_secret_contract_and_narrative_style_are_pinned() -> None:
 def test_operations_documents_no_access_log_and_counter_bypass_reading() -> None:
     text = OPERATIONS_DOC.read_text(encoding="utf-8")
     assert "--no-access-log" in text
+    # Round 2: the observation-switch env name must stay documented where ops reads.
+    assert "KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION" in text
     assert "Caddy" in text
     assert "OBSERVABILITY_MARKERS.md" in text
     assert "P1-2" in text
@@ -231,6 +244,14 @@ def test_checklist_carries_the_card_entry_and_followup() -> None:
     # Review round 1 (item 5c): 억제 위험, not the 억측 typo.
     assert "억측" not in text
     assert "쿨다운 억제 위험" in text
+    # Round 2: the screenshot-observation gate must carry a checklist line.
+    assert "스크린샷 관측" in text
+
+
+def test_screenshot_observation_budget_stays_bounded() -> None:
+    # Round 2: shots are evidence, never a blocker — the cap keeps a wedged
+    # renderer off the login critical path inside review discipline.
+    assert 0 < LOGIN_SCREENSHOT_BUDGET_SECONDS <= 3.0
 
 
 def test_snapshot_budget_covers_delay_and_stays_small() -> None:

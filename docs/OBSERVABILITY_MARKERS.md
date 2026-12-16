@@ -64,6 +64,42 @@
 - 스냅샷 파서는 엄격하다: 4개 플래그가 실제 불리언이 아니면 `unreadable`로
   판정하고 추측하지 않는다(값 노출 위험보다 증거 누락이 안전).
 
+## 라운드 2 관측 스크린샷 — 게이트 기본 off (하네스 우선)
+
+사용자 지시(12-16)에 따른 적극적 시각 관측이다. 로그인 시도의 고정 시점 3곳에서
+CDP `Page.captureScreenshot`(PNG, 뷰포트만)을 유한 예산(상한 3초·시도 타임아웃과 최솟값)으로
+캡처한다. 판독(폼 값 유지 여부·제출 버튼 활성/누른 흔적·모달/오버레이/챌린지 출현·
+리다이렉트 흔적)은 저장된 이미지를 오프라인 비전/휴먼 패스로 읽고, 아래 마커가 어느
+시점에 무엇이 저장되었음을 증명한다.
+
+- 스위치: `KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION`(정확히 true/false, 기본 off —
+  꺼진 상태는 마커도 파일도 없이 비용 0). 저장 위치는 서비스 로그 바인드와 동일
+  디렉터리(`APP_LOG_FILE` 파생, 보호 스크린샷 관례 미러). 보존 한도
+  `KORAIL_BROWSER_LOGIN_SCREENSHOT_RETENTION`(기본 20, 상한 100, 오래된 것부터 정리).
+- 파일명: `login-observation-<시점>-<KST타임스탬프>.png`, 비공개 쓰기(O_EXCL·0600),
+  크기 8MiB 상한, PNG 매직 검증 실패는 부분 파일 없이 `failed`로 강등.
+- 마커 행:
+
+| 마커 | 출처 | 의미 |
+|---|---|---|
+| `KORAIL login screenshot observation moment=pre_input\|post_click\|give_up outcome=saved name=<파일> bytes=<n> sha256=<hex> path=<경로>` | `pydoll/login_screenshot_observability.py` | 시점별 증거 이미지 저장. 메타만, 값·비밀 없음 |
+| 같은 앞부분에 `outcome=disabled reason=no_writable_log_dir` | 같은 곳 | 스위치는 켜졌으나 로그 바인드 사용 불가 |
+| 같은 앞부분에 `outcome=failed reason=timeout` | 같은 곳 | 유한 예산 초과 강등 — 로그인 경로가 붙잡히지 않는다 |
+| 같은 앞부분에 `outcome=failed reason=invalid_moment` | 같은 곳 | 프로그래밍 오류(닫힌 시점 어휘 밖) |
+| 같은 앞부분에 `outcome=failed`(사유 없음) | 같은 곳 | 페이로드·쓰기 실패 — 원문 예외는 로그에 올리지 않는다 |
+
+- 시점 어휘(닫힌 목록): `pre_input`=컨트롤 확인 후·입력 시작 전(기준 이미지),
+  `post_click`=클릭 디스패치 성공 직후(DOM 스냅샷 마커와 같은 정리 경계 안),
+  `give_up`=종단 실패 관찰 직전(관찰 창 만료·응답 실패 포함, 성공 경로는 침묵).
+- 판별 활용: 다음 운영 시도에서 H-C(드미션 중 입력 소실)는 pre_input과 post_click
+  이미지 비교로, H-A(b)/H-D(무반응 페이지·사이트 채널 변경)는 post_click 이미지와
+  정적 조합 시그니처로, H-E(캡처 사각지대)는 give_up 이미지로 교차 확인한다. 이미지
+  판독은 결정 테이블의 마커 조합 판정을 대체하지 않고 보강한다(동일 원칙).
+- 전개: 더미 자격 증명 하네스에서 먼저 검증하고(실계정 소진 0), 확신 생긴 것만 운영
+  경로에 상시화한다. 라이브 발화·운영 상시화(compose 환경변수 추가·재배포)는 모두
+  별도 승인 대상이며 이번 카드에서 발화시키지 않는다. 호스트 Chromium 금지, 컨테이너
+  캡처 후 워크스페이스 회수 관례를 유지한다.
+
 ## P0-2 원시 CDP 병행 캡처 — 계측① 구현 기반, 라이브 발화 검증만 (별도 승인)
 
 원시 CDP 병행 캡처의 **구현은 계측①(t_f53ba897, 커밋 `98e7b2d`)이 소유한다**:

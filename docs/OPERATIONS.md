@@ -2506,6 +2506,11 @@ attempt의 비공개 좌석 상관 근거, watch 전체 row lock과 결제 근�
   핸들러가 `X-Rail-Request-ID`를 받아 응답 헤더로 에코하고 핸들러 로그 줄에
   `request_id`를 싣으므로, 이 축과 어댑터 측 로그인 마커가 같은 시도의 양쪽
   끝을 잇는 조인 기준이 된다(카탈로그 "조인 기준" 절 참조).
+- **관측 스크린샷(라운드 2, 게이트 기본 off):** `KORAIL_BROWSER_LOGIN_SCREENSHOT_OBSERVATION=true`를
+  켠 경우에만 로그인 시도의 pre_input/post_click/give_up 시점 CDP 스크린샷을 로그 바인드
+  디렉터리에 비공개 저장하고 `KORAIL login screenshot observation` 마커(메타만: 파일명·바이트·
+  sha256)를 남긴다. 기본 off에서는 마커·파일·추가 명령이 모두 0이다. 더미 하네스 검증 후
+  운영 상시화는 별도 승인 대상이며, 형식은 카탈로그 "라운드 2 관측 스크린샷" 절이 고정한다.
 - **어드미션 카운터 독해 가이드(P1-2, 의도적 우회):** 요청이 관측기 창 안에서
   하나도 관측되지 않는 실패 서명(`requests=[]`)은 드라이버가 일반
   `BrowserSourceUnavailable("login_response")`로 변환하기 때문에 액터의

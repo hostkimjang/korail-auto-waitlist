@@ -3279,6 +3279,8 @@ async def test_window_line_counts_probes_and_keeps_terminal_behavior(
     ]
     assert len(terminals) == 1
     assert "outcome=auth_required" in terminals[0]
+
+
 # --- card t_6af54778 (P0-3 / P1-1): post-click DOM snapshot + pre-click re-attestation ---
 # The deployed failure left one blind window between the dispatched click and
 # the terminal observation: whether the page still showed the login form, an

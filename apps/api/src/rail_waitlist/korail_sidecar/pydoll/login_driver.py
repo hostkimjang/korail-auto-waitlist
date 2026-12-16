@@ -230,7 +230,7 @@ class _LoginObservationWindow:
 
     __slots__ = ("last_poll_state", "probes", "result", "started_at", "ticks")
 
-    def __init__(self, *, started_at: float) -> None:
+    def __init__(self, *, started_at: float | None = None) -> None:
         self.started_at = started_at
         self.ticks = 0
         self.probes = 0
@@ -998,7 +998,12 @@ class PydollLoginDomDriver:
                 await self._port._login_step(
                     "login_submit", credential_input.move_and_click(submit)
                 )
-        except BaseException:
+        except BaseException as error:
+            # The click can generate requests before it fails or is cancelled.
+            # The wait never starts, so report its zero counters before teardown.
+            window = _LoginObservationWindow()
+            window.record_abort(error)
+            self._log_observation_window(window)
             await self.close_submission_observer()
             raise
         return True
@@ -1243,10 +1248,9 @@ class PydollLoginDomDriver:
         self,
         attempt: LoginAttemptState | None = None,
     ) -> bool:
-        # Card t_f53ba897 item ①: one bounded evidence line per authentication
-        # wait proves whether the observation window stayed alive (ticks,
-        # probes, duration) and how the owner filter treated every request
-        # class event it was handed. Evidence only: no verdict reads it.
+        # The normally dispatched click gets its one window line here, at the
+        # end of the authentication wait. A submission that aborts before the
+        # wait logs its own line instead.
         window = _LoginObservationWindow(started_at=self._evidence_monotonic())
         try:
             authenticated = await self._wait_for_login_authentication_attempt(
@@ -1266,6 +1270,12 @@ class PydollLoginDomDriver:
         try:
             owner = self._submission
             telemetry = owner.observation_telemetry() if owner is not None else None
+            started_at = window.started_at
+            duration_ms = (
+                max(0, int((self._evidence_monotonic() - started_at) * 1000))
+                if started_at is not None
+                else 0
+            )
             self._event_logger.info(
                 "KORAIL login observation window flow=%s result=%s ticks=%d probes=%d "
                 "duration_ms=%d last_poll_state=%s armed=%s raw_requests=%d accepted=%d "
@@ -1274,7 +1284,7 @@ class PydollLoginDomDriver:
                 window.result,
                 window.ticks,
                 window.probes,
-                max(0, int((self._evidence_monotonic() - window.started_at) * 1000)),
+                duration_ms,
                 window.last_poll_state,
                 str(telemetry.armed).lower() if telemetry is not None else "false",
                 telemetry.raw_requests if telemetry is not None else 0,

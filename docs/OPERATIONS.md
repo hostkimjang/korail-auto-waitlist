@@ -1756,9 +1756,9 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
-제출 실패 뒤 "요청이 애초에 나가지 않았는가, 나갔지만 관찰자 필터 밖인가"를 한 번의 로그로 가릴 수
-없도록 관측 공백을 메웁니다(카드 t_f53ba897, 계측 전용 — 제출 로직·재시도 정책·인증 판정을 바꾸지
-않으며 네 줄 모두 실패해도 관찰 보장과 정리 계약을 영향받지 않습니다(fail-open), INFO 수준입니다).
+제출 실패 시 요청 자체가 나가지 않은 경우와 요청은 나갔으나 관찰자 필터에 걸러진 경우를 구분할 수 있도록
+관측 공백을 메웁니다(카드 t_f53ba897). 네 가지 증거 로그는 모두 INFO 수준이며, 기록에 실패해도
+제출·재시도·인증 판정과 리소스 정리에 영향을 주지 않습니다.
 증거 라인 4종이 추가됩니다:
 
 - `KORAIL login observation armed callbacks=... network_owned=... debugger_owned=... async_stack_owned=... window_seconds=... tz=... profile_mode=... raw_capture=...`
@@ -1771,9 +1771,13 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
   없거나 연결·활성에 실패하면 위 토큰으로 강등될 뿐 등록을 실패시키지 않습니다. 활성화가 CDP 오류
   응답 봉투(`error` 키)를 받아도 예외로 승격하지 않고 `enable_failed` 토큰으로 기록합니다.
 - `KORAIL login observation window flow=... result=... ticks=... probes=... duration_ms=... last_poll_state=... armed=... raw_requests=... accepted=... dropped_type=... dropped_host=... dropped_method=... excluded_other=...`
-  — 인증 대기 루프가 끝날 때(성공·실패·취소 경로 포함) 생존 카운터와 필터 드롭 요약을 한 줄로 남깁니다.
-  `ticks`·`probes`·`duration_ms`·`last_poll_state`는 관측 창 안에서 폴링과 공식 세션 프로브가 살아
-  있었음을 확인해 주고, 카운터는 옵저버가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
+  — 인증 대기가 끝날 때(성공·실패·취소 포함) 한 줄을 남깁니다. 관찰자를 연 뒤 클릭 호출이 실패하거나
+  취소되어 인증 대기에 들어가지 못해도, 관찰자를 닫기 전에 같은 형식으로 한 줄을 남깁니다. 이때
+  `result=aborted:<예외종류>`, `ticks=0`, `probes=0`, `duration_ms=0`, `last_poll_state=unpolled`로
+  표시하고, 그때까지 관찰자가 받은 요청과 필터 드롭은 그대로 집계합니다. `ticks=0`만으로 요청이 나가지
+  않았다고 판단할 수 없습니다.
+  인증 대기에 들어간 경우 `ticks`·`probes`·`duration_ms`·`last_poll_state`로 폴링과 공식 세션 프로브가
+  실행됐는지 확인합니다. 요청 카운터는 관찰자가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
   (타입→공식 오리진→메서드) 처리 결과입니다. `raw_requests`는 필터 게이트 이전 총계라 지각·만료 이벤트
   차이도 드러납니다. 판별 규칙: 드롭 카운터가 0이 아닌 값이면 "나갔지만 필터 밖"(관측 공백)이고,
   창이 생존했는데(`ticks` 양수) `raw_requests=0`이면 "와이어 무음"(핸들러 미발동·클릭 미스 계열

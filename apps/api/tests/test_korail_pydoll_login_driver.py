@@ -481,7 +481,12 @@ async def test_terminal_login_log_keeps_only_closed_request_facts(
     )
 
     assert result is authenticated
+    submit.assert_awaited_once()
     assert tab.callbacks == {}
+    windows = _window_lines(caplog)
+    assert len(windows) == 1
+    window_result = "authenticated" if authenticated else "deadline_reached"
+    assert f"result={window_result} " in windows[0]
     observations = [
         row.getMessage()
         for row in caplog.records
@@ -3096,6 +3101,77 @@ async def test_window_line_separates_filter_drops_from_silent_wire(
     assert "excluded_other=0" in line
     assert "last_poll_state=missing" in line
     assert "flow=" in line
+    submit.assert_awaited_once()
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_click", [False, True], ids=["click_error", "caller_cancel"])
+async def test_window_line_keeps_filter_drops_when_click_aborts(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cancel_click: bool,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    _fasten_login_pacing(session)
+    probe = AsyncMock()
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    caplog.set_level("INFO")
+    click_started = asyncio.Event()
+    hold_click = asyncio.Event()
+    original_error: BaseException = BrowserSourceUnavailable("login_submit")
+
+    async def submitted() -> None:
+        nonlocal original_error
+        tab.request("synthetic", url="https://drop.invalid/fixture-path?fixture-query")
+        if not cancel_click:
+            raise original_error
+        click_started.set()
+        try:
+            await hold_click.wait()
+        except asyncio.CancelledError as error:
+            original_error = error
+            raise
+
+    submit.side_effect = submitted
+    if cancel_click:
+        task = asyncio.create_task(session.ensure_authenticated(_credential()))
+        try:
+            await asyncio.wait_for(click_started.wait(), timeout=5.0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                await task
+            assert cancelled.value is original_error
+            assert task.cancelled()
+        finally:
+            if not task.done():
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+    else:
+        with pytest.raises(BrowserSourceUnavailable) as unavailable:
+            await session.ensure_authenticated(_credential())
+        assert unavailable.value is original_error
+        assert unavailable.value.stage == "login_submit"
+
+    submit.assert_awaited_once()
+    probe.assert_not_awaited()
+    assert tab.removed == [1, 1, 2, 3, 4]  # navigation journal, then the submission observer
+    assert tab.callbacks == {}
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
+
+    lines = _window_lines(caplog)
+    assert len(lines) == 1
+    fields = dict(field.split("=", 1) for field in lines[0].split()[4:])
+    assert fields["result"] == f"aborted:{type(original_error).__name__}"
+    assert fields["ticks"] == fields["probes"] == fields["duration_ms"] == "0"
+    assert fields["last_poll_state"] == "unpolled"
+    assert fields["armed"] == "true"
+    assert fields["raw_requests"] == fields["dropped_host"] == "1"
+    assert fields["accepted"] == "0"
+    assert "drop.invalid" not in lines[0]
+    assert "fixture-query" not in lines[0]
 
 
 @pytest.mark.asyncio

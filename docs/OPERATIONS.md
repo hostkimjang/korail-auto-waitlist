@@ -590,8 +590,12 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 감속 포인터 궤적(진입 1.80배→도착 0.55배, 총 소요시간 불변)과 클램프 로그정규 누름 시간 분포(중앙값 약
 90ms)를 쓰고, 타이핑은 간격 이중 밴드(노멀 70~220ms에 겹치지 않는 사고정지 밴드 350~900ms, 필드당 최대
 2회)와 첫 키 입력 전 읽기 드웰(150~800ms)을 거치며, 한글 입력은 CDP 네이티브 IME 합성 경로(composing
-이벤트 후 단일 커밋)로 보냅니다. 통과·차단 전이는 실계정·실서버 반복 없이 모의 봉투를 실제 옵저버 파이프라인에
-재생하는 목 업스트림 하네스로 검증합니다(`apps/api/tests/test_korail_pydoll_login_upstream_harness.py`).
+이벤트 후 단일 커밋)로 보냅니다. IME 합성 명령은 CDP 오류 봉투에서 명시적으로 실패하고
+(fail-closed) 누른 Process 키는 모든 종료 경로에서 놓지 않도록 보장하며, 포인터 궤적 슬립은
+샘플링 시간 합과 정확히 일치하도록 재정규화했습니다(리뷰 라운드2). 목 업스트림 하네스(`apps/api/tests/test_korail_pydoll_login_upstream_harness.py`)는 실계정·실서버
+반복 없이 모의 봉투를 실제 오너 파이프라인에 재생해 옵저버 필터 시맨틱과 모의 응답의 진단 분류를
+고정합니다. 응답 분류기는 사후 진단 전용이라 세션을 승인하지 않으며(`classify_completed_response`
+계약), 실제 로그인 중단 전이를 주장하려면 드라이버 경계에서의 별도 증빙이 필요합니다.
 이 조정은 입력의 진짜성만 바꾸며, 보호 신호 발생 시 자동 중단·대기(`docs/POLICY_AND_SAFETY.md`)와 필드별
 재시도·제출 제한 정책은 그대로입니다.
 

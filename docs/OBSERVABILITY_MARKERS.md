@@ -7,8 +7,8 @@
 클릭 디스패치와 로그인 판정은 그대로 진행된다(fail-open).
 
 소스 단일 창고: `apps/api/src/rail_waitlist/korail_sidecar/pydoll/login_click_observability.py`
-(프로브/스냅샷 스크립트·파서·상수). 관련 코드가 이 모듈 밖에서 같은 문자열을
-중복 정의하지 않는다.
+(클릭 프로브·포스트 클릭 스냅샷·실패 시점 모달 프로브 스크립트·파서·상수). 관련 코드가
+이 모듈 밖에서 같은 문자열을 중복 정의하지 않는다.
 
 ## 마커 카탈로그
 
@@ -22,11 +22,13 @@
 | `KORAIL login click target probe skipped reason=no_script_boundary\|evaluation_error` | 같은 곳 | 프로브를 실행할 수 없었음(증빙 부재 구분 — 적증 아님) | 증거 공백 구분 |
 | `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 CDP 내부에서 비교만 하고, 값을 반환·기록하지 않음). `cleared`가 드미션 중 초기화 증명 — 판정은 비교가 실제로 실행된 경우만 `preserved`/`cleared`이고, CDP 오류 응답·필드당 예산(`PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS`, 2초) 초과·판독 불가 모양은 `error`로 분리된다(Card t_e12aa556: 프로토콜 실패가 H-C 증거로 오인되지 않는다) | H-C |
 | `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
+| `KORAIL login modal observation result=observed\|unreadable\|unavailable[ reason=timeout] modal_present=<bool> modal_family=guidance\|dialog\|none code_class=<토큰>` | `pydoll/login_driver.py::_observe_login_modal_dom`(스크립트·파서·상수는 위 단일 창고 모듈) | 제출 실패 관측 줄 직후 1회, 실패 시점 페이지의 모달 등가 상태. 고지 계층(`.layerWrap.emer_pop`)·역할 대화상자 셀렉터 계열의 가시 노드 유무와 그 텍스트에서 닫힌 사전을 훑은 거부 코드 등급만 — 모달 원문은 페이지 밖으로 내보내지 않는다. 호출측 예산(`MODAL_DOM_PROBE_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 | 모달 경로(-8003) 거절 vs 와이어 무음(α/β) |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
 
-DOM 스냅샷·관측 스크린샷·클릭 타깃 프로브·프리 클릭 값 재증빙의 CDP 평가는 호출측 시간
-초과나 외부 취소 시 해당 명령 ID의 pydoll 대기 등록만 정리한다(Card t_e12aa556: 클릭
-프로브와 값 재증빙도 같은 정리 경계를 타며, 반복 미스 후에도 대기 등록 잔류는 0이다).
+DOM 스냅샷·관측 스크린샷·클릭 타깃 프로브·프리 클릭 값 재증빙·실패 시점 모달 프로브의
+CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 pydoll 대기 등록만 정리한다
+(Card t_e12aa556: 클릭 프로브와 값 재증빙도 같은 정리 경계를 타며, 반복 미스 후에도
+대기 등록 잔류는 0이다. 실패 시점 모달 프로브는 카드 t_a089ede3에서 같은 경계를 탄다).
 늦은 응답은 무시하며 같은 연결의 다른 명령과 제출 창은 건드리지 않는다. 프로브와 재조준의
 추가 관찰 호출은 호출측 예산(`CLICK_TARGET_PROBE_TIMEOUT_SECONDS`,
 `CLICK_TARGET_REAIM_BUDGET_SECONDS`) 안에 묶인다. 그 상한은 호출측에서 강제된다 —
@@ -135,10 +137,41 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
   계측①의 드롭 요약(`dropped_type`/`dropped_host`/`dropped_method`)과 대조하면
   H-E(캡처 사각지대) 잔여를 가른다.
 
+## 제출 실패 α/β 판별 — 모달 경로 거절 vs 와이어 무음 (해부 §9-1 B3, 카드 t_a089ede3)
+
+운영 실패 관측 줄(`requests=[]` + `failure_layer=page_load_failed`) 하나만으로는 "제출
+POST가 나가 서버가 거절했다"와 "요청이 애초에 나가지 않았다"를 가를 수 없다 — 해부
+보고서 §4.2가 남긴 공백이고, 보존된 운영 로그(2026-12-15~16)의 실패 관측 행이 모두 이
+한 줄뿐이라 사후 분리가 불가능했다. 계측① 원시 캡처(`98e7b2d`)·클릭 마커(t_6af54778)·
+실패 시점 모달 마커(이 카드)가 같은 시도의 증거 축을 이룬다. 조인 기준은 위 결정
+테이블과 동일하다 — 시도 축, 제출 시각 근접성, 어댑터 파일 로그 라인 순서.
+
+판별은 항상 토큰 기준으로 내리고, 문자 별칭(해부 §4.2의 α=무발동/β=발동+거부, 카드
+본문의 약칭)은 참조용으로만 쓴다:
+
+| 관찰 조합 | 판정 |
+| --- | --- |
+| 모달 마커 `modal_present=true` + `code_class` ∈ {`err_8003`, `err_8002`, `err_1405`, `macro_err`, `captcha`, `netfunnel`}(가능하면 원시 캡처 `official_post>=1` 또는 발신 증거 `handler=observed_in_request_stack` 병행) | **모달 경로 거절(해부 §4.2 β)** — 서버 거부 안내가 화면에 떴고 와이어 증거도 있다 |
+| 모달 마커 `code_class=other`, 또는 `modal_family=guidance`인데 코드 등급이 `none` | 모달 등가 관측 성공 — 코드 등급 공백은 안내 문구가 코드 문자열을 담지 않았다는 뜻이다. 원시 캡처의 공식 POST 수와 함께 읽는다 |
+| 제출 창 생존(`window` 행 `ticks>0`) + 원시 캡처 `requests=0 official_post=0`(또는 발신 증거 `capture_requests=0`) + 모달 마커 `modal_present=false`(또는 증거 공백) | **와이어 무음(해부 §4.2 α)** — 하위 분기는 클릭 마커가 가른다: `click target missed` → H-B(클릭 어긋남), `check result=hit` → 핸들러 정체(H-A(b) 계열) |
+| 모달 코드가 보이는데 와이어가 무음 | 상충 — 원시 캡처 토큰(armed 행의 `raw_capture=`)과 버퍼 크로스체크를 먼저 의심하고 미확정으로 남긴다 |
+| 증거 행 자체가 없음(창 미등록·행 전부 결측) | H-E(캡처 사각지대) 잔여 — 이 카드가 메운 공백은 모달 등측뿐이다 |
+
+거부 코드 등급 사전(닫힌 목록, 우선순위는 표기 순서이며 첫 일치에서 그친다): `none`
+(모달 없음·코드 문구 없음), `err_8003`/`err_8002`/`err_1405`(고정 코드 — 독립 숫자
+패턴에는 앞뒤 숫자 가드를 두어 가격·연도와 섞이지 않는다), `macro_err`(매크로 오류
+계열 접두), `captcha`, `netfunnel`, `other`("code" 접두 숫자 토큰이 있는데 사전 밖).
+보호 마커 분류기(`browser_protection.py`)와 같은 어휘 계열을 쓰되 모달 등가 판독은 그
+분류기를 대체하지 않는다 — 보호 신호 판정은 기존 경로를 그대로 둔다. 모달 셀렉터는
+아래 휴리스틱 면책과 같은 계열의 구조 추측이다.
+
 ## 휴리스틱 면책
 
 스냅샷의 오류 텍스트·다이얼로그·오버레이 셀렉터는 이 코드베이스가 이미 신뢰하는
 셀렉터 계열(active tabpanel 경계, 공지 해제 `.layerWrap`, 하네스 검증
 loading/spinner/dimmed/overlay 클래스 계열)을 재사용한 **구조 플래그 휴리스틱**이지
 검증된 사이트 markup 계약이 아니다. 오탐·미탐이 가능하므로 다른 마커와
-결합해 읽고, 단일 플래그만으로 가설을 확정하지 않는다.
+결합해 읽고, 단일 플래그만으로 가설을 확정하지 않는다. 실패 시점 모달 프로브의 고지
+계층(`.layerWrap.emer_pop`)·역할 대화상자 셀렉터도 같은 계열의 구조 추측이다 — 모달
+등가 판독은 와이어 증거 행과 결합해 읽고 `code_class` 단일 토큰만으로 거절 원인을
+확정하지 않는다.

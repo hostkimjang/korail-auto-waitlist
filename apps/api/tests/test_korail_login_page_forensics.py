@@ -23,6 +23,7 @@ from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
 from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as forensics
 from rail_waitlist.korail_sidecar.pydoll.auth_contracts import KorailCredentialInput
+from rail_waitlist.korail_sidecar.pydoll.login_click_observability import MODAL_DOM_PROBE_SCRIPT
 from rail_waitlist.korail_sidecar.pydoll.login_driver import LOGIN_ENTRY_MAIN_URL
 
 FORENSICS_MARKER = "KORAIL login page load forensics"
@@ -80,6 +81,19 @@ def _forensics_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 def _forensics_payload(line: str) -> Any:
     return json.loads(line.partition("payload=")[2])
+
+
+def _is_modal_probe(command: dict[str, object]) -> bool:
+    # Card t_a089ede3 (B3): the failure-time modal probe rides the same
+    # observation seam right before the forensics block. The assertions below
+    # keep their original forensics scope by excluding it; the modal marker's
+    # own contract lives in the driver and observability-contract suites.
+    params = command.get("params")
+    return isinstance(params, dict) and params.get("expression") == MODAL_DOM_PROBE_SCRIPT
+
+
+def _forensic_commands(commands: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [command for command in commands if not _is_modal_probe(command)]
 
 
 def _session_with_forensics_tab(
@@ -154,11 +168,16 @@ async def test_forensics_line_names_the_failing_stage_for_page_layer_abort(
     assert payload["navigation"]["has_reload_entry"] is True
     assert "capture_errors" not in payload
     # Passive reads only: no Page.enable, no event listener registration.
-    assert [command.get("method") for command in commands] == [
+    # Card t_a089ede3: the failure-time modal probe rides the same observation
+    # seam ahead of the forensics pair — exactly one reading per failed
+    # attempt; the forensics scope below stays byte-for-byte the original.
+    assert sum(1 for command in commands if _is_modal_probe(command)) == 1
+    forensic_commands = _forensic_commands(commands)
+    assert [command.get("method") for command in forensic_commands] == [
         "Runtime.evaluate",
         "Page.getNavigationHistory",
     ]
-    params = commands[0]["params"]
+    params = forensic_commands[0]["params"]
     assert isinstance(params, dict)
     assert params["expression"] == forensics.PAGE_STATE_PROBE_SOURCE
     assert params["returnByValue"] is True
@@ -192,7 +211,12 @@ async def test_forensics_fires_only_for_the_page_layer(
     await session._login_driver._observe_submission_failure(observed)
 
     assert bool(_forensics_lines(caplog)) is expect_forensics
-    evaluate_calls = [c for c in commands if c.get("method") == "Runtime.evaluate"]
+    # Card t_a089ede3: every failed attempt carries exactly one modal reading,
+    # on every layer — the forensics count below keeps its original scope.
+    assert sum(1 for command in commands if _is_modal_probe(command)) == 1
+    evaluate_calls = [
+        c for c in _forensic_commands(commands) if c.get("method") == "Runtime.evaluate"
+    ]
     assert len(evaluate_calls) == (1 if expect_forensics else 0)
 
 
@@ -332,7 +356,10 @@ async def test_frame_move_between_input_and_submit_logs_closed_reload_forensics(
     # One bounded page probe, issued after the verdict, alongside the history
     # read. Card t_f1dcf1fe adds the activation envelope first: two visibility
     # re-reads per activation point, all of them before this failure pair.
-    assert [command.get("method") for command in commands] == [
+    # Card t_a089ede3: exclude the failure-time modal probe so the forensics
+    # sequence assertions below keep their original scope.
+    forensic_commands = _forensic_commands(commands)
+    assert [command.get("method") for command in forensic_commands] == [
         "Runtime.evaluate",
         "Runtime.evaluate",
         "Runtime.evaluate",
@@ -341,7 +368,7 @@ async def test_frame_move_between_input_and_submit_logs_closed_reload_forensics(
         "Page.getNavigationHistory",
     ]
     expressions: list[str] = []
-    for command in commands:
+    for command in forensic_commands:
         if command.get("method") != "Runtime.evaluate":
             continue
         params = command["params"]
@@ -380,7 +407,9 @@ async def test_dead_input_context_is_recorded_as_evaluation_error_without_probin
         "failure_mode": "evaluation_error",
         "stage": "login_input_mismatch",
     }
-    assert [command.get("method") for command in commands] == [
+    # Card t_a089ede3: exactly one modal reading precedes the forensics pair.
+    assert sum(1 for command in commands if _is_modal_probe(command)) == 1
+    assert [command.get("method") for command in _forensic_commands(commands)] == [
         "Runtime.evaluate",
         "Page.getNavigationHistory",
     ]

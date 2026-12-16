@@ -31,11 +31,15 @@ from .dynpath_install_forensics import (
     capture_dynpath_install_forensics,
 )
 from .login_click_observability import (
+    MODAL_DOM_PROBE_BUDGET_SECONDS,
+    MODAL_DOM_PROBE_SCRIPT,
+    MODAL_DOM_PROBE_TIMEOUT_MS,
     POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
     PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS,
+    parse_modal_dom_probe,
     parse_post_click_dom_snapshot,
 )
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
@@ -570,6 +574,10 @@ class PydollLoginDomDriver:
                 [asdict(row) for row in owner.diagnostics()] if owner else [], sort_keys=True
             ),
         )
+        # Card t_a089ede3 (B3): the modal-path/wire-silent split of a rejected
+        # submission. Evidence-only — it runs after the failure line is out,
+        # never touches the classification above, and demotes like its siblings.
+        await self._observe_login_modal_dom()
         if layer == "page_load_failed":
             # The page layer is where the deployed ~29s self-reload hypotheses live;
             # only this layer gets the extra passive page-state capture (card t_fe9a7c4b).
@@ -1314,6 +1322,52 @@ class PydollLoginDomDriver:
             str(bool(snapshot["dialog_present"])).lower(),
             str(bool(snapshot["overlay_present"])).lower(),
             snapshot["active_element_tag"],
+        )
+
+    async def _observe_login_modal_dom(self) -> None:
+        """Card t_a089ede3 (B3): one failure-time modal DOM marker.
+
+        Evidence-only, like the post-click snapshot: the probe reads the
+        modal-equivalent state after the failure line is already out, the
+        evaluate is capped by ``MODAL_DOM_PROBE_BUDGET_SECONDS``, and every
+        failure mode demotes to its own marker token — the provider verdict,
+        the failure classification, and the owner lifecycle are untouched.
+        """
+
+        try:
+            async with asyncio.timeout(MODAL_DOM_PROBE_BUDGET_SECONDS):
+                result = await self._execute_observation_command(
+                    {
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": MODAL_DOM_PROBE_SCRIPT,
+                            "returnByValue": True,
+                            "awaitPromise": False,
+                            "timeout": MODAL_DOM_PROBE_TIMEOUT_MS,
+                        },
+                    }
+                )
+        except TimeoutError:
+            # Distinct from the generic guard on purpose: an observation that
+            # outran its budget is its own evidence state, and the catalog
+            # pins the line (same convention as the post-click snapshot).
+            self._event_logger.info(
+                "KORAIL login modal observation result=unavailable reason=timeout"
+            )
+            return
+        except Exception:  # noqa: BLE001 -- evidence logging never changes the verdict.
+            self._event_logger.info("KORAIL login modal observation result=unavailable")
+            return
+        snapshot = parse_modal_dom_probe(result)
+        if snapshot is None:
+            self._event_logger.info("KORAIL login modal observation result=unreadable")
+            return
+        self._event_logger.info(
+            "KORAIL login modal observation result=observed "
+            "modal_present=%s modal_family=%s code_class=%s",
+            str(bool(snapshot["modal_present"])).lower(),
+            snapshot["modal_family"],
+            snapshot["code_class"],
         )
 
     async def _attest_input_value(

@@ -7,7 +7,9 @@ harness experiment that DID reach the wire proved both with ``elementFromPoint``
 before pressing and a booleans-only snapshot afterwards. This module owns those
 two probes and their response parsing so the catalogued markers have one
 source; the humanized input owner consumes the click-target probe and the
-login driver consumes the post-click snapshot.
+login driver consumes the post-click snapshot. Card t_a089ede3 (B3) added a
+third probe — the failure-time modal reading that feeds the alpha/beta
+discrimination documented in docs/OBSERVABILITY_MARKERS.md.
 
 Sensitivity contract: every marker this module feeds carries booleans, counts,
 closed status tokens, or sanitized DOM identifiers — never input values, never
@@ -24,12 +26,16 @@ __all__ = (
     "CLICK_TARGET_PROBE_SCRIPT",
     "CLICK_TARGET_PROBE_TIMEOUT_SECONDS",
     "CLICK_TARGET_REAIM_BUDGET_SECONDS",
+    "MODAL_DOM_PROBE_BUDGET_SECONDS",
+    "MODAL_DOM_PROBE_SCRIPT",
+    "MODAL_DOM_PROBE_TIMEOUT_MS",
     "POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_SCRIPT",
     "POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS",
     "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
     "parse_click_target_probe",
+    "parse_modal_dom_probe",
     "parse_post_click_dom_snapshot",
     "sanitize_log_token",
 )
@@ -202,3 +208,112 @@ def parse_post_click_dom_snapshot(result: object) -> dict[str, object] | None:
         return None
     parsed["active_element_tag"] = "none" if active_tag is None else sanitize_log_token(active_tag)
     return parsed
+
+
+# --- card t_a089ede3 (B3): failure-time modal DOM observation ------------------
+# 해부 보고서 §4.2/§9-1: a rejected submission left ``requests=[]`` +
+# ``page_load_failed`` as its only trace — the guidance-modal rejection path and
+# the wire-silent path were indistinguishable after the fact. This probe reads
+# the modal-equivalent state at failure time: whether a visible node of the
+# trusted guidance family appeared and which rejection code class its text
+# carries. Booleans and closed tokens only — the modal text is scanned inside
+# the page and never returned, so the marker joins the alpha/beta discrimination
+# without carrying secrets. Fail-open like its siblings: an unreadable shape
+# demotes to its own marker and never touches the provider verdict.
+
+MODAL_DOM_PROBE_TIMEOUT_MS = 2000
+
+# Caller-side cap mirroring the post-click snapshot discipline: the evaluate
+# bound lives inside the cap, and expiry demotes to ``unavailable
+# reason=timeout`` instead of holding the failure observation. No delay leg —
+# the probe runs after the failure line, when the page is already static.
+MODAL_DOM_PROBE_BUDGET_SECONDS = 2.5
+
+# Closed vocabularies. The code tokens mirror the protection classifier family
+# (browser_protection.py) but stay a separate closed set: the modal reading is
+# evidence for the failure-path split, never a protection trigger, and does not
+# replace that classification.
+MODAL_FAMILY_TOKENS = frozenset({"guidance", "dialog", "none"})
+MODAL_CODE_TOKENS = frozenset(
+    {"none", "err_8003", "err_8002", "err_1405", "macro_err", "captcha", "netfunnel", "other"}
+)
+
+# Structural heuristic, same lineage as the post-click snapshot selectors: the
+# guidance family (``.layerWrap.emer_pop``) is the trusted notice-modal layer
+# this codebase already relies on, and the role-dialog selectors come from the
+# search-notice contract. False positives/negatives are possible — read the
+# marker together with the wire evidence lines, never alone. The bare numeric
+# forms keep digit guards so prices and years never masquerade as codes.
+MODAL_DOM_PROBE_SCRIPT = r"""(() => {
+  const GUIDANCE_SELECTOR = '.layerWrap.emer_pop';
+  const DIALOG_SELECTOR = '[role="dialog"], dialog[open], [aria-modal="true"]';
+  // Fixed order, first match wins — the catalog pins this precedence.
+  const CODE_PATTERNS = [
+    ['err_8003', /code\s*:?\s*-?8003|(?<!\d)-?8003(?!\d)/i],
+    ['err_8002', /code\s*:?\s*-?8002|(?<!\d)-?8002(?!\d)/i],
+    ['err_1405', /code\s*:?\s*-?1405|(?<!\d)-?1405(?!\d)/i],
+    ['macro_err', /macro_err/i],
+    ['captcha', /captcha/i],
+    ['netfunnel', /netfunnel/i]
+  ];
+  const visible = (node) => {
+    if (!(node instanceof Element)) return false;
+    const box = node.getBoundingClientRect();
+    const style = window.getComputedStyle(node);
+    return box.width > 0 && box.height > 0
+      && style.display !== 'none'
+      && style.visibility !== 'hidden';
+  };
+  const collect = (selector) => Array.from(document.querySelectorAll(selector)).filter(visible);
+  const guidance = collect(GUIDANCE_SELECTOR);
+  const dialogs = collect(DIALOG_SELECTOR);
+  const roots = guidance.concat(dialogs);
+  if (roots.length === 0) {
+    return { modal_present: false, modal_family: 'none', code_class: 'none' };
+  }
+  // The scan stays inside the page: only closed tokens leave through the
+  // return value, never the modal text itself.
+  const text = roots.map((root) => root.textContent || '').join('\n');
+  const classify = (source) => {
+    for (const [token, pattern] of CODE_PATTERNS) {
+      if (pattern.test(source)) return token;
+    }
+    if (/code\s*:?\s*-?\d{3,}/i.test(source)) return 'other';
+    return 'none';
+  };
+  return {
+    modal_present: true,
+    modal_family: guidance.length > 0 ? 'guidance' : 'dialog',
+    code_class: classify(text)
+  };
+})()"""
+
+_MODAL_PROBE_KEYS = frozenset({"modal_present", "modal_family", "code_class"})
+
+
+def parse_modal_dom_probe(result: object) -> dict[str, object] | None:
+    """Strictly read the modal probe shell; ``None`` marks an unreadable shape.
+
+    Drift discipline mirrors the post-click snapshot parser: exactly the three
+    contract keys, ``modal_present`` a real boolean, both tokens inside their
+    closed vocabularies, and an absent modal must not carry family or code
+    evidence. Raw modal text never enters the marker — unexpected shapes are
+    demoted instead of guessed at.
+    """
+    value = _unwrap_script_value(result)
+    if not isinstance(value, dict) or frozenset(value) != _MODAL_PROBE_KEYS:
+        return None
+    present = value["modal_present"]
+    family = value["modal_family"]
+    code = value["code_class"]
+    if type(present) is not bool:
+        return None
+    if not isinstance(family, str) or family not in MODAL_FAMILY_TOKENS:
+        return None
+    if not isinstance(code, str) or code not in MODAL_CODE_TOKENS:
+        return None
+    if present is False and (family != "none" or code != "none"):
+        return None
+    if present is True and family == "none":
+        return None
+    return {"modal_present": present, "modal_family": family, "code_class": code}

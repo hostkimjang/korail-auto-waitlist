@@ -1754,6 +1754,11 @@ sidecar의 닫힌 `login submission unavailable at stage=login_response` 로그�
 `KORAIL login submission failure observation`은 실패 직후 같은 탭의 로그아웃 표시와
 요청별 진단을 남깁니다. `header=present/absent/unavailable`은 당시 표시 상태이며,
 `failure_layer`는 다음 관측 근거를 요약합니다. 이 값은 인증 판정이나 재시도 간격을 바꾸지 않습니다.
+제출 실패 관측 줄 직후에는 같은 시도의 모달 DOM 관측 줄(`KORAIL login modal observation …`)이
+남습니다(카드 t_a089ede3, 해부 보고서 §9-1 B3) — 실패 시점의 가시 모달 유무·계열·거부 코드
+등급만 기록하고 모달 원문과 비밀값은 싣지 않습니다. 형식과 모달 경로 거절/와이어 무음(α/β)
+판별 조인 규칙은 `docs/OBSERVABILITY_MARKERS.md` 카탈로그를 따르며, 이 줄도 판정·재시도
+간격을 바꾸지 않습니다.
 
 | `failure_layer` | 관측 근거 |
 | --- | --- |
@@ -1859,7 +1864,8 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 
 `handler=unknown`은 미호출이 아닙니다. 요청 없이 끝난 핸들러 실행, 번들 변경, 발신 스택 누락은 이 줄로
 구분할 수 없습니다. 요청 수가 0이어도 사이트 보호 개입이나 클릭 미스를 확정하지 말고, 계측 ①의
-원시 캡처·버퍼 교차검증과 `t_6af54778`의 클릭 적중·입력 유지·클릭 후 DOM 기록을 함께 확인합니다.
+원시 캡처·버퍼 교차검증과 `t_6af54778`의 클릭 적중·입력 유지·클릭 후 DOM 기록, 실패 시점
+모달 DOM 관측 기록(`t_a089ede3`)을 함께 확인합니다.
 
 DynaPath 설치 상태는 자산 저널과 설치 프로브에서 각각 확인합니다. 아래 두 기록은 로그인 문제를 조사할
 때만 사용하며 인증 판정이나 재시도 간격에는 영향을 주지 않습니다. `x-dynapath-deferred`가 없다는 사실만으로

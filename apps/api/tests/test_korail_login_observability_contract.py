@@ -19,11 +19,15 @@ import pytest
 from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
     CLICK_TARGET_PROBE_SCRIPT,
     CLICK_TARGET_REAIM_BUDGET_SECONDS,
+    MODAL_DOM_PROBE_BUDGET_SECONDS,
+    MODAL_DOM_PROBE_SCRIPT,
+    MODAL_DOM_PROBE_TIMEOUT_MS,
     POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS,
     parse_click_target_probe,
+    parse_modal_dom_probe,
     parse_post_click_dom_snapshot,
     sanitize_log_token,
 )
@@ -162,12 +166,76 @@ def test_probe_scripts_keep_the_non_sensitive_shape() -> None:
     # The click-target probe never touches field values; the snapshot script
     # reads structure only (its ``password`` mention is the input selector,
     # not a value read) and neither script touches storage or the URL bar.
+    # Card t_a089ede3: the modal probe scans modal text inside the page and
+    # returns closed tokens only — same shape discipline, no value reads.
     assert "password" not in CLICK_TARGET_PROBE_SCRIPT.lower()
-    for script in (CLICK_TARGET_PROBE_SCRIPT, POST_CLICK_DOM_SNAPSHOT_SCRIPT):
+    assert "password" not in MODAL_DOM_PROBE_SCRIPT.lower()
+    for script in (
+        CLICK_TARGET_PROBE_SCRIPT,
+        POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+        MODAL_DOM_PROBE_SCRIPT,
+    ):
         assert "localStorage" not in script
         assert "location." not in script
     assert POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS > 0
     assert "elementFromPoint" in CLICK_TARGET_PROBE_SCRIPT
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (
+            {"modal_present": True, "modal_family": "guidance", "code_class": "err_8003"},
+            {"modal_present": True, "modal_family": "guidance", "code_class": "err_8003"},
+        ),
+        (
+            {"modal_present": False, "modal_family": "none", "code_class": "none"},
+            {"modal_present": False, "modal_family": "none", "code_class": "none"},
+        ),
+        (
+            {"modal_present": True, "modal_family": "dialog", "code_class": "none"},
+            {"modal_present": True, "modal_family": "dialog", "code_class": "none"},
+        ),
+    ],
+)
+def test_modal_probe_parses_closed_vocabulary(
+    payload: dict[str, object], expected: dict[str, object]
+) -> None:
+    # Card t_a089ede3 (B3): the failure-time modal marker reads booleans and
+    # closed tokens only — every catalogued combination round-trips unchanged.
+    assert parse_modal_dom_probe(_shell(payload)) == expected
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"modal_present": "true", "modal_family": "guidance", "code_class": "err_8003"},
+        {"modal_present": 1, "modal_family": "guidance", "code_class": "err_8003"},
+        {"modal_present": True, "modal_family": "emergpop", "code_class": "err_8003"},
+        {"modal_present": True, "modal_family": "guidance", "code_class": "-8003"},
+        {"modal_present": True, "modal_family": "guidance"},
+        {"modal_family": "guidance", "code_class": "none"},
+        {"modal_present": True, "modal_family": "guidance", "code_class": "none", "text": "raw"},
+        # An absent modal must not carry family or code evidence (drift guard).
+        {"modal_present": False, "modal_family": "guidance", "code_class": "none"},
+        {"modal_present": False, "modal_family": "none", "code_class": "err_8003"},
+    ],
+)
+def test_modal_probe_rejects_shape_and_token_drift(payload: dict[str, object]) -> None:
+    assert parse_modal_dom_probe(_shell(payload)) is None
+
+
+@pytest.mark.parametrize("result", [None, "not-a-mapping", _shell(None), _shell([1])])
+def test_modal_probe_unreadable_shell_returns_none(result: object) -> None:
+    assert parse_modal_dom_probe(result) is None
+
+
+def test_modal_probe_budget_cap_is_enforced() -> None:
+    # Card t_a089ede3: the failure-time probe is evidence, never a blocker —
+    # the caller-side cap keeps a wedged renderer off the failure observation
+    # inside the same review discipline as the post-click snapshot.
+    assert 0 < MODAL_DOM_PROBE_BUDGET_SECONDS <= 3.0
+    assert MODAL_DOM_PROBE_BUDGET_SECONDS * 1000 > MODAL_DOM_PROBE_TIMEOUT_MS
 
 
 # --- documentation and source contracts -------------------------------------
@@ -211,6 +279,14 @@ def test_marker_catalog_documents_every_emitted_marker() -> None:
         # and the strict verdict split stay cataloged where ops reads them.
         "CLICK_TARGET_REAIM_BUDGET_SECONDS",
         "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
+        # Card t_a089ede3 (B3): the failure-time modal marker and its alpha/β
+        # discrimination join rule stay cataloged where ops reads them.
+        "KORAIL login modal observation",
+        "modal_family",
+        "code_class",
+        "모달 경로",
+        "와이어 무음",
+        "t_a089ede3",
     ):
         assert needle in text, needle
 

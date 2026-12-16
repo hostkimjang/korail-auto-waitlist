@@ -43,6 +43,8 @@ from rail_waitlist.korail_sidecar.pydoll import login_submission_context as obse
 from rail_waitlist.korail_sidecar.pydoll import login_submission_pacing as pacing_module
 from rail_waitlist.korail_sidecar.pydoll.cdp_stealth import stack_stealth_probe_source
 from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
+    MODAL_DOM_PROBE_SCRIPT,
+    MODAL_DOM_PROBE_TIMEOUT_MS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
@@ -972,14 +974,24 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
             isinstance(params, dict) and params.get("expression") == POST_CLICK_DOM_SNAPSHOT_SCRIPT
         )
 
+    def _is_modal_probe(command: dict[str, object]) -> bool:
+        params = command.get("params")
+        return isinstance(params, dict) and params.get("expression") == MODAL_DOM_PROBE_SCRIPT
+
     evaluates = [c for c in tab.command_calls if c.get("method") == "Runtime.evaluate"]
     assert all(
-        _is_visibility_reread(c) or _is_dynpath_capture(c) or _is_post_click_snapshot(c)
+        _is_visibility_reread(c)
+        or _is_dynpath_capture(c)
+        or _is_post_click_snapshot(c)
+        or _is_modal_probe(c)
         for c in evaluates
     )
     assert sum(1 for c in evaluates if _is_visibility_reread(c)) == 4  # 2 points x before/after
     assert sum(1 for c in evaluates if _is_dynpath_capture(c)) == 2  # install + env, after navigate
     assert sum(1 for c in evaluates if _is_post_click_snapshot(c)) == 1
+    # Card t_a089ede3: the failure-time modal probe rides the same observation
+    # seam exactly once per failed attempt (the protected raise above).
+    assert sum(1 for c in evaluates if _is_modal_probe(c)) == 1
 
 
 @pytest.mark.asyncio
@@ -4205,3 +4217,158 @@ async def test_pre_click_attestation_exception_details_beat_any_boolean_value(
         "KORAIL login pre-click value attestation field=password result=preserved" in attestations
     )
     submit.assert_awaited_once()
+
+
+# --- card t_a089ede3 (B3): failure-time modal DOM observation -----------------
+# The deployed failures left `requests=[]` + `page_load_failed` as the only
+# trace of a rejected submission: the guidance-modal rejection path (해부
+# §4.2 beta) and the wire-silent path (alpha) could not be told apart after
+# the fact. This marker records the modal-equivalent state right after the
+# failure line — booleans and closed tokens only, so one operational failure
+# can be classified without raw text and without touching the verdict.
+
+
+def _modal_shell(**overrides: object) -> dict[str, object]:
+    value: dict[str, object] = {
+        "modal_present": True,
+        "modal_family": "guidance",
+        "code_class": "err_8003",
+    }
+    value.update(overrides)
+    return {"result": {"result": {"value": value}}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [BrowserProtectionDetected(), BrowserRateLimited()],
+    ids=("protected", "rate-limited"),
+)
+async def test_failure_observation_records_modal_dom_state(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+) -> None:
+    """Card t_a089ede3: the modal marker follows the failure line on the same
+    attempt axis, and the provider verdict propagates untouched."""
+    session, _go_to, _submit_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=AsyncMock(side_effect=error)
+    )
+    driver = session._login_driver
+    evaluate = AsyncMock(return_value=_modal_shell())
+    monkeypatch.setattr(driver, "_execute_observation_command", evaluate)
+    caplog.set_level("INFO")
+
+    with pytest.raises(type(error)) as raised:
+        await session.ensure_authenticated(_credential())
+
+    assert raised.value is error  # observation never replaces the verdict
+    messages = [record.getMessage() for record in caplog.records]
+    failure_index = next(
+        i for i, message in enumerate(messages) if "submission failure observation" in message
+    )
+    modal = [m for m in messages[failure_index + 1 :] if "KORAIL login modal observation" in m]
+    assert len(modal) == 1
+    assert "result=observed" in modal[0]
+    assert "modal_present=true" in modal[0]
+    assert "modal_family=guidance" in modal[0]
+    assert "code_class=err_8003" in modal[0]
+    # One document-level probe with the cataloged script and bounded timeout.
+    evaluate.assert_awaited_once_with(
+        {
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": MODAL_DOM_PROBE_SCRIPT,
+                "returnByValue": True,
+                "awaitPromise": False,
+                "timeout": MODAL_DOM_PROBE_TIMEOUT_MS,
+            },
+        }
+    )
+    # Closed vocabulary only: credential material never enters the marker.
+    for private in ("fixture-account", "fixture-password"):
+        assert private not in modal[0]
+
+
+@pytest.mark.asyncio
+async def test_failure_modal_observation_unavailable_keeps_verdict(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A dead observation seam demotes to its own token — the raise is intact."""
+    error = BrowserRateLimited()
+    session, _go_to, _submit_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=AsyncMock(side_effect=error)
+    )
+    driver = session._login_driver
+    monkeypatch.setattr(
+        driver,
+        "_execute_observation_command",
+        AsyncMock(side_effect=RuntimeError("execution context destroyed")),
+    )
+    caplog.set_level("INFO")
+
+    with pytest.raises(BrowserRateLimited) as raised:
+        await session.ensure_authenticated(_credential())
+
+    assert raised.value is error
+    observations = marker_messages(caplog, "KORAIL login modal observation")
+    assert len(observations) == 1
+    assert "result=unavailable" in observations[0]
+    assert "reason=" not in observations[0]
+
+
+@pytest.mark.asyncio
+async def test_failure_modal_observation_unreadable_payload_degrades(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Drifted shells never guess: they demote to ``result=unreadable``."""
+    error = BrowserRateLimited()
+    session, _go_to, _submit_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=AsyncMock(side_effect=error)
+    )
+    driver = session._login_driver
+    monkeypatch.setattr(
+        driver,
+        "_execute_observation_command",
+        AsyncMock(return_value={"result": "not-a-mapping"}),
+    )
+    caplog.set_level("INFO")
+
+    with pytest.raises(BrowserRateLimited):
+        await session.ensure_authenticated(_credential())
+
+    observations = marker_messages(caplog, "KORAIL login modal observation")
+    assert len(observations) == 1
+    assert "result=unreadable" in observations[0]
+
+
+@pytest.mark.asyncio
+async def test_failure_modal_observation_timeout_is_bounded(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The hung renderer is capped caller-side, same discipline as the snapshot."""
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver.MODAL_DOM_PROBE_BUDGET_SECONDS",
+        0.05,
+    )
+    error = BrowserRateLimited()
+    session, _go_to, _submit_form, _confirm = _restored_profile_session(
+        monkeypatch, probe=AsyncMock(side_effect=error)
+    )
+    driver = session._login_driver
+
+    async def hang_forever(*args: object, **kwargs: object) -> object:
+        await asyncio.sleep(30)
+        return _modal_shell()
+
+    monkeypatch.setattr(driver, "_execute_observation_command", hang_forever)
+    caplog.set_level("INFO")
+    began = asyncio.get_running_loop().time()
+
+    with pytest.raises(BrowserRateLimited):
+        await session.ensure_authenticated(_credential())
+
+    assert asyncio.get_running_loop().time() - began < 5.0
+    observations = marker_messages(caplog, "KORAIL login modal observation")
+    assert len(observations) == 1
+    assert "result=unavailable reason=timeout" in observations[0]

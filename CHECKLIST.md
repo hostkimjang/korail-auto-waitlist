@@ -2003,15 +2003,24 @@ Pydoll CI는 운영 이미지와 같은 Google Chrome stable을 사용합니다.
 ## 보호 신호 자동 중단 모의 회귀·공식 앱·웹 안내 (t_29351d94 완료 기준 재정의 ②③, 2026-12-16)
 
 - [x] 완료 기준 재정의 ②(보호 신호 자동 중단 모의 회귀): 신규 테스트
-  `apps/api/tests/test_korail_protection_signal_stop_simulation.py` — 목 업스트림 하네스(스크립트된 응답·
-  호출 카운터, 신규 네트워크 접속 0회·실계정 로그인 0회)로 보호 신호 수신 시 자동 요청 중단을 계약 고정:
-  정책 분류(-8003 등 보호 신호 → AUTH_REQUIRED+300초+수동 재개+공식 안내 handoff, 429/무관 코드 대조군),
-  페이지 마커 분류(코드 문자열·모달 문구 발화, 봉투 JSON 따옴표 한계 명기), 보호 홀드 사다리
-  (6h→12h→24h 캡, 인증 증거로 계단 초기화하되 현재 홀드 유지), 제출 간격 게이트(간격 내 재제출 defer·
-  간격당 제출 1회·지터는 플로어 상향만), 정지 쌍·개정 펜스(행 개정 일치 세대에서만 게이트 종료, 최신
-  인증 쓰기 회전에서 자체 만료) — 컨테이너 러너로 신규 7건+인접 쿨다운 회귀 61건 합 68건 통과(exit 0,
-  명령: `korail-test-container.sh --worktree .worktrees/t_29351d94 tests/test_korail_protection_signal_
-  stop_simulation.py tests/test_korail_provider_cooldown.py -q`)
+  `apps/api/tests/test_korail_protection_signal_stop_simulation.py` — 라운드 3 재작성(`daf7c91`):
+  시험 전용 판단 루프를 제거하고 제품 자동 요청 진입점(`PydollKorailBrowserClient.verify_credentials/
+  prewarm_credentials`)을 직접 구동하되 브라우저 세션 경계만 모의로 대체(신규 네트워크 접속 0회·실계정
+  로그인 0회)해 다음을 계약 고정: 봉투·모달 각각 첫 보호 응답 이후 같은 호출 내 추가 업스트림 요청 0건
+  (세션 경계 카운터 동결), 보호 홀드 대기 중 자동 틱 반복에도 업스트림 호출 수 불변, 정상 응답 대조군
+  (홀드 만료 후 복구), 제출 간격 게이트(간격당 제출 1회·지터는 플로어 상향만), 정책 분류(-8003 등 보호
+  신호 → AUTH_REQUIRED+300초+수동 재개+공식 안내 handoff, 429/무관 코드 대조군), 페이지 마커 분류(코드
+  문자열·모달 문구 발화, 봉투 JSON 따옴표 한계 명기), 보호 홀드 사다리(6h→12h→24h 캡, 인증 증거로 계단
+  초기화하되 현재 홀드 유지), 정지 쌍·개정 펜스(행 개정 일치 세대에서만 게이트 종료, 최신 인증 쓰기
+  회전에서 자체 만료) — 컨테이너 러너로 신규 9건+인접 쿨다운 회귀 61건 합 70건 통과(exit 0).
+  명령(저장소 루트에서 복사해 실행, 파일명 분절 없음):
+
+  ```
+  ~/.hermes/scripts/korail-test-container.sh --worktree .worktrees/t_29351d94 tests/test_korail_protection_signal_stop_simulation.py tests/test_korail_provider_cooldown.py -q
+  ```
+
+  제품 경로 대조(인증 액터·봉투 증거·좌석 소스·브라우저 자동화 파일 4종) 200건 통과(exit 0) — 두 실행
+  모두 `network=none`(코레일 호출 0)
 - [x] 완료 기준 재정의 ③(공식 앱·웹 안내): `docs/OPERATIONS.md` '보호 안내 또는 호출 제한' 절에 공식
   앱·웹 이용 안내 문안 추가 — POLICY_AND_SAFETY '자동화와 보호 조치'("다시 확인이 필요하면 공식 앱이나
   홈페이지를 이용하세요")와 동일 지침이며, 이 확인이 어댑터의 자동 요청 예산과 무관하고 보호 대기 중

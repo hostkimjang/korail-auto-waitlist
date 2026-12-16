@@ -117,14 +117,21 @@ COLLECT_JS = r"""
 
   // 전체 키 이름 목록 — 이름만(잔존 키 발견용, 값 없음)
   const lsKeys = [], ssKeys = [];
-  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k !== null) lsKeys.push(k); }
-  for (let i = 0; i < sessionStorage.length; i++) { const k = sessionStorage.key(i); if (k !== null) ssKeys.push(k); }
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k !== null) lsKeys.push(k);
+  }
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const k = sessionStorage.key(i);
+    if (k !== null) ssKeys.push(k);
+  }
   out.localStorage_key_count = lsKeys.length;
   out.localStorage_keys = lsKeys.sort();
   out.sessionStorage_key_count = ssKeys.length;
   out.sessionStorage_keys = ssKeys.sort();
 
-  const cookiePairs = (document.cookie || "").split(";").map(s => s.trim()).filter(Boolean).map(s => {
+  const cookiePairs = (document.cookie || "").split(";")
+    .map(s => s.trim()).filter(Boolean).map(s => {
     const ix = s.indexOf("=");
     return ix < 0 ? [s, ""] : [s.slice(0, ix), s.slice(ix + 1)];
   });
@@ -136,7 +143,9 @@ COLLECT_JS = r"""
   function shapeOf(v) {
     if (v === null || v === undefined) return null;
     let parsed;
-    try { parsed = JSON.parse(v); } catch (e) { return { json: false, char_len: String(v).length }; }
+    try { parsed = JSON.parse(v); } catch (e) {
+      return { json: false, char_len: String(v).length };
+    }
     if (Array.isArray(parsed)) {
       const s = { json: true, kind: "array", len: parsed.length };
       const itemKinds = {};
@@ -158,9 +167,10 @@ COLLECT_JS = r"""
       });
       if (tsVals.length) {
         const now = Date.now();
+        // 나이 규약(F5 정정): 최신 ts일수록 나이 작다 — min=최신 ts, max=오래된 ts
         s.ts_field_age_days = {
-          min: +((now - Math.min.apply(null, tsVals)) / 86400000).toFixed(3),
-          max: +((now - Math.max.apply(null, tsVals)) / 86400000).toFixed(3),
+          min: +((now - Math.max.apply(null, tsVals)) / 86400000).toFixed(3),
+          max: +((now - Math.min.apply(null, tsVals)) / 86400000).toFixed(3),
           count: tsVals.length
         };
       }
@@ -168,7 +178,10 @@ COLLECT_JS = r"""
     }
     if (parsed && typeof parsed === "object") {
       const keys = Object.keys(parsed);
-      return { json: true, kind: "object", top_key_count: keys.length, top_keys: keys.sort().slice(0, 30) };
+      return {
+        json: true, kind: "object",
+        top_key_count: keys.length, top_keys: keys.sort().slice(0, 30)
+      };
     }
     return { json: true, kind: typeof parsed };
   }
@@ -178,11 +191,13 @@ COLLECT_JS = r"""
     let ls = null, ss = null;
     try {
       const v = localStorage.getItem(k);
-      ls = v === null ? { present: false } : { present: true, char_len: v.length, shape: shapeOf(v) };
+      ls = v === null ? { present: false }
+        : { present: true, char_len: v.length, shape: shapeOf(v) };
     } catch (e) { ls = { error: String((e && e.name) || e) }; }
     try {
       const v = sessionStorage.getItem(k);
-      ss = v === null ? { present: false } : { present: true, char_len: v.length, shape: shapeOf(v) };
+      ss = v === null ? { present: false }
+        : { present: true, char_len: v.length, shape: shapeOf(v) };
     } catch (e) { ss = { error: String((e && e.name) || e) }; }
     out.inventory[k] = { localStorage: ls, sessionStorage: ss };
   }
@@ -194,7 +209,10 @@ COLLECT_JS = r"""
     return { present_js: true, raw_len: p[1].length, decoded_len: decSafe(p[1]).length };
   }
   out.cookies_js = {};
-  for (const k of ["BM-session-id","BM-login-id","bm_sid","spf_sid_key","BM-cookie-initialized","x-botmanager-location"]) {
+  for (const k of [
+    "BM-session-id", "BM-login-id", "bm_sid", "spf_sid_key",
+    "BM-cookie-initialized", "x-botmanager-location"
+  ]) {
     out.cookies_js[k] = cookieMeta(k);
   }
 

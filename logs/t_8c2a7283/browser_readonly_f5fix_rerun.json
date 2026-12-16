@@ -1,0 +1,329 @@
+{
+ "origin": "https://www.korail.com",
+ "title": "b2-diag",
+ "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0.0.0 Safari/537.36",
+ "collected_at_epoch_ms": 1797428436319,
+ "localStorage_key_count": 14,
+ "localStorage_keys": [
+  "BM-login-id",
+  "BM-session-id",
+  "LS_TICKET_GENERAL",
+  "Q4a5LsP0pcFPgq5bIDWX7SErNwponRPyKfgGZteGdIA=",
+  "bm_scraping_nav_history",
+  "bm_scraping_prev_interaction",
+  "cleared-000000",
+  "d3d3LmtvcmFpbC5jb20",
+  "deviceId",
+  "korail_client_secure_key",
+  "loginSessionType",
+  "recentlySearchList",
+  "뗵덓늳눣담록듕뭄뗤똩",
+  "뗵덓뎃딥뜧낤둊쀊"
+ ],
+ "sessionStorage_key_count": 0,
+ "sessionStorage_keys": [],
+ "cookie_names_js_visible": [
+  "BM-login-id",
+  "BM-session-id",
+  "WMONID"
+ ],
+ "cookie_value_char_lengths": {
+  "WMONID": 11,
+  "BM-session-id": 25,
+  "BM-login-id": 0
+ },
+ "inventory": {
+  "BM-clickRate": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-clickRateSummary": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-clickTimes": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-lastClickTime": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "bm_scraping_nav_history": {
+   "localStorage": {
+    "present": true,
+    "char_len": 701,
+    "shape": {
+     "json": true,
+     "kind": "array",
+     "len": 10,
+     "item_kinds_sample": {
+      "object": 10
+     },
+     "first_item_keys": [
+      "timestamp",
+      "url"
+     ],
+     "ts_field_age_days": {
+      "min": 0.489,
+      "max": 0.491,
+      "count": 10
+     }
+    }
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "bm_scraping_prev_interaction": {
+   "localStorage": {
+    "present": true,
+    "char_len": 190,
+    "shape": {
+     "json": true,
+     "kind": "object",
+     "top_key_count": 9,
+     "top_keys": [
+      "clickCount",
+      "deviceType",
+      "domTextLength",
+      "dwellTime",
+      "mousemoveCount",
+      "scrollCount",
+      "timestamp",
+      "touchCount",
+      "url"
+     ]
+    }
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "bm-captcha": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "bm_cap_ok": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-session-id": {
+   "localStorage": {
+    "present": true,
+    "char_len": 25,
+    "shape": {
+     "json": false,
+     "char_len": 25
+    }
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "bm_sid": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "spf_sid_key": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-login-id": {
+   "localStorage": {
+    "present": true,
+    "char_len": 0,
+    "shape": {
+     "json": false,
+     "char_len": 0
+    }
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-pending-post": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-sp-current": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-screen-urls": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "nnbk_state": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-agent-config": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-devtools-whitelist": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "developer-tools": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-cookie-initialized": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "x-botmanager-location": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  },
+  "BM-browser-agent-1.9.1": {
+   "localStorage": {
+    "present": false
+   },
+   "sessionStorage": {
+    "present": false
+   }
+  }
+ },
+ "cookies_js": {
+  "BM-session-id": {
+   "present_js": true,
+   "raw_len": 25,
+   "decoded_len": 25
+  },
+  "BM-login-id": {
+   "present_js": true,
+   "raw_len": 0,
+   "decoded_len": 0
+  },
+  "bm_sid": {
+   "present_js": false
+  },
+  "spf_sid_key": {
+   "present_js": false
+  },
+  "BM-cookie-initialized": {
+   "present_js": false
+  },
+  "x-botmanager-location": {
+   "present_js": false
+  }
+ },
+ "sid_analysis": [
+  {
+   "label": "cookie:BM-session-id",
+   "present": true,
+   "total_len": 25,
+   "hyphen_count": 1,
+   "prefix_base36": true,
+   "embedded_age_days": 1.096,
+   "suffix_len": 16,
+   "within_window": true,
+   "window_days_corrected": [
+    1825,
+    1
+   ],
+   "format_ok": true,
+   "validate_verdict": "PASS"
+  },
+  {
+   "label": "localStorage:BM-session-id",
+   "present": true,
+   "total_len": 25,
+   "hyphen_count": 1,
+   "prefix_base36": true,
+   "embedded_age_days": 1.096,
+   "suffix_len": 16,
+   "within_window": true,
+   "window_days_corrected": [
+    1825,
+    1
+   ],
+   "format_ok": true,
+   "validate_verdict": "PASS"
+  }
+ ],
+ "consistency": {
+  "cookie_vs_ls_BM_session_id": true,
+  "cookie_vs_ls_BM_login_id": true,
+  "ls_BM_session_id_eq_bm_sid": null,
+  "ls_BM_session_id_eq_spf_sid_key": null,
+  "note": "비교는 페이지 메모리 내에서만 수행 — 원문은 반환하지 않음"
+ },
+ "_meta": {
+  "url_requested": "https://www.korail.com/__b2_diag.html",
+  "chrome_binary": "/ms-playwright/chromium-1187/chrome-linux/chrome",
+  "profile_dir": "/work/profile_minimal",
+  "profile_dir_basename": "profile_minimal"
+ }
+}

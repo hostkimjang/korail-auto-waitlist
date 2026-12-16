@@ -175,8 +175,12 @@ def build_browser_client(
         # Only the exact value false restores the vendor humanize paths.
         humanized_login_input=boolean_setting("KORAIL_BROWSER_INPUT_HUMANIZED", True),
         # Card t_879c514e: restore the vendor-wrapping-free XHR transport before
-        # the credential click (the site's BotManager agent otherwise withholds
-        # the login POST while its dynaPath session is verdict-blocked). The
+        # the credential click. Attribution corrected by the t_b10d1ab6 teardown
+        # of agent 1.9.1: the agent is fail-open (every send-wrapper branch
+        # converges on one native send) and the -8003 verdict is issued
+        # server-side, so the agent does not withhold the login POST; the
+        # observed silent-vs-rejected split is an observation-layer artifact (the
+        # observer drops XHR whose origin stack lacks an async parent). The
         # unwrap fails open and never changes the login verdict by itself.
         # Default off since card t_c20a47ed (2026-12-16): the wire-level fix was
         # proven in the harness but the production failure layer proved unrelated;

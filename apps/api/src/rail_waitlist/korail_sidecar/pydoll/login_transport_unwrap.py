@@ -1,14 +1,22 @@
 """Vendor transport unwrap for the KORAIL login submit path (card t_879c514e).
 
-The site's BotManager agent (deployed window 2026-12-15 17:45~19:37 KST) wraps
-``XMLHttpRequest`` at the prototype level and withholds the credential POST
-while its dynaPath session carries a blocked verdict (``-8003``): the page
-calls ``send()``, the agent swallows it, and the login XHR freezes forever
-after ``open()`` while the bundle renders the synthetic block alert. Isolated
-harness evidence (t_879c514e runs v5~v9): with the wrapper chain restored the
-same humanized site flow completes natively — the ``loginProcess`` POST reaches
-the wire and the server answers — so the frozen submit is the adapter's
-remaining client-side failure.
+During the 2026-12-15 site redeploy window (17:45~19:37 KST) the login submit
+froze after ``open()`` while the bundle rendered the synthetic block alert.
+The original record attributed the freeze to the site's BotManager agent
+withholding the credential POST at the XHR send layer; the t_b10d1ab6
+teardown of agent 1.9.1 corrects that attribution: the agent is fail-open
+(every branch of its send wrapper converges on one native send), the
+``-8003`` verdict is issued server-side (no client constant generates it),
+and the observed two-way split (silent wire vs server rejection) is an
+observation-layer artifact — the owner observer records only XHR/Fetch whose
+origin stack carries an async parent, so an empty ``requests=[]`` cannot tell
+"nothing was sent" from "sent but dropped or rejected". Which client-side
+layer actually held the request stays open (the dp.helper replacement-class
+gate remains only a strong hypothesis). Isolated harness evidence
+(t_879c514e runs v5~v9) is unchanged: with the wrapper chain restored the
+same humanized site flow completes natively — the ``loginProcess`` POST
+reaches the wire and the server answers — so the frozen submit was a
+client-side failure of the wrapping stack, not a server verdict.
 
 This module restores the vendor-wrapping-free transport through pydoll's
 ordinary ``execute_script`` channel. No document-start injection is involved:

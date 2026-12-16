@@ -354,11 +354,15 @@ class PydollLoginDomDriver:
         self._manual_session_only = manual_session_only
         self._probe_restored_session = probe_restored_session
         self._credential_input = credential_input
-        # Card t_879c514e: the site's BotManager agent (deployed 2026-12-15) swallows
-        # the credential POST at the XHR send layer while its dynaPath session is
-        # verdict-blocked, freezing the submit after open(). The composition root
-        # enables the pre-submit transport unwrap; it fails open (vendor behavior
-        # preserved) and never changes the login verdict by itself.
+        # Card t_879c514e: the submit froze after open() during the 2026-12-15
+        # redeploy window. The record originally blamed the site's BotManager
+        # agent for withholding the credential POST at the XHR send layer; the
+        # t_b10d1ab6 teardown of agent 1.9.1 corrects that attribution — the
+        # agent is fail-open (its send wrapper converges on one native send per
+        # branch), the -8003 verdict is server-side, and the observed split is an
+        # observation-layer artifact. The composition root enables the pre-submit
+        # transport unwrap; it fails open (vendor behavior preserved) and never
+        # changes the login verdict by itself.
         self._login_transport_unwrap = login_transport_unwrap
         self._bring_tab_to_front = bring_tab_to_front
         # Evidence-only dyna asset window (card t_b439f1cc): opened around the login
@@ -1041,7 +1045,8 @@ class PydollLoginDomDriver:
         if self._login_transport_unwrap:
             # Card t_879c514e: restore the vendor-wrapping-free transport right
             # before the credential click so the site's own login chain sends on
-            # native XHR instead of being withheld by the BotManager agent.
+            # native XHR rather than through the agent-wrapped prototype chain
+            # (attribution note: the agent itself is fail-open — t_b10d1ab6).
             # Bounded, fail-open, secret-free; the stage label stays the existing
             # pre_submit vocabulary (no new failure stage is introduced).
             await unwrap_vendor_transport(

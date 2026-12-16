@@ -1,0 +1,402 @@
+[
+ {
+  "file": "current.log",
+  "line": 5963,
+  "ts_utc": "2026-12-15T11:22:48.231668+00:00",
+  "flow": "background",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 26
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 26
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 49
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 18734
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 18734
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 18783
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 6281,
+  "ts_utc": "2026-12-15T12:00:33.444510+00:00",
+  "flow": "background",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 19
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 19
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 47
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 8644
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 8644
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/b4rSLXoVjSerzHVrcp0rZ0OL4oXhc1jL.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 8683
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 8022,
+  "ts_utc": "2026-12-15T15:36:36.330342+00:00",
+  "flow": "required",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 23
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 23
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 50
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 10723
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 10723
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 10854
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 8056,
+  "ts_utc": "2026-12-15T15:38:01.461217+00:00",
+  "flow": "required",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 8
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 8
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 31
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 10950
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 10950
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 11045
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 8351,
+  "ts_utc": "2026-12-15T16:10:31.582949+00:00",
+  "flow": "required",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 21
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 21
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 45
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 15590
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 15590
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 15629
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 13055,
+  "ts_utc": "2026-12-16T01:54:29.055992+00:00",
+  "flow": "required",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 70
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 70
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 233
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 18023
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 18023
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 18068
+   }
+  ]
+ },
+ {
+  "file": "current.log",
+  "line": 13087,
+  "ts_utc": "2026-12-16T01:55:36.221623+00:00",
+  "flow": "required",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 31
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 31
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 96
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 18134
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 18134
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/oO5OTyELsoEoftO7J9hLedOByj0MFOoA.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 18223
+   }
+  ]
+ },
+ {
+  "file": "current.log.2",
+  "line": 20258,
+  "ts_utc": "2026-12-12T06:17:01.852093+00:00",
+  "flow": "background",
+  "assets": [
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 1,
+    "age_ms": 24
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 2,
+    "age_ms": 24
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/fcgnlUZ7kZO7TBIAFXOtaaUWldy5t91C.js",
+    "rt": "xhr",
+    "seq": 3,
+    "age_ms": 63
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/dp.helper.js",
+    "rt": "script",
+    "seq": 4,
+    "age_ms": 20676
+   },
+   {
+    "host": "www.korail.com",
+    "path": "/dynaPath.do",
+    "rt": "script",
+    "seq": 5,
+    "age_ms": 20676
+   },
+   {
+    "host": "cdn.korail.com",
+    "path": "/dyna/fcgnlUZ7kZO7TBIAFXOtaaUWldy5t91C.js",
+    "rt": "xhr",
+    "seq": 6,
+    "age_ms": 20733
+   }
+  ]
+ }
+]

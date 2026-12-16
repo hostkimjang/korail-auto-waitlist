@@ -585,6 +585,13 @@ def _log_emission_evidence(
             if raw_close_box is not None and not raw_close_box.close_failed
             else None
         )
+        # handler= is an observation-classification marker only: "unknown" means no
+        # verified handler request was seen inside the armed window. It is NOT proof
+        # that the handler never ran, nor evidence of site protection intervention
+        # or a missed click — an invoked handler with zero requests reads the same.
+        # Scope decision 2026-12-16 (lead, t_8f4c8c13): this marker records observed
+        # requests only; distinguishing those cases is out of scope here.
+        # Semantics contract: docs/OPERATIONS.md emission-evidence paragraph.
         _log_info(
             event_logger,
             "KORAIL login submission emission evidence flow=%s handler=%s "

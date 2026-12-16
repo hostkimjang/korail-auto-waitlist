@@ -197,6 +197,8 @@ async def test_pre_arm_callback_straddling_arm_is_not_positive_evidence(
         release.set()
         await asyncio.wait_for(task, timeout=5)
     line = _marker_line(caplog)
+    # handler=unknown is classification-absent, not proof of non-invocation or of
+    # protection intervention (OPERATIONS.md emission-evidence paragraph).
     assert "handler=unknown " in line, line
     assert "verified_handler_requests=0 " in line, line
     assert "pinned_callsite_requests=0 " in line, line

@@ -92,11 +92,12 @@ def test_script_source_carries_no_urls_or_credentials() -> None:
 def test_compose_forwards_the_unwrap_kill_switch_to_the_adapter() -> None:
     # 카드 t_879c514e 리뷰 라운드 1 결함①: compose*.yml에 env_file이 없으므로
     # 킬스위치는 어댑터 environment 블록의 명시 패스스루 줄로만 전달된다.
+    # t_c20a47ed부터 패스스루 기본값도 false다(킬스위치 OFF 병합).
     repo_root = Path(__file__).resolve().parents[3]
     compose = (repo_root / "compose.yml").read_text(encoding="utf-8").replace("\r\n", "\n")
     adapter_section = compose.split("\n  korail-browser-adapter:\n", 1)[1]
     assert (
-        "KORAIL_LOGIN_UNWRAP_TRANSPORT: ${KORAIL_LOGIN_UNWRAP_TRANSPORT:-true}" in adapter_section
+        "KORAIL_LOGIN_UNWRAP_TRANSPORT: ${KORAIL_LOGIN_UNWRAP_TRANSPORT:-false}" in adapter_section
     )
     example = (repo_root / ".env.example").read_text(encoding="utf-8")
     assert "KORAIL_LOGIN_UNWRAP_TRANSPORT" in example
@@ -261,5 +262,5 @@ def test_session_and_composition_root_thread_the_flag() -> None:
     assert driver_wiring in browser_source
 
     runtime_source = inspect.getsource(runtime_module)
-    # 합성 루트는 기본 켬으로 플래그를 읽는다(운영 기본값 계약).
-    assert 'boolean_setting("KORAIL_LOGIN_UNWRAP_TRANSPORT", True)' in runtime_source
+    # 합성 루트는 기본 꺼짐으로 플래그를 읽는다(운영 기본값 계약 — t_c20a47ed에서 반전).
+    assert 'boolean_setting("KORAIL_LOGIN_UNWRAP_TRANSPORT", False)' in runtime_source

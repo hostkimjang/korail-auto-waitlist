@@ -503,7 +503,7 @@ Linux의 `bash ./scripts/ops.sh down`은 모든 Compose 프로필을 대상으�
 | --- | --- | --- | --- |
 | `KORAIL_BROWSER_INPUT_HUMANIZED` | 선택, `true` 또는 `false` | `true` | Pydoll 로그인 입력 경로를 선택합니다. `false`는 라이브러리 입력 경로로 되돌리는 설정입니다. |
 | `KORAIL_BROWSER_LOGIN_DIAG` | 선택, `true` 또는 `false` | `false` | 현재 로그인 문서에서 추가 진단을 실행합니다. |
-| `KORAIL_LOGIN_UNWRAP_TRANSPORT` | 선택, `true` 또는 `false` | `true` | 자격 증명 클릭 직전 사이트 봇 관리 에이전트의 XHR 래핑을 우회해 숨김 iframe 레짐 참조로 원시 전송 경로를 복원합니다(t_879c514e). `false`는 수정 전 동작(에이전트 래핑 유지)으로 둡니다. |
+| `KORAIL_LOGIN_UNWRAP_TRANSPORT` | 선택, `true` 또는 `false` | `false` | 자격 증명 클릭 직전 사이트 봇 관리 에이전트의 XHR 래핑을 우회해 숨김 iframe 레짐 참조로 원시 전송 경로를 복원합니다(t_879c514e). `false`는 수정 전 동작(에이전트 래핑 유지)으로 둡니다. |
 
 정리 전 운영 어댑터에서 확인한 값은 위 두 설정 모두 `true`였습니다. 이 값은 제품 기본값과 구분하며, 이번 정리로
 운영 설정을 변경하지 않았습니다. 어댑터는 앞뒤 공백과 대소문자를 정리한 뒤 값을 읽으며, `true`나 `false`로
@@ -593,7 +593,7 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 따라 반영합니다.
 
 `KORAIL_LOGIN_UNWRAP_TRANSPORT`는 로그인 제출 전송 경로를 복원하는 설정입니다(t_879c514e). 기본값은
-`true`이며, 사이트 측 BotManager 에이전트가 챌린지 판정(dynaPath `-8003`) 중 로그인 POST를 send 계층에서
+`false`이며, 사이트 측 BotManager 에이전트가 챌린지 판정(dynaPath `-8003`) 중 로그인 POST를 send 계층에서
 보류해 제출이 `open()` 뒤에서 정체하던 문제를 해결합니다. 자격 증명 클릭 직전 현재 문서에 숨김 iframe
 레짐을 만들어 그 레짐의 XHR 참조를 메인 프레임 프로토타입에 대입(사이트 봇 관리 에이전트의 래핑을
 우회)하고, 항등 검증으로 확인한 뒤 원시 전송 경로로 진행합니다. 실패하면 페이지를 그대로 둔 채 수정
@@ -605,6 +605,12 @@ uv run --python 3.12 --frozen python scripts/build_bundled_station_catalog.py ..
 있습니다. 이 값은 compose의 어댑터 패스스루 줄로 전달되므로 환경변수를 바꾼 뒤에는
 컨테이너 재생성이 있어야 반영됩니다. 하네스 증거와 한계 판정은 카드 t_879c514e 보고에
 기록했습니다.
+
+2026-12-16에 기본값을 켬에서 꺼짐으로 반전했습니다(t_c20a47ed, 킬스위치 OFF 병합). 와이어 수준
+복구는 하네스 실측으로 증명됐지만 프로덕션 실패층(클릭 후 요청 미발송)과 무관하다는 조사
+결론(t_a2165599)이 있어 기본 경로는 수정 전 동작입니다. 재개 조건은 서버 신뢰 회복 관측(다른
+클라이언트 로그인 성공 또는 명시 거절 0 지속)이며, 그때까지는 플래그를 `true`로 켠 환경에서만
+언랩 전송을 씁니다.
 
 로그인 자격증명 필드 1회 재입력 계약(t_f7be51dd): 입력 후 게이트가 필드별로 기대 값과 실제 값을
 비교해 불일치를 찾으면, 그 필드만 지운 뒤 한 번 다시 입력하고 다시 게이트를 통과시킵니다. 제출

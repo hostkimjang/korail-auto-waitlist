@@ -176,10 +176,12 @@ def build_browser_client(
         humanized_login_input=boolean_setting("KORAIL_BROWSER_INPUT_HUMANIZED", True),
         # Card t_879c514e: restore the vendor-wrapping-free XHR transport before
         # the credential click (the site's BotManager agent otherwise withholds
-        # the login POST while its dynaPath session is verdict-blocked). On by
-        # default; the exact value false keeps the vendor stack untouched. The
+        # the login POST while its dynaPath session is verdict-blocked). The
         # unwrap fails open and never changes the login verdict by itself.
-        login_transport_unwrap=boolean_setting("KORAIL_LOGIN_UNWRAP_TRANSPORT", True),
+        # Default off since card t_c20a47ed (2026-12-16): the wire-level fix was
+        # proven in the harness but the production failure layer proved unrelated;
+        # re-enable once server trust recovers (see docs/OPERATIONS.md).
+        login_transport_unwrap=boolean_setting("KORAIL_LOGIN_UNWRAP_TRANSPORT", False),
         manual_session_only=(
             dedicated_profile is not None
             and profile_mode is PydollBrowserProfileMode.DEDICATED_MANUAL

@@ -1,32 +1,63 @@
-"""보호 신호 수신 시 자동 요청 중단·재시도 제한 모의 회귀 (t_29351d94 완료 기준 ②).
+"""보호 신호 자동 중단 회귀 — 제품 자동 요청 진입점 기준 (카드 t_29351d94 완료 기준 ②).
 
-목 업스트림 하네스: 신규 네트워크 접속 0회, 실계정 로그인 0회 — 스크립트된 응답과
-호출 카운터만으로 어댑터 앞단의 코레일 응답을 대신한다. 모든 판정 지점은 제품
-프리미티브를 그대로 통과하므로 이 파일이 고정하는 계약은 다음 네 경로의 회귀를 잡는다.
+리뷰어 라운드 3 지시(코멘트 #1009 2항)에 따라 시험 전용 판단 루프를 제거하고,
+제품 코드가 보호를 판정·중단하는 경로를 그대로 호출한다. 외부 경계(브라우저
+세션·응답 증거)만 모의로 대체하며 신규 네트워크 접속과 실계정 로그인은 0회다.
 
-- 시도 전 게이트: ``MemoryProviderCooldown.check``(보호 홀드)와
-  ``admit_login_submission``(제출 간격) — ``ProviderCooldownDeferred`` 로 중단.
-- 응답 정책: ``classify_provider_failure`` 가 보호 신호(-8003 등)를
-  ``AUTH_REQUIRED`` + 차단 쿨다운 + 공식 안내 handoff 로 변환.
-- 페이지 수준 신호: ``protection_trigger_from_text`` 의 코드 문자열·모달 문구 마커 분류.
-- 홀드 게시·승격: ``protection_detected`` 의 사다리(6h→12h→24h 캡)와
-  ``authentication_succeeded`` 의 계단 초기화(현재 홀드는 유지).
-- 개정 펜스: ``protection_halt_is_active`` 의 정지 쌍·대기 펜스가 계정 행 개정과
-  일치하는 세대에만 게이트를 닫고, 인증 쓰기 회전에서 자체 만료.
+검증점(리뷰어 고정):
+(a) 첫 보호 응답 이후 같은 호출 내 추가 업스트림 요청 0건 — 봉투(로그인 응답
+    보호 판정)와 모달(페이지 문구) 각각에서 제품 진입점이 판정 후 홀드를 게시
+    하고 호출을 끝내며 세션 경계 카운터가 동결된다.
+(b) 대기 중 자동 틱(prewarm/verify 반복)이 보호 홀드 전 구간에 걸쳐도 업스트림
+    호출 수 불변 — 게이트가 홀드 만료 전에 통과시키지 않는다.
+
+설계 규칙:
+- 보호 판정은 시험 코드가 하지 않는다. 모달 판정은 제품 응답 안전 가드가 목
+  페이지 증거에서 직접 내며(classify_pydoll_page_block → 응답 가드 승격), 봉투
+  판정 모양은 제품 로그인 드라이버의 발생 지점(본문 보호 분류 →
+  marker_macro_err1/login_response)과 동일한 트리거·스테이지로 고정한다. 그
+  트리거가 페이지 분류기의 봉투 증거 출력과 일치함은 별도 회귀로 묶는다.
+- 시간·간격은 제품 seam으로만 통제한다: MemoryProviderCooldown(clock=...),
+  클라이언트 monotonic=..., 로그인 제출 페이싱(login_driver가 부르는
+  admit/record_login_submission 모듈 seam).
+- 정상 응답 대조군(홀드 만료 후 복구)과 제출 간격 게이트(버스트 방지)를 함께
+  고정한다. 정책 분류·마커 사전·정지 쌍/개정 펜스 프리미티브 pin은 유지한다.
+
+출처: 완료 기준 재정의 ②(목 업스트림 하네스 개념은 t_f016a8ef에서 유래하되
+라운드 3부터 제품 진입점 구동으로 대체). 정책 계약 pin은 t_60b1f709 판정
+자료(PROTECTED_REJECT → AUTH_REQUIRED+300초+수동 재개+공식 안내 handoff).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from rail_waitlist.domain import WatchStatus
+from rail_waitlist.korail_pydoll_auth_actor import BrowserProtectionDetected
+from rail_waitlist.korail_pydoll_browser import (
+    KorailCredentialInput,
+    PydollKorailBrowserClient,
+    PydollPageSnapshot,
+)
 from rail_waitlist.korail_sidecar.browser_protection import protection_trigger_from_text
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
+)
+from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
+    admit_login_submission,
+    record_login_submission,
+)
+from rail_waitlist.korail_sidecar.pydoll.page_safety import (
+    assert_pydoll_response_allowed,
+    classify_pydoll_page_block,
+)
+from rail_waitlist.korail_sidecar.pydoll.search_response_protection import (
+    SEARCH_RESPONSE_MACRO_PROTECTION,
 )
 from rail_waitlist.provider_account_management.models import (
     active_protection_halt_version,
@@ -48,103 +79,120 @@ CLOCK_START = 1_700_000_000.0
 PROTECTED_ENVELOPE = {"errCode": -8003, "errMsg": "simulated protection envelope"}
 SUCC_RESPONSE = {"strResult": "SUCC", "trn_infos": {"trn_info": []}}
 
+# 제품 사다리 관측값(test_korail_provider_cooldown 회귀와 동일 계열): 단계별
+# 홀드 6h→12h→24h, 캡 24h. 인증 증거_rot는 계단을 기본 단으로 되돌린다.
+HOLD_STEP_SECONDS = (21_600, 43_200, 86_400)
+
+# 로그인 응답 봉투 보호 판정 모양 — login_driver가 본문 보호 분류에서 올리는
+# 예외와 동일(trigger/stage). 트리거 자체는 페이지 분류기 봉투 증거 pin과 묶인다.
+ENVELOPE_VERDICT_TRIGGER = "marker_macro_err1"
+
 
 class _FakeClock:
-    """결정론적 시간원 — MemoryProviderCooldown(clock=...) 에 주입된다."""
+    """결정론적 시간원 — MemoryProviderCooldown(clock=...)·클라이언트 monotonic= 주입용."""
 
     def __init__(self, start: float = CLOCK_START) -> None:
-        self.now = start
+        self._now = start
 
     def __call__(self) -> float:
-        return self.now
+        return self._now
 
     def advance(self, seconds: float) -> None:
-        self.now += seconds
+        self._now += seconds
 
 
-class _MockUpstream:
-    """스크립트된 코레일 대역 — 소켓 없이 자동 시도를 전부 카운트한다."""
+class _AuthSession:
+    """브라우저 세션 경계 모의 — 호출 횟수를 세고 스크립트된 판정을 낸다.
 
-    def __init__(
-        self,
-        clock: _FakeClock,
-        first_response: dict,
-        subsequent_response: dict,
-    ) -> None:
-        self._clock = clock
-        self._first_response = first_response
-        self._subsequent_response = subsequent_response
-        self.calls: list[float] = []
-
-    async def fetch(self) -> dict:
-        self.calls.append(self._clock.now)
-        if len(self.calls) == 1:
-            return self._first_response
-        return self._subsequent_response
-
-
-class _ProtectionStopSimulation:
-    """자동 요청 루프 — 모든 결정이 제품 프리미티브를 통과한다.
-
-    시임 매핑(각 결정의 근거 코드):
-    - 시도 전 게이트: provider_cooldown.MemoryProviderCooldown.check /
-      admit_login_submission (중단 시 ProviderCooldownDeferred, 재시도 없이 반환)
-    - 응답 정책: watch_management.provider_failure_policy.classify_provider_failure
-    - 페이지 신호: korail_sidecar.browser_protection.protection_trigger_from_text
-    - 홀드 게시: MemoryProviderCooldown.protection_detected (계단 승격)
-    - 간격 기록: MemoryProviderCooldown.record_login_submission
+    authentication_count는 자격 증명 제출이 실제로 나간 횟수를 세므로 보호
+    응답을 받은 제출도 1회로 계산한다(모달은 페이지 단계에서 차단되어 제출
+    자체가 나가지 않는다).
     """
 
     def __init__(
         self,
-        clock: _FakeClock,
-        cooldown: MemoryProviderCooldown,
-        upstream: _MockUpstream,
         *,
-        pace_submissions: bool,
+        open_snapshot: PydollPageSnapshot | None = None,
+        login_error: BaseException | None = None,
     ) -> None:
-        self._clock = clock
-        self._cooldown = cooldown
-        self._upstream = upstream
-        self._pace_submissions = pace_submissions
+        self.open_count = 0
+        self.authentication_count = 0
+        self.probe_count = 0
+        self.closed = 0
+        self.open_snapshot = open_snapshot or PydollPageSnapshot("fixture login", ())
+        self.login_error = login_error
 
-    async def auto_attempt(self) -> str:
-        await self._cooldown.check()
-        if self._pace_submissions:
-            await self._cooldown.admit_login_submission()
-        payload = await self._upstream.fetch()
-        raw_code = payload.get("errCode")
-        policy = classify_provider_failure(
-            raw_code if isinstance(raw_code, (int, str)) else "no_code",
-            now=datetime.fromtimestamp(self._clock.now, timezone.utc),
-        )
-        text_trigger = protection_trigger_from_text(json.dumps(payload, ensure_ascii=False))
-        if text_trigger is not None or policy.reason == "provider_block_or_challenge":
-            await self._cooldown.protection_detected()
-            return "protected"
-        if self._pace_submissions:
-            await self._cooldown.record_login_submission()
-        return "ok"
+    async def open(self) -> PydollPageSnapshot:
+        self.open_count += 1
+        return self.open_snapshot
+
+    async def ensure_authenticated(self, credential: KorailCredentialInput) -> bool:
+        assert credential.login_id == "fixture-account"
+        # 나간 제출을 먼저 센다 — 보호 응답도 제출 1회로 계산한다(모달은 페이지
+        # 단계에서 차단되어 이 메서드에 도달하지 않는다).
+        self.authentication_count += 1
+        if self.login_error is not None:
+            raise self.login_error
+        return True
+
+    async def probe_authenticated_session(self) -> bool:
+        self.probe_count += 1
+        return True
 
 
-def _simulation(
-    clock: _FakeClock,
-    *,
-    first_response: dict,
-    subsequent_response: dict,
-    login_interval_seconds: int = 0,
-    jitter_ratio: float = 0.0,
-    pace_submissions: bool = False,
-) -> tuple[_ProtectionStopSimulation, MemoryProviderCooldown, _MockUpstream]:
-    cooldown = MemoryProviderCooldown(
-        clock=clock,
-        login_submission_min_interval_seconds=login_interval_seconds,
-        login_submission_jitter_ratio=jitter_ratio,
-        jitter_rng=lambda: 0.0,
+class _PacedLoginSession(_AuthSession):
+    """실제 로그인 드라이버와 동일한 두 제품 seam으로 제출 간격을 집행한다.
+
+    login_driver는 자격 증명 제출 직전 admit_login_submission()을 부르고 제출
+    시점에 record_login_submission()을 부른다(제출 경계 계약). 모의 세션도 같은
+    경계를 타므로 간격 유보는 제품 게이트에서 나온다.
+    """
+
+    async def ensure_authenticated(self, credential: KorailCredentialInput) -> bool:
+        assert credential.login_id == "fixture-account"
+        await admit_login_submission()
+        self.authentication_count += 1
+        await record_login_submission()
+        return True
+
+
+class _AuthContext:
+    def __init__(self, session: _AuthSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> _AuthSession:
+        return self.session
+
+    async def __aexit__(
+        self,
+        _exc_type: type[BaseException] | None,
+        _exc_value: BaseException | None,
+        _traceback: object,
+    ) -> None:
+        self.session.closed += 1
+
+
+def _credential() -> KorailCredentialInput:
+    return KorailCredentialInput(
+        login_id="fixture-account",
+        password="fixture-password",
+        version="credential-v1",
     )
-    upstream = _MockUpstream(clock, first_response, subsequent_response)
-    sim = _ProtectionStopSimulation(clock, cooldown, upstream, pace_submissions=pace_submissions)
-    return sim, cooldown, upstream
+
+
+def _build_client(
+    session: _AuthSession,
+    hold: MemoryProviderCooldown,
+    clock: _FakeClock,
+) -> PydollKorailBrowserClient:
+    return PydollKorailBrowserClient(
+        session_factory=lambda *_args: _AuthContext(session),  # type: ignore[arg-type]
+        provider_cooldown=hold,
+        monotonic=clock,
+    )
+
+
+# ── 제품 프리미티브 pin (기존 회귀 유지) ────────────────────────────────
 
 
 def test_policy_classification_pins_protection_stop_and_handoff_contract() -> None:
@@ -221,134 +269,70 @@ def test_page_level_classifier_detects_envelope_and_modal_markers() -> None:
     assert protection_trigger_from_text("") is None
 
 
-async def test_protection_signal_stops_auto_requests_without_repetition() -> None:
-    clock = _FakeClock()
-    sim, cooldown, upstream = _simulation(
-        clock,
-        first_response=PROTECTED_ENVELOPE,
-        subsequent_response=SUCC_RESPONSE,
+def test_page_safety_guard_pins_envelope_and_modal_evidence_to_verdicts() -> None:
+    """봉투·모달 증거가 제품 분류기에서 어떤 판정으로 승격되는지 고정한다.
+
+    진입점 체인 테스트가 쓰는 판정 모양(trigger/stage)의 근거 계층 — 세션
+    경계 아래(로그인 드라이버·페이지 안전 가드)의 제품 코드가 내는 출력과
+    동일해야 진입점 검증이 성립한다.
+    """
+    logger = logging.getLogger("test-protection-stop-simulation")
+    # 봉투: 공식 조회 JSON이 정확 보호 코드를 나른 증거(search_response_protection).
+    envelope = PydollPageSnapshot(
+        "조회 결과 없음",
+        (),
+        network_responses=((200, SEARCH_RESPONSE_MACRO_PROTECTION),),
     )
-
-    # 첫 자동 시도가 보호 봉투를 받으면 즉시 중단되고 홀드(사다리 1단계 6시간)가 열린다.
-    assert await sim.auto_attempt() == "protected"
-    assert upstream.calls == [clock.now]
-    assert cooldown.remaining() == 21_600
-
-    # 홀드 안에서의 모든 자동 시도는 업스트림에 도달하기 전에 중단된다(반복 0회).
-    clock.advance(21_599)
-    with pytest.raises(ProviderCooldownDeferred) as deferred:
-        await sim.auto_attempt()
-    assert deferred.value.reason == "provider_access_restricted"
-    assert deferred.value.retry_after_seconds == 1
-    assert upstream.calls == [CLOCK_START]
-
-    # 홀드 만료 후의 첫 시도는 정상 응답으로 복구하고, 보호 신호가 없는 응답은
-    # 홀드를 다시 열지 않는다(SUCC 오탐 방지).
-    clock.advance(1)
-    assert await sim.auto_attempt() == "ok"
-    assert len(upstream.calls) == 2
-    assert cooldown.remaining() == 0
-
-
-async def test_protection_ladder_escalates_caps_and_auth_reset_resumes_at_base() -> None:
-    clock = _FakeClock()
-    sim, cooldown, upstream = _simulation(
-        clock,
-        first_response=PROTECTED_ENVELOPE,
-        subsequent_response=PROTECTED_ENVELOPE,
+    envelope_block = classify_pydoll_page_block(envelope)
+    assert envelope_block is not None
+    assert (envelope_block.kind, envelope_block.trigger) == (
+        "protection",
+        ENVELOPE_VERDICT_TRIGGER,
     )
-
-    # 연속 보호 판정은 6h→12h→24h 사다리를 타고 86400초 캡에서 멈춘다.
-    assert await sim.auto_attempt() == "protected"
-    assert cooldown.remaining() == 21_600
-    clock.advance(21_600)
-    assert await sim.auto_attempt() == "protected"
-    assert cooldown.remaining() == 43_200
-    clock.advance(43_200)
-    assert await sim.auto_attempt() == "protected"
-    assert cooldown.remaining() == 86_400
-    clock.advance(86_400)
-    assert await sim.auto_attempt() == "protected"
-    assert cooldown.remaining() == 86_400  # 캡 초과 승격 없음
-    assert len(upstream.calls) == 4
-
-    # 새 인증 증거는 계단을 1단으로 되돌리되 현재 홀드는 유지한다.
-    before_reset = cooldown.remaining()
-    await cooldown.authentication_succeeded()
-    assert cooldown.remaining() == before_reset
-    clock.advance(before_reset + 1)
-    assert cooldown.remaining() == 0
-    assert await sim.auto_attempt() == "protected"
-    assert cooldown.remaining() == 21_600  # 재셋이 아닌 1단부터 다시 상승
-
-
-async def test_login_submission_interval_gate_blocks_immediate_and_repeated_resubmission() -> None:
-    clock = _FakeClock()
-    cooldown = MemoryProviderCooldown(
-        clock=clock,
-        login_submission_min_interval_seconds=1800,
-        login_submission_jitter_ratio=0.0,
-        jitter_rng=lambda: 0.0,
+    # 모달: 페이지 문구 마저(일반 트리거는 빈 결과 행이면 차단).
+    modal_block = classify_pydoll_page_block(PydollPageSnapshot("비정상 접근", ()))
+    assert modal_block is not None
+    assert modal_block.trigger == "marker_abnormal_access"
+    unauthorized_block = classify_pydoll_page_block(PydollPageSnapshot("미허가 도구", ()))
+    assert unauthorized_block is not None
+    assert unauthorized_block.trigger == "marker_unauthorized_tool"
+    # 코드 문자열 마저도 페이지 문구로 차단된다.
+    code_block = classify_pydoll_page_block(PydollPageSnapshot("CODE -8003", ()))
+    assert code_block is not None
+    assert code_block.trigger == "marker_code_8003"
+    # HTTP 봉투 대조군: 메인 문서 403만 차단, 서브리스소스 403는 통과.
+    doc_403 = classify_pydoll_page_block(
+        PydollPageSnapshot("조회 결과 없음", (), network_responses=((403, "document"),))
     )
-    await cooldown.record_login_submission()
-
-    # 간격 내 즉시 재제출은 게이트에서 defer되고 재시도 시각을 반환한다.
-    assert cooldown.login_submission_remaining() == 1800
-    assert cooldown.effective_login_submission_interval() == 1800
-    with pytest.raises(ProviderCooldownDeferred) as deferred:
-        await cooldown.admit_login_submission()
-    assert deferred.value.reason == "provider_access_restricted"
-    assert deferred.value.retry_after_seconds == 1800
-
-    clock.advance(1799)
-    with pytest.raises(ProviderCooldownDeferred) as nearly:
-        await cooldown.admit_login_submission()
-    assert nearly.value.retry_after_seconds == 1
-    clock.advance(1)
-    await cooldown.admit_login_submission()  # 간격 만료 후 허용
-    assert cooldown.login_submission_remaining() == 0
-
-    # 지터는 하한을 늘리기만 한다(설정 최소 간격은 하드 플로어).
-    jittered = MemoryProviderCooldown(
-        clock=clock,
-        login_submission_min_interval_seconds=1800,
-        login_submission_jitter_ratio=0.2,
-        jitter_rng=lambda: 1.0,
+    assert doc_403 is not None
+    assert doc_403.trigger == "http_403_main"
+    subresource_403 = PydollPageSnapshot(
+        "조회 결과 없음",
+        (),
+        network_responses=((403, "xhr"),),
     )
-    await jittered.record_login_submission()
-    assert jittered.effective_login_submission_interval() == 2520
-    assert jittered.effective_login_submission_interval() >= 1800
-
-
-async def test_interval_gated_loop_never_bursts_submissions() -> None:
-    # 간격 게이트가 붙은 자동 루프: 제출 1건마다 간격이 다시 열리고,
-    # 간격 안의 추가 시도는 업스트림 호출 0회로 중단된다(반복 금지).
-    clock = _FakeClock()
-    sim, cooldown, upstream = _simulation(
-        clock,
-        first_response=SUCC_RESPONSE,
-        subsequent_response=SUCC_RESPONSE,
-        login_interval_seconds=1800,
-        pace_submissions=True,
+    assert classify_pydoll_page_block(subresource_403) is None
+    # 속도 제한 대조군: 429는 보호가 아니라 쿨다운 계열이다.
+    rate_block = classify_pydoll_page_block(
+        PydollPageSnapshot("조회 결과 없음", (), network_responses=((429, "fetch"),))
     )
-
-    assert await sim.auto_attempt() == "ok"
-    assert upstream.calls == [CLOCK_START]
-    # t0 → +1799 구간: 세 번의 시도가 모두 게이트에서 중단된다(업스트림 호출 0회).
-    clock.advance(1799)
-    for _ in range(3):
-        with pytest.raises(ProviderCooldownDeferred):
-            await sim.auto_attempt()
-    assert upstream.calls == [CLOCK_START]
-
-    clock.advance(1)  # t0+1800
-    assert await sim.auto_attempt() == "ok"
-    assert upstream.calls == [CLOCK_START, CLOCK_START + 1800]
-    # 두 번째 제출 이후에도 같은 간격이 다시 적용된다(버스트 없음).
-    with pytest.raises(ProviderCooldownDeferred):
-        await sim.auto_attempt()
-    assert upstream.calls == [CLOCK_START, CLOCK_START + 1800]
-    assert cooldown.login_submission_remaining() == 1800
+    assert rate_block is not None
+    assert rate_block.kind == "rate_limited"
+    # 무관 스냅샷은 통과.
+    benign = PydollPageSnapshot("fixture login", ())
+    assert classify_pydoll_page_block(benign) is None
+    # 가드는 트리거·스테이지를 그대로 싣는 제품 예외로 승격한다.
+    with pytest.raises(BrowserProtectionDetected) as envelope_raise:
+        assert_pydoll_response_allowed(envelope, "load_page", event_logger=logger)
+    assert envelope_raise.value.trigger == ENVELOPE_VERDICT_TRIGGER
+    assert envelope_raise.value.stage == "load_page"
+    modal_snapshot = PydollPageSnapshot("비정상 접근", ())
+    with pytest.raises(BrowserProtectionDetected) as modal_raise:
+        assert_pydoll_response_allowed(modal_snapshot, "load_page", event_logger=logger)
+    assert modal_raise.value.trigger == "marker_abnormal_access"
+    # 대조군은 가드를 통과한다.
+    assert_pydoll_response_allowed(benign, "load_page", event_logger=logger)
+    assert_pydoll_response_allowed(subresource_403, "load_page", event_logger=logger)
 
 
 def test_halt_pair_and_fence_close_gates_and_expire_on_rotation() -> None:
@@ -426,3 +410,211 @@ def test_halt_pair_and_fence_close_gates_and_expire_on_rotation() -> None:
     # 개정 정체는 UTC 기준 마이크로초다(neive 입력은 UTC로 해석).
     naive = datetime(2026, 12, 16, 12, 0, 0)
     assert auth_revision_micros(naive) == revision
+
+
+async def test_login_submission_interval_gate_blocks_immediate_and_repeated_resubmission() -> None:
+    clock = _FakeClock()
+    cooldown = MemoryProviderCooldown(
+        clock=clock,
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0.0,
+        jitter_rng=lambda: 0.0,
+    )
+    await cooldown.record_login_submission()
+
+    # 간격 내 즉시 재제출은 게이트에서 defer되고 재시도 시각을 반환한다.
+    assert cooldown.login_submission_remaining() == 1800
+    assert cooldown.effective_login_submission_interval() == 1800
+    with pytest.raises(ProviderCooldownDeferred) as deferred:
+        await cooldown.admit_login_submission()
+    assert deferred.value.reason == "provider_access_restricted"
+    assert deferred.value.retry_after_seconds == 1800
+
+    clock.advance(1799)
+    with pytest.raises(ProviderCooldownDeferred) as nearly:
+        await cooldown.admit_login_submission()
+    assert nearly.value.retry_after_seconds == 1
+    clock.advance(1)
+    await cooldown.admit_login_submission()  # 간격 만료 후 허용
+    assert cooldown.login_submission_remaining() == 0
+
+    # 지터는 하한을 늘리기만 한다(설정 최소 간격은 하드 플로어).
+    jittered = MemoryProviderCooldown(
+        clock=clock,
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0.2,
+        jitter_rng=lambda: 1.0,
+    )
+    await jittered.record_login_submission()
+    assert jittered.effective_login_submission_interval() == 2520
+    assert jittered.effective_login_submission_interval() >= 1800
+
+
+# ── 검증점 (a)(b): 제품 자동 요청 진입점 구동 ──────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_login_response_envelope_protection_stops_auto_requests_at_product_entry() -> None:
+    """봉투(로그인 응답 보호) — 제품 진입점 1회 호출이 판정 후 멈추는지 확인한다."""
+    clock = _FakeClock()
+    hold = MemoryProviderCooldown(clock=clock)
+    verdict = BrowserProtectionDetected(ENVELOPE_VERDICT_TRIGGER, "login_response")
+    session = _AuthSession(login_error=verdict)
+    client = _build_client(session, hold, clock)
+
+    # 첫 보호 응답: 진입점은 예외를 전파하며 호출을 끝낸다 — 판정 후 추가 요청 0.
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        await client.verify_credentials(_credential())
+    assert caught.value.trigger == ENVELOPE_VERDICT_TRIGGER
+    assert caught.value.stage == "login_response"
+    frozen = (session.open_count, session.authentication_count, session.probe_count)
+    assert frozen == (1, 1, 0)  # 페이지 1회 + 제출 1회(보호 응답 받음) + 프로브 0회
+
+    # 홀드가 게시되고 사다리 1단(6h)이 열린다 — 한 작업당 한 칸만 상승.
+    with pytest.raises(ProviderCooldownDeferred) as deferred:
+        await hold.check()
+    assert deferred.value.reason == "provider_access_restricted"
+    assert deferred.value.retry_after_seconds == HOLD_STEP_SECONDS[0]
+    assert hold.remaining() == HOLD_STEP_SECONDS[0]
+
+    # 검증점 (b): 대기 중 자동 틱 반복 — 홀드 만료 전 구간에서 경계 완전 동결.
+    for _ in range(3):
+        clock.advance(1_000)
+        with pytest.raises(ProviderCooldownDeferred) as tick_prewarm:
+            await client.prewarm_credentials(_credential())
+        assert tick_prewarm.value.reason == "provider_access_restricted"
+        with pytest.raises(ProviderCooldownDeferred):
+            await client.verify_credentials(_credential())
+        assert (session.open_count, session.authentication_count, session.probe_count) == frozen
+
+    # 복구 대조군: 만료 후 정상 응답은 성공하고 새 홀드를 열지 않는다(SUCC 오탐 방지).
+    session.login_error = None
+    clock.advance(HOLD_STEP_SECONDS[0] + 1)
+    assert await client.prewarm_credentials(_credential()) is True
+    assert session.authentication_count == 2
+    assert hold.remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_page_modal_protection_stops_auto_requests_at_product_entry() -> None:
+    """모달(페이지 문구) — 판정 자체를 제품 가드가 내게 두고 중단 경로를 확인한다."""
+    clock = _FakeClock()
+    hold = MemoryProviderCooldown(clock=clock)
+    # 모달 증거를 목 페이지에 싣기만 한다 — 차단 판정과 트리거 선택은 전부
+    # 제품 응답 안전 가드(classify_pydoll_page_block)의 출력이다.
+    session = _AuthSession(open_snapshot=PydollPageSnapshot("비정상 접근", ()))
+    client = _build_client(session, hold, clock)
+
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        await client.verify_credentials(_credential())
+    # 트리거는 페이지 분류기의 모달 문구 출력과 동일해야 한다(위 pin과 결합).
+    assert caught.value.trigger == "marker_abnormal_access"
+    # 스테이지는 페이지 안전 가드가 open 스냅샷을 검사하는 지점이다.
+    assert caught.value.stage == "load_page"
+    frozen = (session.open_count, session.authentication_count, session.probe_count)
+    assert frozen == (1, 0, 0)  # 페이지 1회 후 가드 차단 — 자격 증명 제출은 나가지 않음
+
+    with pytest.raises(ProviderCooldownDeferred) as deferred:
+        await hold.check()
+    assert (deferred.value.reason, deferred.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        HOLD_STEP_SECONDS[0],
+    )
+
+    # 검증점 (b): 대기 중 자동 틱 — 경계 카운터 완전 동결.
+    for _ in range(3):
+        clock.advance(1_000)
+        with pytest.raises(ProviderCooldownDeferred):
+            await client.prewarm_credentials(_credential())
+        with pytest.raises(ProviderCooldownDeferred):
+            await client.verify_credentials(_credential())
+        assert (session.open_count, session.authentication_count, session.probe_count) == frozen
+
+    # 모달 증거가 걷힌 정상 페이지로 바뀌면 동일 진입점에서 복구된다.
+    session.open_snapshot = PydollPageSnapshot("fixture login", ())
+    clock.advance(HOLD_STEP_SECONDS[0] + 1)
+    assert await client.prewarm_credentials(_credential()) is True
+    assert session.authentication_count == 1
+    assert hold.remaining() == 0
+
+
+@pytest.mark.asyncio
+async def test_protection_ladder_through_product_entry_caps_and_reset_resumes_at_base() -> None:
+    """연속 보호가 제품 진입점을 통해 사다리를 타되 캡을 넘지 않고, 인증 증거가
+    리셋한 뒤에는 기본 단부터 다시 시작하는지 확인한다."""
+    clock = _FakeClock()
+    hold = MemoryProviderCooldown(clock=clock)
+    verdict = BrowserProtectionDetected(ENVELOPE_VERDICT_TRIGGER, "login_response")
+    session = _AuthSession(login_error=verdict)
+    client = _build_client(session, hold, clock)
+
+    # 보호 작업마다 사다리가 한 칸씩 오른다: 6h → 12h → 24h.
+    submissions = 0
+    for expected_hold in HOLD_STEP_SECONDS:
+        with pytest.raises(BrowserProtectionDetected):
+            await client.verify_credentials(_credential())
+        submissions += 1
+        assert session.authentication_count == submissions
+        assert hold.remaining() == expected_hold
+        clock.advance(expected_hold + 1)
+
+    # 캡: 네 번째 보호도 24h를 넘기지 않는다(상승 초과 없음).
+    with pytest.raises(BrowserProtectionDetected):
+        await client.verify_credentials(_credential())
+    submissions += 1
+    assert session.authentication_count == submissions
+    assert hold.remaining() == HOLD_STEP_SECONDS[-1]
+
+    # 인증 증거 회전: 사다리가 기본 단으로 리셋되고 체인은 정상 동작으로 복구된다.
+    session.login_error = None
+    clock.advance(HOLD_STEP_SECONDS[-1] + 1)
+    assert await client.verify_credentials(_credential()) is True
+    submissions += 1
+    assert session.authentication_count == submissions
+    assert hold.remaining() == 0
+
+    # 리셋 뒤 다음 보호는 캡이 아니라 기본 단(6h)부터 다시 시작한다.
+    session.login_error = verdict
+    with pytest.raises(BrowserProtectionDetected):
+        await client.verify_credentials(_credential())
+    submissions += 1
+    assert session.authentication_count == submissions
+    assert hold.remaining() == HOLD_STEP_SECONDS[0]
+
+
+@pytest.mark.asyncio
+async def test_interval_gated_prewarm_never_bursts_submissions() -> None:
+    """제출 간격 게이트 — 제품 프리워밍 경로에서 버스트 없이 간격당 제출 1회."""
+    clock = _FakeClock()
+    hold = MemoryProviderCooldown(
+        clock=clock,
+        login_submission_min_interval_seconds=1800,
+        login_submission_jitter_ratio=0.0,
+        jitter_rng=lambda: 0.0,
+    )
+    session = _PacedLoginSession()
+    client = _build_client(session, hold, clock)
+
+    # 첫 배경 제출은 허용되고 기록된다.
+    assert await client.prewarm_credentials(_credential()) is True
+    assert session.authentication_count == 1
+    assert hold.login_submission_remaining() == 1800
+
+    # 간격 내 자동 틱: 제출 경계(제품 페이싱 seam)에서 유보 — 제출 횟수 불변.
+    # 페이지 준비(open)는 선행할 수 있으나, 계약이 금지하는 것은 재제출이다.
+    for advance_seconds, expected_retry in ((600, 1_200), (600, 600), (599, 1)):
+        clock.advance(advance_seconds)
+        with pytest.raises(ProviderCooldownDeferred) as deferred:
+            await client.prewarm_credentials(_credential())
+        assert deferred.value.reason == "provider_access_restricted"
+        assert deferred.value.retry_after_seconds == expected_retry
+        assert session.authentication_count == 1
+
+    # 간격 만료: 다음 제출 1회가 허용되고 다시 기록된다 — 간격당 제출 1회.
+    clock.advance(1)
+    assert await client.prewarm_credentials(_credential()) is True
+    assert session.authentication_count == 2
+    assert hold.login_submission_remaining() == 1800
+    with pytest.raises(ProviderCooldownDeferred):
+        await client.prewarm_credentials(_credential())
+    assert session.authentication_count == 2  # 버스트 없음

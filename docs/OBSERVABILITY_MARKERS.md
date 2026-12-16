@@ -1,29 +1,36 @@
-# 로그인 제출 관측 마커 카탈로그
+# 로그인 세션과 제출 관측 마커 카탈로그
 
-카드 t_6af54778(t_a2165599 조사 보고서 §9 파생)이 구현한 로그인 제출 관측 마커의
-형식·출처·판별 용도를 고정하는 문서다. 목적은 다음 운영 로그인 시도가 **판별
-자료**로 남게 하는 것이다. 제품 동작(제출 로직·재시도 정책·어드미션 판단)은
-바꾸지 않으며, 모든 마커는 관측 전용이다 — 프로브·스냅샷·재증빙이 실패해도
-클릭 디스패치와 로그인 판정은 그대로 진행된다(fail-open).
+로그인이 멈췄을 때는 먼저 **세션 확인**, **입력과 클릭**, **제출 요청과 응답** 중 어디까지
+기록이 남았는지 살핀다. 이 문서는 로그에서 찾을 문구와 필드의 의미를 설명한다.
+경보가 울리는 조건은 [로그인 이상 감지 기준](LOGIN_ANOMALY_DETECTION.md)에서 확인할 수 있다.
 
-소스 단일 창고: `apps/api/src/rail_waitlist/korail_sidecar/pydoll/login_click_observability.py`
-(클릭 프로브·포스트 클릭 스냅샷·실패 시점 모달 프로브 스크립트·파서·상수). 관련 코드가
-이 모듈 밖에서 같은 문자열을 중복 정의하지 않는다.
+소스 경로는 `apps/api/src/rail_waitlist/` 아래를 기준으로 썼다(커밋 `9a387ad`).
+`pydoll/`은 `korail_sidecar/pydoll/`을 줄인 표기다. 클릭 대상과 화면 구조를 읽는
+스크립트와 판독 기준은 `pydoll/login_click_observability.py`에 있다(t_6af54778).
 
 ## 마커 카탈로그
 
-모든 마커는 어댑터 파일 로그(`/logs/korail-browser-adapter/current.log*`)에
-남는다. 값(입력값·비밀값)은 어떤 마커에도 싣지 않는다.
+`KORAIL`로 시작하는 아래 마커는 브라우저 어댑터 로그(`/logs/korail-browser-adapter/current.log*`)에서
+찾는다. `Provider sidecar request`는 어댑터를 호출한 쪽의 로그에 남는다. 마커에는 입력값이나
+요청·응답 본문을 그대로 남기지 않는다.
 
 | 마커 형식 | 출력 지점 | 의미 | 판별 대상 |
 | --- | --- | --- | --- |
 | `KORAIL login click target check result=hit attempt=1\|2` | `pydoll/login_input_humanization.py::_confirm_click_target` | 디스패치 직전 `document.elementFromPoint`가 제출 버튼(또는 후손)임을 증명. `attempt=2`는 좌표 재조준 1회 후 적중 | H-B 반박 |
 | `KORAIL login click target missed attempt=2 blocker_status=blocked\|empty blocker_tag=<토큰> blocker_id=<토큰> dispatched_at_reaimed_point=true\|false reaim_outcome=bounds_error\|dispatch_error\|probe_unreadable\|reprobed_missed` | 같은 곳 | 클릭 적중 실패 명시 관측. 재조준 후 그래도 어긋났는지, 디스패치가 어느 좌표에서 나갔는지 남긴다. `reaim_outcome`이 재조준 실패 유형을 가른다: `bounds_error`/`dispatch_error`는 원좌표를 유지하고 첫 프로브 증거를 싣는다 — `dispatch_error` 만료는 재조준 hover의 적용 미확정이다(디스패치가 나갔을 수 있음), `probe_unreadable`은 두 번째 프로브를 읽지 못해 첫 프로브 증거를 싣되 누르는 좌표는 재조준 지점이고, `reprobed_missed`는 두 번째 프로브 증거를 싣는다 | H-B 확정 |
-| `KORAIL login click target probe skipped reason=no_script_boundary\|evaluation_error` | 같은 곳 | 프로브를 실행할 수 없었음(증빙 부재 구분 — 적증 아님) | 증거 공백 구분 |
-| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 CDP 내부에서 비교만 하고, 값을 반환·기록하지 않음). `cleared`가 드미션 중 초기화 증명 — 판정은 비교가 실제로 실행된 경우만 `preserved`/`cleared`이고, CDP 오류 응답·필드당 예산(`PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS`, 2초) 초과·판독 불가 모양은 `error`로 분리된다(Card t_e12aa556: 프로토콜 실패가 H-C 증거로 오인되지 않는다) | H-C |
+| `KORAIL login click target probe skipped reason=no_script_boundary\|evaluation_error` | 같은 곳 | 관측하지 못했다. 클릭이 빗나갔다는 뜻은 아니다. | 증거 공백 구분 |
+| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 클릭 직전에 입력값이 유지됐는지 비교한다(값을 반환·기록하지 않음). `preserved`는 유지, `cleared`는 초기화다. 명령 오류, 필드당 2초 제한(`PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS`) 초과, 판독 실패는 `error`로 구분한다(t_e12aa556). | H-C |
 | `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
-| `KORAIL login modal observation result=observed\|unreadable\|unavailable[ reason=timeout] modal_present=<bool> modal_family=guidance\|dialog\|none code_class=<토큰>` | `pydoll/login_driver.py::_observe_login_modal_dom`(스크립트·파서·상수는 위 단일 창고 모듈) | 제출 실패 관측 줄 직후 1회, 실패 시점 페이지의 모달 등가 상태. 고지 계층(`.layerWrap.emer_pop`)·역할 대화상자 셀렉터 계열의 가시 노드 유무와 그 텍스트에서 닫힌 사전을 훑은 거부 코드 등급만 — 모달 원문은 페이지 밖으로 내보내지 않는다. 호출측 예산(`MODAL_DOM_PROBE_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 | 모달 경로(-8003) 거절 vs 와이어 무음(α/β) |
+| `KORAIL login modal observation` | `pydoll/login_driver.py::_observe_login_modal_dom` | 제출 실패를 기록한 직후 화면에 안내창이 보이는지 한 번 확인한다. 결과별 필드는 아래 B3 절에서 설명한다. | 요청이 없었는지, 요청 후 거절됐는지 구분 |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
+| `KORAIL login input humanized chars=%d duration_ms=%d` | `pydoll/login_input_humanization.py::type_text` | 한 글자씩 입력한 뒤 `chars`에 글자 수를 남긴다. `duration_ms`는 글자 사이의 대기 시간과 각 키를 누르고 있는 시간을 밀리초로 합한 값이다. | B1-b 휴머나이즈 입력 |
+| `KORAIL login click humanized points=%d move_ms=%d` | `pydoll/login_input_humanization.py::move_and_click` | 클릭한 뒤 포인터 이동 경로에 정해 둔 점의 수(`points`)와 이동 시간(`move_ms`, 밀리초)을 남긴다. | B1-a 클릭 |
+
+`duration_ms`와 `move_ms`는 **실제 경과 시간을 잰 값이 아니다**. 예를 들어 `duration_ms`에는 브라우저가
+명령에 응답할 때까지 기다린 시간이 포함되지 않는다. 한글이 들어 있으면 별도의 조합 입력을 거쳐
+`input humanized`를 남기지 않고 끝난다. 이 줄이 없다고 해서 입력하지 않았다고 단정할 수는 없다
+(`login_input_humanization.py:380~395, 530~559, 970~983`). 클릭 직전까지 값이 남아 있었는지는
+`pre-click value attestation`에서 따로 확인한다.
 
 DOM 스냅샷·관측 스크린샷·클릭 타깃 프로브·프리 클릭 값 재증빙·실패 시점 모달 프로브의
 CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 pydoll 대기 등록만 정리한다
@@ -37,12 +44,53 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
 무력화되지 않는다). 명령 발행 시점에 연결이 이미 건강하지 않으면 발행하지 않고
 스킵·오류 토큰으로 즉시 강등한다.
 
-기존 마커(이번 카드에서 추가 없음, 결정 테이블에서 참조만 함):
+## 세션 확인 시점과 결과
 
-- `KORAIL login session marker stage=restored_session present=true|false|unavailable`
-  — 시도 시작 시 전용 프로필 세션 복원 상태.
-- terminal observation `requests=[…]` — 제출 창 공식 요청 관측(기존 계측① 계열).
-- `KORAIL login protection response …` / `KORAIL login dynapath response evidence …` — 보호·dynapath 응답 증거.
+### 기동, 계정 저장, 공식 예매 목록 조회
+
+- **서비스 기동 시**에는 저장된 계정의 세션을 미리 준비한다(예열, `prewarm_login`). 재사용할 수 있는
+  세션이 있으면 먼저 공식 로그인 상태를 조회하고, 필요하면 로그인 검증을 거친다. 예열 결과는
+  [감지 마커 표](LOGIN_ANOMALY_DETECTION.md#마커-카탈로그)의 `prewarm` 항목에서 찾는다
+  (`provider_account_management/runtime.py:1375~1379`, `pydoll/auth_actor.py:626~657`).
+- **계정 저장 시**에는 저장을 요청한 계정 정보로 먼저 로그인을 검증한다(`verify_login`). 검증이 정상적으로
+  끝나면 어댑터의 `KORAIL login verification completed`에 `outcome=authenticated` 또는
+  `outcome=auth_required`가 남는다. 이 기록은 로그인 검증 결과이지 저장 완료를 뜻하지 않는다
+  (`provider_account_management/http.py:119~140`, `provider_account_management/login_verification.py:119~125`,
+  `korail_sidecar/http.py:1001~1009`).
+- **공식 예매 목록**(`/ticket/reservation/list`)을 끝까지 읽어도 세션 확인 기록이 항상 남는 것은 아니다.
+  목록이 비어 있어도 세션을 확인할 수 있다. 반면 조건에 맞는 예매 내역이 중복돼 판단을 보류하면
+  이 기록은 남지 않는다. 결제 후 빈 목록을 읽고도 발권 여부를 확정하지 못해 판단을 보류한 경우도 마찬가지다.
+  최종 조회 결과에서 세션이 확인되고(내부 필드 `session_attested`가 참), 조회에 쓴 세션이 여전히
+  활성 상태일 때만 마지막 확인 시각과 사용 시각을 갱신한다. 이때
+  `KORAIL session attested by official read source=korail-reservation-list`가 남는다.
+  별도 로그인 요청 없이 기존 세션을 확인했다는 뜻이지, 특정 예매를 찾았다는 뜻은 아니다.
+  예열할 때마다 목록을 조회하지는 않는다
+  (`pydoll/confirmation_reader.py:261~263, 286~344`, `reservations/provider_confirmation/korail.py:26, 57`,
+  `korail_pydoll_browser.py:607~614`, `pydoll/auth_actor.py:686~700`).
+
+### 공식 세션 조회 결과와 로그인 단계
+
+공식 로그인 상태를 묻는 요청을 **세션 프로브**라고 한다. `KORAIL login session probe completed`의
+`outcome=authenticated`는 로그인 상태를, `outcome=logged_out`은 로그아웃 상태를 확인했다는 뜻이다.
+`source_unavailable`은 상태를 읽지 못한 경우다. `rate_limited`(요청 제한), `protected`(보호 조치),
+`invalid`(알 수 없는 결과)도 로그아웃으로 세지 않는다(`pydoll/login_driver.py:1992~2019`).
+
+반면 `KORAIL login session marker`의 `stage`는 **어느 단계에서 무엇을 확인했는지** 알려 준다.
+아래 줄 번호는 `pydoll/login_driver.py` 기준이다.
+
+| `stage` | 확인한 내용 | 소스 줄 |
+| --- | --- | --- |
+| `restored_session` | 로그인 정보를 다시 제출하기 전에 복원한 세션을 확인한다. `present=true`는 로그인 상태, `present=false`는 로그아웃 상태다. `outcome=unavailable`이면 어느 쪽인지 알 수 없다. | 921~937 |
+| `login_page` | 제출 뒤 화면 상단에 로그인됐다는 표시가 나타나면 `present=true`, 기다리는 시간이 끝날 때까지 확인하지 못하면 `present=false`다. 페이지 도착 여부가 아니다. | 1701~1706, 1746~1748, 1801~1802 |
+| `login_page_official_session` | 제출 결과를 기다리면서 공식 세션을 확인한다. `attempt=1 outcome=unavailable` 뒤에 `present=false`가 이어져도 로그아웃을 확인한 것은 아니다. | 1782~1799 |
+| `official_session` | 일반 로그인에서 검색 화면으로 돌아온 뒤 공식 세션을 확인한다. 인증을 확인하면 `present=true`, 판독할 수 없으면 `outcome=unavailable`이 남는다. | 1889~1908 |
+| `search_page` | 검색 화면에서 로그인 표시를 확인했는지 `present`에 남긴다. | 1909~1919 |
+| `integration_failure_confirmation` | 연동 확인이 실패했지만 화면에는 로그인 표시가 있을 때(`header=true`) 공식 세션 조회 결과를 `official_session`에 남긴다. | 1739~1745 |
+
+수동 로그인도 `stage=official_session`을 쓰지만 앞에 `KORAIL manual login session marker`가 붙는다.
+조회 결과는 `present=true` 또는 `present=false`, 판독하지 못하면 `outcome=unavailable`이다(951~959행).
+`KORAIL login control marker stage=login_method_tab`은 세션이 아니라 로그인 방식 탭을 확인한
+결과다(`outcome=ready|ambiguous|timeout`, 2044~2054행).
 
 ## 분기 판별 결정 테이블
 
@@ -55,18 +103,15 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
 | 관찰 조합 | 판정 |
 | --- | --- |
 | `click target missed` 존재 | **H-B(클릭 어긋남) 확정** — 차단 요소 토큰(`blocker_tag`/`blocker_id`)이 무엇을 가렸는지 지정 |
-| `check result=hit attempt=1` + 재증빙 `preserved`×2 + 스냅샷 `form_present=true error_text_present=false dialog_present=false` + terminal `requests=[]` | **H-A(b)(사이트 클라이언트 계층의 침묵 제출 차단)** — 맞는 대상·산 입력·무반응 페이지가 함께 선 경우에만 |
-| 재증빙 `cleared`(적어도 한 필드) | **H-C(드미션 중 입력 초기화)** — 클릭은 진행됐으므로 제출이 값 없이 나갔을 가능성. `cleared`는 비교가 실행되고 false로 평가된 경우만 가리키며, 프로토콜 실패·예산 초과는 `error`로 분리되어 이 행의 증거가 아니다(Card t_e12aa556) |
+| `check result=hit attempt=1` + 재증빙 `preserved`×2 + 스냅샷 `form_present=true error_text_present=false dialog_present=false` + terminal `requests=[]` | **H-A(b) 후보**. 입력값은 유지됐고 화면에는 오류나 대화상자가 보이지 않았다. 요청이 있었는지는 아래 B3 표로 확인한다. |
+| 한 필드 이상 `cleared` | **H-C(클릭 전 입력 초기화)**. `error`는 비교 결과가 아니므로 값이 지워졌다고 판단하지 않는다. |
 | 스냅샷 `form_present=false` 이거나 `result=unreadable\|unavailable` + 응답 마커·dynapath 증거 변화 | **H-D(사이트 채널/_markup 변경)** 스캔 대상 |
-| 시작 시 `session marker stage=restored_session present=false\|unavailable` | 시계선의 **복원 실패 분기** — 시도 시작부터 로그아웃된 탭에서 출발했음을 기존 마커로 확인(신규 계측 중복 없음) |
+| 시작 시 `stage=restored_session present=false` | 복원한 세션이 로그아웃 상태였음을 확인했다. |
+| 시작 시 `stage=restored_session outcome=unavailable` | 복원한 세션 상태를 읽지 못했다. 복원 실패나 로그아웃으로 단정하지 않는다. |
 | 위 조합 모두 무마커(프로브 skip·스냅샷 unavailable 포함) | **H-E(캡처 사각지대) 잔여** — 관측 자체가 못 본 것. 이 경우에만 P0-2(아래) 발화 검토 |
 
-조인 기준: API 측 `provider_sidecar_request_*` 줄과 어댑터 측 마커 줄은 **같은
-시도 축**으로 읽는다 — 요청 축은 `request_id`다: 사이드카 클라이언트가 로그인 호출 양쪽에
-`X-Rail-Request-ID`를 보내고, 어댑터 측 verify-login/prewarm-login 핸들러가 같은 헤더를
-바인딩한다(응답 헤더 에코 + 핸들러 로그 줄에 `request_id` 첨부 — 형제 엔드포인트와 동일
-패턴, 리뷰 라운드 1 항목 4). 시도는 제출 시각 근접성으로 잇는다(제출 간격 게이트 30분이므로
-겹칠 일이 없다). 시계선 재구성 시 어댑터 줄번호 근거(t_7359451a 방식)와 함께 남긴다.
+호출한 쪽의 `provider_sidecar_request_*`와 어댑터의 검증·예열 결과는 `request_id`로 연결한다.
+이 값이 없는 화면·제출 마커는 같은 시도의 `flow`, 기록 시각과 로그 순서를 함께 확인한다.
 
 ## 비밀값 계약
 
@@ -125,10 +170,9 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 기반한 **라이브 병행 발화 검증**이다. 발화 자체(운영 컨테이너 재생성)는 원래
 대로 사용자 승인 대상이며, 승인 뒤 확인 할 일:
 
-- 배포 뒤 첫 제출 시점에서 armed 마커의 `raw_capture=` 토큰(open·closed 또는
-  `unavailable`)과 창 종료 후 버퍼 크로스체크 줄
-  (`outcome=compared|evicted|read_failed|unavailable`, discrepancy 신호)이
-  남는지 확인한다.
+- `KORAIL login observation armed`의 `raw_capture=armed`는 별도 캡처가 시작됐다는 뜻이다.
+  `unavailable`이나 `connect_failed` 등은 요청이 없었다는 뜻이 아니다. 창이 닫힌 뒤에는
+  `KORAIL login observation buffer crosscheck`의 `outcome`과 `discrepancy`로 관측 누락 여부를 살핀다.
 - 집계 버킷에 호스트·메서드·타입·개수 외 값(URL 쿼리·본문·헤더·식별자)이
   없는지 마커 원문으로 재확인한다(위 비밀값 계약이 동일하게 적용된다).
 - 원시 캡처가 제출 판정·어드미션·주입 시계 소비에 영향을 주지 않는지(증거 전용
@@ -137,33 +181,88 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
   계측①의 드롭 요약(`dropped_type`/`dropped_host`/`dropped_method`)과 대조하면
   H-E(캡처 사각지대) 잔여를 가른다.
 
-## 제출 실패 α/β 판별 — 모달 경로 거절 vs 와이어 무음 (해부 §9-1 B3, 카드 t_a089ede3)
+## 제출 실패 판별: 요청이 없었나, 요청 후 거절됐나 (B3)
 
-운영 실패 관측 줄(`requests=[]` + `failure_layer=page_load_failed`) 하나만으로는 "제출
-POST가 나가 서버가 거절했다"와 "요청이 애초에 나가지 않았다"를 가를 수 없다 — 해부
-보고서 §4.2가 남긴 공백이고, 보존된 운영 로그(2026-12-15~16)의 실패 관측 행이 모두 이
-한 줄뿐이라 사후 분리가 불가능했다. 계측① 원시 캡처(`98e7b2d`)·클릭 마커(t_6af54778)·
-실패 시점 모달 마커(이 카드)가 같은 시도의 증거 축을 이룬다. 조인 기준은 위 결정
-테이블과 동일하다 — 시도 축, 제출 시각 근접성, 어댑터 파일 로그 라인 순서.
+`requests=[]`와 `failure_layer=page_load_failed`만으로는 두 경우를 구분할 수 없다.
+`requests`는 관측 조건에 맞는 요청만 담기 때문이다. B3(t_a089ede3)는 실패를 기록한 직후
+화면 구조(DOM)를 한 번 더 읽는다. 같은 시도의 요청 수와 화면에 나타난 안내창(모달)을 함께 확인한다.
 
-판별은 항상 토큰 기준으로 내리고, 문자 별칭(해부 §4.2의 α=무발동/β=발동+거부, 카드
-본문의 약칭)은 참조용으로만 쓴다:
+`KORAIL login modal observation`의 `result=observed`는 화면을 읽었다는 뜻이다. 이때만
+`modal_present`(안내창이 보이는지), `modal_family`(안내 레이어 `guidance`, 대화상자 `dialog`,
+없음 `none`), `code_class`(안내 문구의 코드 분류)가 남는다. 문구 자체는 기록하지 않는다.
+`unreadable`은 결과를 해석하지 못한 경우, `unavailable`은 관측할 수 없었던 경우다.
+2.5초 안에 끝나지 않으면 `result=unavailable reason=timeout`으로 남는다. 관측할 수 없었다는
+기록을 안내창이 없었다는 기록(`modal_present=false`)으로 해석하지 않는다
+(`pydoll/login_driver.py:577~580, 1327~1371`).
 
-| 관찰 조합 | 판정 |
+| 같은 시도에서 확인한 기록 | 해석 |
 | --- | --- |
-| 모달 마커 `modal_present=true` + `code_class` ∈ {`err_8003`, `err_8002`, `err_1405`, `macro_err`, `captcha`, `netfunnel`}(가능하면 원시 캡처 `official_post>=1` 또는 발신 증거 `handler=observed_in_request_stack` 병행) | **모달 경로 거절(해부 §4.2 β)** — 서버 거부 안내가 화면에 떴고 와이어 증거도 있다 |
-| 모달 마커 `code_class=other`, 또는 `modal_family=guidance`인데 코드 등급이 `none` | 모달 등가 관측 성공 — 코드 등급 공백은 안내 문구가 코드 문자열을 담지 않았다는 뜻이다. 원시 캡처의 공식 POST 수와 함께 읽는다 |
-| 제출 창 생존(`window` 행 `ticks>0`) + 원시 캡처 `requests=0 official_post=0`(또는 발신 증거 `capture_requests=0`) + 모달 마커 `modal_present=false`(또는 증거 공백) | **와이어 무음(해부 §4.2 α)** — 하위 분기는 클릭 마커가 가른다: `click target missed` → H-B(클릭 어긋남), `check result=hit` → 핸들러 정체(H-A(b) 계열) |
-| 모달 코드가 보이는데 와이어가 무음 | 상충 — 원시 캡처 토큰(armed 행의 `raw_capture=`)과 버퍼 크로스체크를 먼저 의심하고 미확정으로 남긴다 |
-| 증거 행 자체가 없음(창 미등록·행 전부 결측) | H-E(캡처 사각지대) 잔여 — 이 카드가 메운 공백은 모달 등측뿐이다 |
+| `KORAIL login observation window`의 `ticks`가 양수이고 `KORAIL login observation raw capture`에 `outcome=armed`, `requests=0`, `official_post=0`이 남았다. 화면에서도 `modal_present=false`다. | **α: 요청이 관측되지 않음(와이어 무음)**. 제출 요청이 나가지 않았을 가능성이 있다. 클릭이 빗나갔는지는 `click target missed`를 확인한다. |
+| 로그인 제출 요청과 거절 응답을 확인했고, `modal_present=true`와 관련 `code_class`가 함께 남았다. | **β: 요청 후 거절(모달 경로)**. 화면 문구를 `err_8003`으로 분류했다면 같은 시도에 기록된 응답 코드와 대조한다. |
+| 요청 수와 화면 기록이 서로 맞지 않거나, 캡처가 실패했거나, 필요한 기록이 없다. | 판단을 보류한다. `raw_capture`와 `buffer crosscheck`에서 캡처가 시작됐는지, 놓친 요청이 있는지 확인한다. |
 
-거부 코드 등급 사전(닫힌 목록, 우선순위는 표기 순서이며 첫 일치에서 그친다): `none`
-(모달 없음·코드 문구 없음), `err_8003`/`err_8002`/`err_1405`(고정 코드 — 독립 숫자
-패턴에는 앞뒤 숫자 가드를 두어 가격·연도와 섞이지 않는다), `macro_err`(매크로 오류
-계열 접두), `captcha`, `netfunnel`, `other`("code" 접두 숫자 토큰이 있는데 사전 밖).
-보호 마커 분류기(`browser_protection.py`)와 같은 어휘 계열을 쓰되 모달 등가 판독은 그
-분류기를 대체하지 않는다 — 보호 신호 판정은 기존 경로를 그대로 둔다. 모달 셀렉터는
-아래 휴리스틱 면책과 같은 계열의 구조 추측이다.
+`official_post`는 공식 호스트로 보낸 모든 POST의 수다. `KORAIL login submission emission evidence`의
+`capture_requests`도 로그인 요청만 세지 않는다(`-`는 미측정). `handler=observed_in_request_stack`은
+요청을 보낸 코드의 호출 기록에서 로그인 처리 함수를 확인했다는 뜻이다. 이 값이나 POST 수만으로 서버 거절을
+확정할 수 없고, `handler=unknown`만으로 함수가 실행되지 않았다고 볼 수도 없다.
+
+`code_class`는 `err_8003`, `err_8002`, `err_1405`, `macro_err`, `captcha`, `netfunnel` 등을
+구분한다. `other`는 목록에 없는 숫자 코드, `none`은 안내창이 없거나 코드 문구를 찾지 못한 경우다.
+화면의 코드 분류는 서버 응답 판정을 대신하지 않는다(`pydoll/login_click_observability.py:236~287`).
+
+## 제출 관측 창의 요청과 응답
+
+제출 버튼을 누르기 전에 관측을 시작해 결과를 기다리는 동안의 요청과 응답을 기록한다.
+어댑터 로그에서 다음 두 마커를 찾는다(`pydoll/login_driver.py:567~576, 761~778`).
+
+- `KORAIL login submission failure observation`: 실패를 관측한 시점의 `flow`(제출 목적),
+  `header`(화면 상단의 로그인 표시), `failure_layer`(실패 유형), `requests`를 남긴다.
+- `KORAIL login submission terminal observation`: 제출 관측 결과를 정리할 때 `flow`, `outcome`,
+  `requests`를 남긴다. 이 줄의 `outcome=authenticated` 또는 `outcome=auth_required`는
+  **시도 전체의 결과**다. 개별 요청의 응답 판정은 아래 `response_auth_outcome`을 본다.
+
+### 요청별 로그 필드
+
+실패와 종료 두 줄이 항상 함께 남는 것은 아니다. 두 마커 모두 `requests`에 요청별 기록을 JSON 배열로
+담는다. `raw capture` 줄에서 같은 이름으로 기록하는 요청 수와 다르다.
+
+| `requests` 안의 필드 | 뜻 |
+| --- | --- |
+| `payload_role` | 요청 본문을 로그인 제출로 식별하면 `login_submission`, 판단할 수 없으면 `unresolved`다. |
+| `request_payload_shape` | `exact_login`은 본문의 **필드 이름 조합**이 로그인 형식과 정확히 맞았다는 뜻이다. 입력값이 맞거나 로그인에 성공했다는 뜻은 아니다. 나머지 분류는 `absent`, `invalid`, `unknown_shape`, `unrelated`, `partial_login`, `login_with_additions`다. |
+| `public_callsite` | 요청을 시작한 코드의 위치를 `login_bootstrap`, `login_submit`, `integration_check`, `unresolved`, `mixed`로 구분한다. |
+| `status` | 응답의 HTTP 상태 코드다. 유효한 상태 코드를 관측하지 못하면 `null`이다. HTTP 요청이 성공해도 로그인은 거절될 수 있다. |
+| `terminal` | 요청이 완료됐는지(`completed`), 실패했는지(`failed`), 끝까지 확인하지 못했는지(`incomplete`) 나타낸다. |
+| `response_auth_outcome` | 응답 본문에서 확인한 인증 결과다. `accepted`는 수락, `rejected`는 거절, `protection`은 보호 조치, `challenge`는 추가 확인이다. `not_observed`는 미관측, `not_login_result`는 로그인 결과가 아님, `unavailable`은 판독 불가다. |
+| `response_err_codes` | 응답의 `errCode`가 정해진 형식인지 검사한 뒤 그 결과를 담은 JSON 배열이다. 코드를 얻지 못하면 `[]`다. |
+| `response_dyna_path_result_code` | 응답의 `dynaPathResultCode`에서 읽은 짧은 숫자 코드를 문자열로 남긴다. `null`만으로는 응답에 코드가 없었는지, 본문을 읽지 못했는지 알 수 없다. |
+| `response_media`, `response_body_length` | 응답 형식(`json`, `html`, `text`, `other`, `unknown`)과 본문 크기(바이트)다. |
+
+`err_codes`는 코드 안에서 쓰는 변수명이다. 실제 로그에는 `LoginRequestDiagnostic`의 필드명이
+남는다(`pydoll/login_submission.py:166~204, 497~511, 564~575, 1129~1136, 1351~1360`).
+각 코드가 허용한 형식에 맞지 않으면 원문 대신 `<unrecognized>`를 기록한다(129~152행).
+
+### 서버 응답과 브라우저 입력 오류 구분
+
+- **보호 응답**: 서버가 `errCode=macro_err1`을 보내면 `response_auth_outcome`은 `protection`이다.
+  `response_err_codes`에서 `macro_err1`을 확인한다. 함께 온 `dynaPathResultCode`가 `-8003`이라면
+  `response_dyna_path_result_code`에 `-8003`이 남는다. 이 숫자만으로 보호 조치를 판정하지 않는다
+  (`login_submission.py:571~572, 602~603`).
+- **추가 확인**: 비밀번호 변경 등 추가 절차가 필요한 응답은 `challenge`로 분류한다.
+  `macro_err1`에 따른 차단과 구분한다(`login_submission.py:615~621`).
+- **입력 명령 실패**: `HumanizedInputCommandError`는 브라우저가 입력 명령에 오류를 돌려줬을 때
+  발생하는 예외다. 실패한 명령을 성공으로 간주하지 않고 처리를 중단한다(fail-closed).
+  서버의 거절 응답도, 요청이 전송됐는지 알려 주는 마커도 아니다(`login_input_humanization.py:155~180`).
+
+보호 조치가 감지되면 **별도 경고 줄**에서도 코드를 찾을 수 있다. `KORAIL login protection response`는
+`response_auth_outcome`과 `login_err_codes`를, `KORAIL login dynapath response evidence`는
+`http_status`, `response_body_length`, `dyna_path_result_code`를 쓴다. 이 경고의 `dyna_path_result_code`가
+`absent`면 본문을 읽었으나 코드가 없었고, `unavailable`이면 확인하지 못했다
+(`pydoll/login_driver.py:685~728`). 세션 조회 중 나온 `KORAIL login session probe response`의
+`login_err_codes`는 제출이 아니라 세션 조회에 대한 기록이다(1993~2001행).
+
+`pydoll/login_upstream_harness.py`는 보호 응답과 성공 응답을 모의로 재현한다. 이때 확인하는 것은
+응답에 따른 분류 결과이지 실제 계정의 로그인 성공 여부가 아니다.
 
 ## 휴리스틱 면책
 

@@ -83,10 +83,9 @@ def _chrome_ts_to_age_days(micros: int) -> float | None:
 
 def _mtime_age_days(path: str) -> float | None:
     try:
-        return round(
-            (NOW - dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc)).total_seconds() / 86400.0,
-            2,
-        )
+        ts = os.path.getmtime(path)
+        seconds = (NOW - dt.datetime.fromtimestamp(ts, dt.timezone.utc)).total_seconds()
+        return round(seconds / 86400.0, 2)
     except OSError:
         return None
 
@@ -126,7 +125,9 @@ def inspect_cookies() -> dict:
         out["cookie_count"] = len(recs)
         korail = [r for r in recs if "korail" in str(r.get("host_key", "")).lower()]
         others = [r for r in recs if r not in korail]
-        out["korail_cookies"] = sorted(korail, key=lambda r: (str(r.get("host_key")), str(r.get("name"))))
+        out["korail_cookies"] = sorted(
+            korail, key=lambda r: (str(r.get("host_key")), str(r.get("name")))
+        )
         by_host: dict = {}
         for rec in others:
             by_host.setdefault(str(rec.get("host_key")), []).append(rec)
@@ -267,7 +268,8 @@ def dir_size_bytes(rel: str) -> dict:
 
 def _mtime_age_days_from_ts(ts: float) -> float | None:
     try:
-        return round((NOW - dt.datetime.fromtimestamp(ts, dt.timezone.utc)).total_seconds() / 86400.0, 2)
+        seconds = (NOW - dt.datetime.fromtimestamp(ts, dt.timezone.utc)).total_seconds()
+        return round(seconds / 86400.0, 2)
     except (OSError, ValueError, OverflowError):
         return None
 

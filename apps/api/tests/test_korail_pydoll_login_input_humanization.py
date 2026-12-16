@@ -5,11 +5,15 @@ logins while a manual keyboard login succeeds from the same profile. These tests
 record every ``Input.dispatchKeyEvent``/``Input.dispatchMouseEvent`` command the
 humanized owner sends through a fake clock and seeded random source, and assert
 the physical-signature contract: per-character keydown(char)/keyup pairs with a
-real hold, 70~220ms jittered gaps, Shift bracketing, a dense ambient pointer
-drift onto each field before its keystrokes, a dense curved cursor path with
-hover before the login click (card t_4b23d091: pointermove density close to the
-pydoll humanize baseline measured in t_0252daec), and the before/after
-difference against the batched vendor typing path.
+real hold, 70~220ms jittered gaps plus the disjoint capped thinking-pause band
+and the reading dwell before the first keystroke (card t_7a94fc76 B1-b), Shift
+bracketing, a dense ambient pointer drift onto each field before its keystrokes,
+a dense curved cursor path with hover before the login click whose steps
+decelerate into the landing point and whose holds follow the clamped log-normal
+band (card t_7a94fc76 B1-a), Hangul text taking the CDP-native IME composition
+path, and the before/after difference against the batched vendor typing path.
+Card t_4b23d091's pointermove density baseline (pydoll humanize, measured in
+t_0252daec) stays pinned throughout.
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavaila
 from rail_waitlist.korail_sidecar.pydoll import login_input_humanization as humanization_module
 from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
     DISPATCH_KEY_EVENT_METHOD,
+    IME_COMPOSITION_METHOD,
+    INSERT_TEXT_METHOD,
     MOUSE_EVENT_METHOD,
     HumanizedCredentialLoginInput,
     HumanizedLoginInputTiming,
@@ -50,11 +56,28 @@ EPSILON = 1e-9
 # Card t_4b23d091: each pointer transition dispatches 22~30-odd mouseMoved
 # events so a full login stream lands near the 81-move pydoll humanize baseline
 # measured in t_0252daec (the vendor gate's per-element input counter grew with
-# that density). A step stays in a human-paced 7~60ms band per move.
+# that density). Card t_7a94fc76 (B1-a) reshapes the step timing: the
+# Fitts-style profile (entry 1.8x the mean speed, exit 0.55x) plus the step
+# jitter widens the theoretical per-move band to roughly [0.0045, 0.083]
+# seconds; the pinned constants carry margin over those measured extremes.
 POINTER_PATH_POINTS_MIN = 22
 POINTER_PATH_POINTS_MAX = 32
-STEP_GAP_MIN_SECONDS = 0.007
-STEP_GAP_MAX_SECONDS = 0.06
+STEP_GAP_MIN_SECONDS = 0.004
+STEP_GAP_MAX_SECONDS = 0.09
+# Card t_7a94fc76 (B1-b): inter-character gaps live in the normal jitter band
+# or, at most twice per field, in the disjoint thinking-pause band above it.
+CHAR_GAP_MIN_SECONDS = 0.070
+CHAR_GAP_MAX_SECONDS = 0.220
+TYPING_PAUSE_MIN_SECONDS = 0.350
+TYPING_PAUSE_MAX_SECONDS = 0.900
+TYPING_MAX_PAUSES_PER_FIELD = 2
+# Card t_7a94fc76 (B1-b): the reading pause between the ambient drift parking
+# the cursor and the first keystroke.
+PRE_TYPE_DWELL_MIN_SECONDS = 0.150
+PRE_TYPE_DWELL_MAX_SECONDS = 0.800
+# Card t_7a94fc76 (B1-a): the clamped log-normal click-hold band.
+CLICK_HOLD_MIN_SECONDS = 0.040
+CLICK_HOLD_MAX_SECONDS = 0.240
 # Card t_f1dcf1fe: login tab activation (visibility re-read + Page.bringToFront)
 # is tab traffic that belongs to the activation contract, not to the input
 # signature; these tests subtract it instead of pretending it is absent.
@@ -196,8 +219,16 @@ async def test_key_holds_are_physical_and_char_gaps_stay_in_jitter_range(seed: i
         for (_, key_up_at), (next_down, _) in zip(groups, groups[1:], strict=False)
     ]
     assert gaps
+    # Card t_7a94fc76 (B1-b): a gap lives in the normal jitter band or, within
+    # the per-field cap, in the disjoint thinking-pause band above it. Nothing
+    # may fall in the dead zone between the two bands.
+    pauses = 0
     for gap in gaps:
-        assert 0.070 - EPSILON <= gap <= 0.220 + EPSILON
+        if CHAR_GAP_MIN_SECONDS - EPSILON <= gap <= CHAR_GAP_MAX_SECONDS + EPSILON:
+            continue
+        assert TYPING_PAUSE_MIN_SECONDS - EPSILON <= gap <= TYPING_PAUSE_MAX_SECONDS + EPSILON
+        pauses += 1
+    assert pauses <= TYPING_MAX_PAUSES_PER_FIELD
 
 
 @pytest.mark.asyncio
@@ -220,8 +251,16 @@ async def test_char_gaps_are_jittered_not_uniform() -> None:
     ]
     assert len(gaps) == 17
     assert len({round(gap, 12) for gap in gaps}) == len(gaps)
-    mean_gap = sum(gaps) / len(gaps)
-    assert 0.070 < mean_gap < 0.220
+    normal_gaps = [gap for gap in gaps if gap <= CHAR_GAP_MAX_SECONDS + EPSILON]
+    pause_gaps = [gap for gap in gaps if gap >= TYPING_PAUSE_MIN_SECONDS - EPSILON]
+    assert normal_gaps
+    mean_gap = sum(normal_gaps) / len(normal_gaps)
+    assert CHAR_GAP_MIN_SECONDS < mean_gap < CHAR_GAP_MAX_SECONDS
+    assert all(
+        TYPING_PAUSE_MIN_SECONDS - EPSILON <= gap <= TYPING_PAUSE_MAX_SECONDS + EPSILON
+        for gap in pause_gaps
+    )
+    assert len(pause_gaps) <= TYPING_MAX_PAUSES_PER_FIELD
 
 
 @pytest.mark.asyncio
@@ -264,13 +303,16 @@ async def test_shifted_characters_are_bracketed_by_physical_shift_events() -> No
 
 @pytest.mark.asyncio
 async def test_unmapped_characters_fall_back_to_text_carrying_key_events() -> None:
+    # Card t_7a94fc76 (B1-b) moved Hangul to the IME composition path (pinned
+    # by its own tests below); the text-carrying fallback now covers the
+    # remaining unmapped characters such as the euro sign.
     owner, recorder, _ = make_owner(7)
 
-    await owner.type_text(clickable(), "한a")
+    await owner.type_text(clickable(), "€a")
 
     key_downs = [params for params, _ in recorder.keyed() if params["type"] == "keyDown"]
-    assert [params["key"] for params in key_downs] == ["한", "a"]
-    assert key_downs[0]["text"] == "한"
+    assert [params["key"] for params in key_downs] == ["€", "a"]
+    assert key_downs[0]["text"] == "€"
     assert key_downs[0]["code"] == ""
     assert key_downs[0]["windowsVirtualKeyCode"] == 0
     assert all(params.get("modifiers") is None for params, _ in recorder.keyed())
@@ -342,7 +384,7 @@ async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -
     ]
     assert max(areas) >= 1.0
 
-    # The whole path spans roughly 350~650ms (jittered steps included) and ends
+    # The whole path spans roughly 350~650ms (weighted steps included) and ends
     # on the button center, one human-paced hop at a time.
     path_seconds = moves[-1][1] - moves[0][1]
     assert 0.25 - EPSILON <= path_seconds <= 0.78 + EPSILON
@@ -350,6 +392,11 @@ async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -
     assert all(
         STEP_GAP_MIN_SECONDS - EPSILON <= gap <= STEP_GAP_MAX_SECONDS + EPSILON for gap in step_gaps
     )
+    # Card t_7a94fc76 (B1-a): the Fitts-style profile makes the hand enter fast
+    # and decelerate into the landing point — the tail third of step intervals
+    # is slower on average than the head third, for every pinned seed.
+    third = max(len(step_gaps) // 3, 1)
+    assert sum(step_gaps[-third:]) / third > sum(step_gaps[:third]) / third
     press_params, press_at = mouse[-2]
     assert press_params["type"] == "mousePressed"
     assert (press_params["x"], press_params["y"]) == points[-1]
@@ -369,7 +416,10 @@ async def test_login_click_uses_curved_path_then_press_hold_release(seed: int) -
     assert release_params["buttons"] == 0
     assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])
     hold_seconds = release_at - press_at
-    assert 0.060 - EPSILON <= hold_seconds <= 0.120 + EPSILON
+    # Card t_7a94fc76 (B1-a): holds come from the clamped log-normal band
+    # around the human median (~90ms, right-skewed), not the old flat
+    # 60~120ms window; the clamp keeps every tail inside the pinned band.
+    assert CLICK_HOLD_MIN_SECONDS - EPSILON <= hold_seconds <= CLICK_HOLD_MAX_SECONDS + EPSILON
 
 
 @pytest.mark.asyncio
@@ -507,6 +557,134 @@ async def test_ambient_drift_is_fail_soft_and_never_changes_the_typing_contract(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seed", list(range(4)))
+async def test_pre_type_dwell_separates_the_drift_from_the_first_keystroke(
+    seed: int,
+) -> None:
+    """Card t_7a94fc76 (B1-b): a human reads the field before the first key.
+
+    The raw CDP path used to start typing the instant the ambient drift landed;
+    the reading dwell band sits strictly between the parking move and the first
+    keydown, so timestamps alone expose the rhythm.
+    """
+
+    owner, recorder, _ = make_owner(seed + 51)
+    await owner.type_text(clickable(FIELD_BOUNDS), "ab")
+
+    moves = ambient_moves(recorder)
+    keyed = recorder.keyed()
+    assert moves and keyed
+    dwell_seconds = keyed[0][1] - moves[-1][1]
+    assert (
+        PRE_TYPE_DWELL_MIN_SECONDS - EPSILON
+        <= dwell_seconds
+        <= PRE_TYPE_DWELL_MAX_SECONDS + EPSILON
+    )
+
+
+@pytest.mark.asyncio
+async def test_thinking_pauses_use_the_disjoint_band_and_respect_the_cap() -> None:
+    """Card t_7a94fc76 (B1-b): rare thinking pauses, capped, never in a dead zone."""
+
+    observed_pauses = 0
+    for seed in range(1, 41):
+        owner, recorder, _ = make_owner(seed)
+        await owner.type_text(clickable(), "abcdefgh")
+
+        groups = character_groups(recorder)
+        gaps = [
+            next_down - key_up_at
+            for (_, key_up_at), (next_down, _) in zip(groups, groups[1:], strict=False)
+        ]
+        assert len(gaps) == 7
+        field_pauses = 0
+        for gap in gaps:
+            if CHAR_GAP_MIN_SECONDS - EPSILON <= gap <= CHAR_GAP_MAX_SECONDS + EPSILON:
+                continue
+            assert TYPING_PAUSE_MIN_SECONDS - EPSILON <= gap <= TYPING_PAUSE_MAX_SECONDS + EPSILON
+            field_pauses += 1
+        assert field_pauses <= TYPING_MAX_PAUSES_PER_FIELD
+        observed_pauses += field_pauses
+    # The rhythm feature must actually fire across the scanned seeds; a stream
+    # with zero pauses would mean the sampler silently regressed to the old gap.
+    assert observed_pauses >= 1
+
+
+@pytest.mark.asyncio
+async def test_hangul_text_takes_the_ime_composition_path() -> None:
+    """Card t_7a94fc76 (B1-b): Korean text rides the CDP-native IME signature.
+
+    A real Korean IME holds the Process key (virtual key 229), streams candidate
+    updates and commits the finished text — never per-character keydown/text
+    pairs for Hangul. Every command stays inside the trusted Input family.
+    """
+
+    owner, recorder, _ = make_owner(13)
+    element = clickable(FIELD_BOUNDS)
+
+    await owner.type_text(element, "한글")
+
+    methods = {method for method, _, _ in recorder.events}
+    assert methods <= {
+        DISPATCH_KEY_EVENT_METHOD,
+        MOUSE_EVENT_METHOD,
+        IME_COMPOSITION_METHOD,
+        INSERT_TEXT_METHOD,
+    }
+    ime_events = [
+        (params, at) for method, params, at in recorder.events if method == IME_COMPOSITION_METHOD
+    ]
+    assert [str(params["text"]) for params, _ in ime_events] == ["한", "글"]
+    assert all(
+        params["selectionStart"] == 1 and params["selectionEnd"] == 1 for params, _ in ime_events
+    )
+    inserts = [
+        (params, at) for method, params, at in recorder.events if method == INSERT_TEXT_METHOD
+    ]
+    assert len(inserts) == 1
+    assert inserts[0][0]["text"] == "한글"
+    process_keyed = [
+        (params, at) for params, at in recorder.keyed() if params.get("key") == "Process"
+    ]
+    assert [
+        (str(params["type"]), params.get("windowsVirtualKeyCode")) for params, _ in process_keyed
+    ] == [("keyDown", 229), ("keyUp", 229)]
+    # The Process key brackets the whole session: down before the first
+    # composition update, up after the single commit.
+    assert process_keyed[0][1] <= ime_events[0][1]
+    assert process_keyed[1][1] >= inserts[0][1]
+    # No per-character key event carries Hangul text any more.
+    typed_texts = [
+        params.get("text")
+        for params, _ in recorder.keyed()
+        if params["type"] == "keyDown" and params.get("key") != "Process"
+    ]
+    assert "한" not in typed_texts
+    assert "글" not in typed_texts
+    # Composition pacing stays inside the normal human gap band.
+    pacing = [later[1] - earlier[1] for earlier, later in zip(ime_events, ime_events[1:])]
+    assert len(pacing) == 1
+    assert CHAR_GAP_MIN_SECONDS - EPSILON <= pacing[0] <= CHAR_GAP_MAX_SECONDS + EPSILON
+
+
+@pytest.mark.asyncio
+async def test_mixed_script_rides_a_single_composition_session() -> None:
+    owner, recorder, _ = make_owner(17)
+
+    await owner.type_text(clickable(FIELD_BOUNDS), "한a")
+
+    inserts = [params for method, params, _ in recorder.events if method == INSERT_TEXT_METHOD]
+    assert len(inserts) == 1
+    assert inserts[0]["text"] == "한a"
+    typed_texts = [
+        params.get("text")
+        for params, _ in recorder.keyed()
+        if params["type"] == "keyDown" and params.get("key") != "Process"
+    ]
+    assert typed_texts == []
+
+
+@pytest.mark.asyncio
 async def test_click_path_continues_from_the_ambient_rest_position() -> None:
     owner, recorder, _ = make_owner(31)
     await owner.type_text(clickable(FIELD_BOUNDS), "ab")
@@ -542,6 +720,40 @@ def test_timing_ranges_must_be_ordered() -> None:
         HumanizedLoginInputTiming(ambient_path_points_min=9, ambient_path_points_max=4)
     with pytest.raises(ValueError):
         HumanizedLoginInputTiming(path_step_jitter_min_ratio=1.3, path_step_jitter_max_ratio=0.7)
+    # Card t_7a94fc76 (B1-a/B1-b) contract fields validate the same way.
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(typing_pause_probability=1.5)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(typing_pause_min_seconds=0.1)  # below the char-gap band
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(typing_pause_min_seconds=0.5, typing_pause_max_seconds=0.3)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(typing_max_pauses_per_field=-1)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(pre_type_dwell_min_seconds=0.9, pre_type_dwell_max_seconds=0.2)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(click_hold_median_seconds=0.5)  # above the hold band
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(click_hold_log_sigma=0.0)
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(path_entry_speed_ratio=0.4)  # must straddle the mean
+    with pytest.raises(ValueError):
+        HumanizedLoginInputTiming(path_exit_speed_ratio=1.2)
+    with pytest.raises(ValueError):
+        # Straddles the mean but fails to decelerate (entry must exceed exit).
+        HumanizedLoginInputTiming(path_entry_speed_ratio=1.0, path_exit_speed_ratio=1.0)
+
+
+def test_worst_case_field_budget_stays_inside_the_action_timeout() -> None:
+    """Card t_7a94fc76 (B1-b): dwell + pauses may not blow the 25s budget."""
+
+    timing = HumanizedLoginInputTiming()
+    # An empty field still pays the reading dwell; growth is monotone.
+    assert timing.worst_case_field_seconds(0) == pytest.approx(timing.pre_type_dwell_max_seconds)
+    assert timing.worst_case_field_seconds(24) < 25.0
+    assert timing.worst_case_field_seconds(25) > timing.worst_case_field_seconds(24)
+    with pytest.raises(ValueError):
+        timing.worst_case_field_seconds(-1)
 
 
 def typed_control(attestation_values: list[bool]) -> SimpleNamespace:

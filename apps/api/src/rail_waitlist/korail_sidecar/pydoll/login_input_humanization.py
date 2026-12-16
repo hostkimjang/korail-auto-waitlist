@@ -27,6 +27,21 @@ Bezier points, so a full login stream lands near that human baseline. Pressure
 and pointer pairing stay untouched on purpose — t_0252daec showed both sides
 identical there (pressure 0, pointerType ``mouse``, isTrusted), and an explicit
 pressure would be the synthetic value this owner is trying to avoid.
+
+Card t_7a94fc76 (bypass stage 1) extends this owner against the vendor signal
+targets named in the dissection report (t_b10d1ab6 §2.1D/§2.2c): B1-a shapes
+the click gesture itself — a Fitts-style deceleration profile replaces the
+metronomic path steps and the flat click hold becomes a clamped log-normal
+band around the human median — while B1-b shapes the input rhythm — a
+thinking-pause band disjoint from the normal jitter band and capped per
+field, a reading dwell between the ambient drift and the first keystroke, and
+an IME composition pipeline for Hangul text. Every synthesized event still
+travels the trusted CDP Input channel (``Input.dispatchKeyEvent``,
+``Input.dispatchMouseEvent``, ``Input.imeSetComposition``,
+``Input.insertText``): that is what keeps the vendor agent's click-rate
+``script`` flag at 0 and the DynaPath field generators' ``trust`` reads true.
+A JS-dispatched click would flip both, so no command outside that family may
+enter the login input stream.
 """
 
 from __future__ import annotations
@@ -55,6 +70,12 @@ __all__ = (
 
 DISPATCH_KEY_EVENT_METHOD = "Input.dispatchKeyEvent"
 MOUSE_EVENT_METHOD = "Input.dispatchMouseEvent"
+# B1-b (card t_7a94fc76): the CDP-native IME surface. A real Korean IME holds
+# the Process key (virtual key 229), streams candidate updates, and commits the
+# finished text; these are the commands that reproduce that signature without
+# leaving the trusted Input channel.
+IME_COMPOSITION_METHOD = "Input.imeSetComposition"
+INSERT_TEXT_METHOD = "Input.insertText"
 SHIFT_MODIFIER = 8
 CTRL_MODIFIER = 2
 _SHIFT_KEY_NAME = "Shift"
@@ -102,6 +123,30 @@ _SHIFTED_CHARACTER_BASE = {
     "?": "/",
 }
 
+# B1-b (card t_7a94fc76): the physical key an IME holds while composing.
+_PROCESS_KEY_NAME = "Process"
+_PROCESS_KEY_CODE = ""
+_PROCESS_KEY_CODE_VALUE = 229
+
+# Hangul blocks (Jamo, compatibility Jamo, syllables, extended ranges). Text
+# containing any of them takes the IME composition path instead of per-character
+# key events — a real keyboard never emits keydown/text pairs for Hangul.
+_HANGUL_UNICODE_RANGES = (
+    (0x1100, 0x11FF),
+    (0x3130, 0x318F),
+    (0xA960, 0xA97F),
+    (0xAC00, 0xD7A3),
+    (0xD7B0, 0xD7FF),
+)
+
+
+def _contains_hangul(text: str) -> bool:
+    """True when any code point falls in a Hangul block."""
+
+    return any(
+        any(low <= ord(char) <= high for low, high in _HANGUL_UNICODE_RANGES) for char in text
+    )
+
 
 @dataclass(frozen=True)
 class HumanizedLoginInputTiming:
@@ -117,6 +162,26 @@ class HumanizedLoginInputTiming:
     ``path_step_jitter_*_ratio`` perturbs each step interval so the path is not
     metronomic. They stay well inside the 25s default action timeout, so the
     existing login timeout contract is untouched.
+
+    Card t_7a94fc76 adds three shape groups on top of the same envelope:
+
+    * B1-a click gesture — ``click_hold_*`` becomes a clamped log-normal band
+      around ``click_hold_median_seconds`` (human press times are right-skewed,
+      not flat), and ``path_entry_speed_ratio``/``path_exit_speed_ratio`` give
+      the pointer path a Fitts-style deceleration profile: it enters fast and
+      slows into the landing point instead of moving at one segment rate. The
+      weighted steps still sum to the sampled path duration, so the timeout
+      contract is untouched.
+    * B1-b typing rhythm — ``typing_pause_*`` adds a thinking-pause band that
+      sits strictly above the normal jitter band (so timestamps alone can tell
+      the two rhythms apart) and is capped at ``typing_max_pauses_per_field``
+      per ``type_text`` call; ``pre_type_dwell_*`` is the reading pause between
+      the ambient drift parking the cursor and the first keystroke.
+    * IME pacing for Hangul text reuses the normal char-gap band — composition
+      updates keep human pacing without introducing a second gap distribution.
+
+    ``worst_case_field_seconds`` bounds one field's total stage time from these
+    constants alone; regression tests compare it against the action timeout.
     """
 
     char_gap_min_seconds: float = 0.070
@@ -133,8 +198,22 @@ class HumanizedLoginInputTiming:
     path_step_jitter_max_ratio: float = 1.25
     hover_min_seconds: float = 0.040
     hover_max_seconds: float = 0.100
-    click_hold_min_seconds: float = 0.060
-    click_hold_max_seconds: float = 0.120
+    # B1-a: physical click holds — clamped log-normal around the human median.
+    click_hold_min_seconds: float = 0.040
+    click_hold_max_seconds: float = 0.240
+    click_hold_median_seconds: float = 0.090
+    click_hold_log_sigma: float = 0.45
+    # B1-a: Fitts-style pointer deceleration multipliers of the mean path speed.
+    path_entry_speed_ratio: float = 1.80
+    path_exit_speed_ratio: float = 0.55
+    # B1-b: capped thinking pauses in a band disjoint from the normal gaps.
+    typing_pause_probability: float = 0.06
+    typing_pause_min_seconds: float = 0.350
+    typing_pause_max_seconds: float = 0.900
+    typing_max_pauses_per_field: int = 2
+    # B1-b: reading/positioning dwell before the first keystroke of a field.
+    pre_type_dwell_min_seconds: float = 0.150
+    pre_type_dwell_max_seconds: float = 0.800
     landing_jitter_max_px: float = 2.5
     path_bend_min_ratio: float = 0.08
     path_bend_max_ratio: float = 0.25
@@ -152,6 +231,8 @@ class HumanizedLoginInputTiming:
             (self.click_hold_min_seconds, self.click_hold_max_seconds),
             (self.path_bend_min_ratio, self.path_bend_max_ratio),
             (self.approach_min_up_px, self.approach_max_up_px),
+            (self.typing_pause_min_seconds, self.typing_pause_max_seconds),
+            (self.pre_type_dwell_min_seconds, self.pre_type_dwell_max_seconds),
         )
         if any(low > high for low, high in ranges):
             raise ValueError("humanized login input timing ranges must be ordered")
@@ -159,6 +240,46 @@ class HumanizedLoginInputTiming:
             raise ValueError("humanized login input click path points must be ordered")
         if not 2 <= self.ambient_path_points_min <= self.ambient_path_points_max:
             raise ValueError("humanized login input ambient path points must be ordered")
+        if not 0.0 <= self.typing_pause_probability <= 1.0:
+            raise ValueError("humanized login input typing pause probability must be in [0, 1]")
+        if self.typing_pause_min_seconds <= self.char_gap_max_seconds:
+            raise ValueError(
+                "humanized login input typing pause band must sit above the char gap band"
+            )
+        if self.typing_max_pauses_per_field < 0:
+            raise ValueError("humanized login input typing pause cap must not be negative")
+        if (
+            not self.click_hold_min_seconds
+            <= self.click_hold_median_seconds
+            <= (self.click_hold_max_seconds)
+        ):
+            raise ValueError("humanized login input click hold median must sit in its band")
+        if self.click_hold_log_sigma <= 0.0:
+            raise ValueError("humanized login input click hold sigma must be positive")
+        if self.path_entry_speed_ratio < 1.0 or self.path_exit_speed_ratio > 1.0:
+            raise ValueError("humanized login input path speed ratios must straddle the mean")
+        if self.path_entry_speed_ratio <= self.path_exit_speed_ratio:
+            raise ValueError("humanized login input path must decelerate toward the target")
+
+    def worst_case_field_seconds(self, char_count: int) -> float:
+        """Bound one ASCII-path ``type_text`` call for ``char_count`` characters.
+
+        Accounts for the pre-type dwell, every character hold, the normal gaps,
+        and the maximum allowed thinking pauses (a pause replaces one normal
+        gap, so only the capped remainder is charged). Regression tests compare
+        this against the login action timeout budget.
+        """
+
+        if char_count < 0:
+            raise ValueError("humanized login input worst case needs a non-negative char count")
+        gaps = max(char_count - 1, 0)
+        pauses = min(gaps, self.typing_max_pauses_per_field)
+        return (
+            self.pre_type_dwell_max_seconds
+            + char_count * self.key_hold_max_seconds
+            + (gaps - pauses) * self.char_gap_max_seconds
+            + pauses * self.typing_pause_max_seconds
+        )
 
 
 def _char_to_key_info() -> dict[str, tuple[str, str, int]]:
@@ -192,22 +313,34 @@ class HumanizedCredentialLoginInput:
         """Type ``text`` as per-character keydown/keyup pairs with jittered gaps.
 
         A dense ambient drift parks the cursor on the field first (card
-        t_4b23d091, see ``_ambient_drift_to``); it is mouseMoved-only and
-        fail-soft, so the keystroke contract below is unchanged. The browser
-        synthesizes the ``char`` event from the ``text`` field of each
-        ``keyDown``, so no ``Input.insertText``/JS value assignment is mixed in.
-        Focus is re-asserted before every character, matching the previous
-        vendor typing robustness without re-clicking the field.
+        t_4b23d091, see ``_ambient_drift_to``), then a reading dwell separates
+        the parking from the first keystroke (card t_7a94fc76 B1-b). Both are
+        mouseMoved-only and fail-soft on lost bounds, so the keystroke contract
+        below is unchanged. The browser synthesizes the ``char`` event from the
+        ``text`` field of each ``keyDown``, so no ``Input.insertText``/JS value
+        assignment is mixed in on the ASCII path. Focus is re-asserted before
+        every character, matching the previous vendor typing robustness without
+        re-clicking the field. Inter-character gaps carry the normal jitter
+        band plus a capped thinking-pause rhythm (B1-b, ``_sample_char_gap``).
+
+        Text containing Hangul takes the IME composition path instead
+        (``_type_text_via_composition``): a held Process key, per-character
+        ``Input.imeSetComposition`` updates at human pacing, and one committed
+        ``Input.insertText`` — the signature a real Korean IME leaves behind.
+        The driver's value attestation plus single-retype recovery remains the
+        correctness backstop for any composition mis-commit.
         """
 
         await self._ambient_drift_to(element)
+        await self._pre_type_dwell()
+        if _contains_hangul(text):
+            await self._type_text_via_composition(element, text)
+            return
         elapsed = 0.0
+        pauses_left = self._timing.typing_max_pauses_per_field
         for index, char in enumerate(text):
             if index:
-                gap = self._rand.uniform(
-                    self._timing.char_gap_min_seconds,
-                    self._timing.char_gap_max_seconds,
-                )
+                gap, pauses_left = self._sample_char_gap(pauses_left)
                 await self._sleep(gap)
                 elapsed += gap
             elapsed += await self._type_char(element, char)
@@ -216,6 +349,56 @@ class HumanizedCredentialLoginInput:
             len(text),
             round(elapsed * 1000),
         )
+
+    async def _pre_type_dwell(self) -> None:
+        """Pause between the ambient drift parking and the first keystroke.
+
+        A human hand arrives, reads the field label, and positions before the
+        first character; the raw CDP path used to start typing the instant the
+        drift landed (card t_7a94fc76 B1-b dwell distribution).
+        """
+
+        timing = self._timing
+        await self._sleep(
+            self._rand.uniform(timing.pre_type_dwell_min_seconds, timing.pre_type_dwell_max_seconds)
+        )
+
+    def _sample_char_gap(self, pauses_left: int) -> tuple[float, int]:
+        """Sample the inter-character gap; a capped thinking pause may replace it.
+
+        The pause band sits strictly above the normal jitter band (the timing
+        dataclass enforces the ordering), so regression tests can tell the two
+        rhythms apart from timestamps alone. The per-field cap bounds the worst
+        case stage duration the ``worst_case_field_seconds`` helper documents.
+        """
+
+        timing = self._timing
+        if pauses_left > 0 and self._rand.random() < timing.typing_pause_probability:
+            return (
+                self._rand.uniform(
+                    timing.typing_pause_min_seconds,
+                    timing.typing_pause_max_seconds,
+                ),
+                pauses_left - 1,
+            )
+        return (
+            self._rand.uniform(timing.char_gap_min_seconds, timing.char_gap_max_seconds),
+            pauses_left,
+        )
+
+    def _sample_click_hold(self) -> float:
+        """Sample a physical click hold from the clamped log-normal band.
+
+        Human press times are right-skewed around ~90ms, not flat between two
+        bounds (card t_7a94fc76 B1-a); the clamp keeps every tail inside the
+        contract band the regression tests pin.
+        """
+
+        timing = self._timing
+        hold = timing.click_hold_median_seconds * math.exp(
+            self._rand.gauss(0.0, timing.click_hold_log_sigma)
+        )
+        return min(max(hold, timing.click_hold_min_seconds), timing.click_hold_max_seconds)
 
     async def clear_field(self, element: Any) -> None:
         """Empty the field with the human clearing gesture, as raw key events.
@@ -316,9 +499,7 @@ class HumanizedCredentialLoginInput:
             button="left",
             click_count=1,
         )
-        await self._sleep(
-            self._rand.uniform(timing.click_hold_min_seconds, timing.click_hold_max_seconds)
-        )
+        await self._sleep(self._sample_click_hold())
         await self._dispatch_mouse(
             "mouseReleased",
             target[0],
@@ -551,6 +732,53 @@ class HumanizedCredentialLoginInput:
             round(duration * 1000),
         )
 
+    async def _type_text_via_composition(self, element: Any, text: str) -> None:
+        """Type Hangul text through the IME composition signature (B1-b).
+
+        A real Korean IME never emits per-character keydown/text pairs for
+        Hangul: it holds the Process key (virtual key 229), streams candidate
+        updates, and commits the finished syllables as text. The DynaPath field
+        generator layer watches exactly that composition surface, so the owner
+        reproduces it with CDP-native commands: one held Process key, one
+        ``Input.imeSetComposition`` update per character at the normal human
+        pacing band, then a single committed ``Input.insertText``. Mixed scripts
+        ride the same pipeline — the field is typed as one IME session. The
+        renderer's exact composition/end synthesis is browser-internal; the
+        driver's value attestation plus single-retype recovery remains the
+        correctness backstop for a mis-committed value, and every command stays
+        inside the trusted Input channel (no JS event dispatch).
+        """
+
+        timing = self._timing
+        await element.focus()
+        await self._dispatch_key(
+            "keyDown", _PROCESS_KEY_NAME, _PROCESS_KEY_CODE, _PROCESS_KEY_CODE_VALUE
+        )
+        for char in text:
+            await self._execute_command(
+                {
+                    "method": IME_COMPOSITION_METHOD,
+                    "params": {
+                        "text": char,
+                        "selectionStart": 1,
+                        "selectionEnd": 1,
+                        "key": _PROCESS_KEY_NAME,
+                        "code": _PROCESS_KEY_CODE,
+                    },
+                }
+            )
+            await self._sleep(
+                self._rand.uniform(timing.char_gap_min_seconds, timing.char_gap_max_seconds)
+            )
+        await self._execute_command({"method": INSERT_TEXT_METHOD, "params": {"text": text}})
+        await self._dispatch_key(
+            "keyUp", _PROCESS_KEY_NAME, _PROCESS_KEY_CODE, _PROCESS_KEY_CODE_VALUE
+        )
+        self._event_logger.info(
+            "KORAIL login input humanized ime chars=%d mode=composition",
+            len(text),
+        )
+
     def _offscreen_start(self, target: tuple[float, float]) -> tuple[float, float]:
         """Where an untracked pointer begins: above and to one side of the target."""
 
@@ -579,9 +807,15 @@ class HumanizedCredentialLoginInput:
         """Curve ``point_count`` mouseMoved events from ``start`` to ``target``.
 
         The control point is offset perpendicularly from the start/target chord,
-        so the dispatched sequence is never a straight line. Each step interval
-        carries the ``path_step_jitter_*`` ratio; a middle step that rounds onto
-        the same pixel as the previous dispatch is skipped (a real pointer
+        so the dispatched sequence is never a straight line. Step intervals carry
+        two human shapes (card t_7a94fc76 B1-a): the ``path_step_jitter_*`` ratio
+        keeps the path from being metronomic, and the ``path_entry_speed_ratio``
+        → ``path_exit_speed_ratio`` profile makes the hand enter fast and decelerate
+        into the landing point (Fitts-style velocity decay) instead of covering
+        equal distance per step. The weighted steps are normalized to sum to
+        exactly ``duration_seconds``, so the sampled path duration — and the
+        timeout contract built on it — is preserved. A middle step that rounds
+        onto the same pixel as the previous dispatch is skipped (a real pointer
         report on identical coordinates is noise), while the first and last
         positions always dispatch — the click needs its landing move and the
         contract needs a visible starting position.
@@ -597,10 +831,25 @@ class HumanizedCredentialLoginInput:
         )
         control_x = (start[0] + target[0]) / 2 + (-dy / distance) * bend
         control_y = (start[1] + target[1]) / 2 + (dx / distance) * bend
-        segment_seconds = duration_seconds / (point_count - 1)
+        step_denominator = max(point_count - 1, 1)
+        raw_weights: list[float] = []
+        for step in range(point_count):
+            progress = step / step_denominator
+            speed = (
+                timing.path_entry_speed_ratio
+                + (timing.path_exit_speed_ratio - timing.path_entry_speed_ratio) * progress
+            )
+            raw_weights.append(
+                (1.0 / speed)
+                * self._rand.uniform(
+                    timing.path_step_jitter_min_ratio,
+                    timing.path_step_jitter_max_ratio,
+                )
+            )
+        weight_total = sum(raw_weights)
         last_rounded: tuple[int, int] | None = None
         for step in range(point_count):
-            progress = step / (point_count - 1)
+            progress = step / step_denominator
             remaining = 1 - progress
             curve_x = (
                 remaining * remaining * start[0]
@@ -617,13 +866,7 @@ class HumanizedCredentialLoginInput:
                 await self._dispatch_mouse("mouseMoved", curve_x, curve_y, buttons=0)
                 last_rounded = rounded
             if step < point_count - 1:
-                await self._sleep(
-                    segment_seconds
-                    * self._rand.uniform(
-                        timing.path_step_jitter_min_ratio,
-                        timing.path_step_jitter_max_ratio,
-                    )
-                )
+                await self._sleep(duration_seconds * raw_weights[step] / weight_total)
         self._mouse_position = target
 
     async def _type_char(self, element: Any, char: str) -> float:

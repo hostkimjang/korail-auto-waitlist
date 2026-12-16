@@ -205,13 +205,21 @@ class PydollRawNetworkCapture:
             return self._outcome
         self._handler = handler
         try:
-            await asyncio.wait_for(
+            response = await asyncio.wait_for(
                 handler.execute_command({"method": "Network.enable", "params": {}}),
                 timeout=self._connect_timeout,
             )
         except Exception:  # noqa: BLE001 -- the closed token replaces the error detail.
             self._outcome = "enable_failed"
-            self._close_handler()
+            await self._release_handler()
+            return self._outcome
+        # Vendor contract (pydoll 2.23.1): execute_command resolves CDP error
+        # envelopes as parsed dicts and only raises for timeouts and closed
+        # sockets, so a rejected Network.enable would otherwise be misrecorded
+        # as an armed capture (review round 1 D4).
+        if isinstance(response, Mapping) and "error" in response:
+            self._outcome = "enable_failed"
+            await self._release_handler()
             return self._outcome
         try:
             await handler.register_callback(
@@ -221,7 +229,7 @@ class PydollRawNetworkCapture:
             await handler.register_callback("Network.loadingFailed", self._on_loading_done)
         except Exception:  # noqa: BLE001 -- registration is best effort on a private socket.
             self._outcome = "register_failed"
-            self._close_handler()
+            await self._release_handler()
             return self._outcome
         self._outcome = "armed"
         return self._outcome
@@ -240,8 +248,9 @@ class PydollRawNetworkCapture:
                     pass
         finally:
             # Cancellation during the settle must still release the socket;
-            # _close_handler is synchronous, so the finally cannot be re-cut.
-            self._close_handler()
+            # the release is a cancellation-surviving coroutine (review round
+            # 1 D1), so the guarantee no longer depends on a synchronous call.
+            await self._release_handler()
         return self._summary()
 
     async def _on_request_will_be_sent(self, event: object) -> None:
@@ -288,12 +297,38 @@ class PydollRawNetworkCapture:
         if self._latency_max_ms is None or delta_ms > self._latency_max_ms:
             self._latency_max_ms = delta_ms
 
-    def _close_handler(self) -> None:
+    async def _release_handler(self) -> None:
+        """Close the private socket to completion even under cancellation.
+
+        Mirrors the guaranteed-cleanup idiom the observation owner uses, kept
+        local so this leaf module retains its stdlib-only import contract:
+        the close runs as a task, repeated cancellations are drained while it
+        finishes, and the pending one is re-raised afterwards (review round
+        1 D1 — the vendor ``ConnectionHandler.close`` is ``async def``, so a
+        synchronous call leaked the private CDP socket and receive task on
+        every attempt). ``_close_handler`` never raises, so a dead socket
+        only weakens the evidence, as before.
+        """
+
         handler, self._handler = self._handler, None
         if handler is None:
             return
+        closing: asyncio.Task[None] = asyncio.ensure_future(self._close_handler(handler))
+        pending: asyncio.CancelledError | None = None
+        while not closing.done():
+            try:
+                await asyncio.shield(closing)
+            except asyncio.CancelledError as error:
+                if pending is None:
+                    pending = error
+        if not closing.cancelled():
+            closing.exception()  # consumed: the close coroutine is fail-open.
+        if pending is not None:
+            raise pending
+
+    async def _close_handler(self, handler: Any) -> None:
         try:
-            handler.close()
+            await handler.close()
         except Exception:  # noqa: BLE001 -- closing a dead private socket is not an error.
             pass
 

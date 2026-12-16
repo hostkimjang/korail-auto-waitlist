@@ -1768,7 +1768,8 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
   와이어 캡처(`raw_capture`)의 오픈 결과를 토큰으로 기록합니다(`armed`·`unavailable`·`connect_failed`·
   `enable_failed`·`register_failed` 등). 원시 캡처는 같은 페이지 타깃에 대한 두 번째 CDP 연결로
   `Network.requestWillBeSent`·`loadingFinished`·`loadingFailed` 세 이벤트만 세고, 탭에 CDP 주소 속성이
-  없거나 연결에 실패하면 위 토큰으로 강등될 뿐 등록을 실패시키지 않습니다.
+  없거나 연결·활성에 실패하면 위 토큰으로 강등될 뿐 등록을 실패시키지 않습니다. 활성화가 CDP 오류
+  응답 봉투(`error` 키)를 받아도 예외로 승격하지 않고 `enable_failed` 토큰으로 기록합니다.
 - `KORAIL login observation window flow=... result=... ticks=... probes=... duration_ms=... last_poll_state=... armed=... raw_requests=... accepted=... dropped_type=... dropped_host=... dropped_method=... excluded_other=...`
   — 인증 대기 루프가 끝날 때(성공·실패·취소 경로 포함) 생존 카운터와 필터 드롭 요약을 한 줄로 남깁니다.
   `ticks`·`probes`·`duration_ms`·`last_poll_state`는 관측 창 안에서 폴링과 공식 세션 프로브가 살아
@@ -1785,11 +1786,16 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
   남기지 않습니다. 캡처 핸들은 관찰이 취소되는 경로에서도 정리되고, 실패는 라인 자체의 토큰으로
   강등됩니다(`outcome=not_started`·`closed_before_open` 등).
 - `KORAIL login observation buffer crosscheck outcome=... observer_raw=... buffer_requests=... discrepancy=... top=...`
-  — 정리 보장이 끝난 뒤 옵저버가 받은 요청 이벤트 수(`observer_raw`)와 pydoll 내부 요청 버퍼
-  (창 시작 시점 길이 이후 슬라이스)의 건수(`buffer_requests`)를 비교합니다. `outcome`은 `compared`·
-  `evicted`(버퍼가 상한보다 짧아져 슬라이스 불가)·`read_failed`·`unavailable`(버퍼 접근 불가)이고,
+  — 버퍼는 정리 보장 코루틴 안에서 스냅샷합니다(벤더 탭은 네트워크 이벤트 정리가 끝나면 버퍼 읽기를
+  거부하므로, 정리 뒤에 읽으면 소유 경로에서 크로스체크가 확정적으로 사멸 — 리뷰 라운드1 D2).
+  라인은 정리 보장이 끝난 뒤 옵저버가 받은 요청 이벤트 수(`observer_raw`)와 pydoll 내부 요청 버퍼
+  (창 시작 시점 길이 이후 슬라이스)의 건수(`buffer_requests`)를 비교하며, 스냅샷 읽기는 1초 유한
+  예산(`BUFFER_READ_TIMEOUT_SECONDS`)으로 봉인됩니다. `outcome`은 `compared`·
+  `evicted`(버퍼가 상한보다 짧아져 슬라이스 불가)·`read_failed`(버퍼 읽기 실패·예산 초과)·
+  `unavailable`(버퍼 접근 불가)이고,
   `discrepancy=true`는 두 카운트가 어긋났다는 불일치 신호입니다 — 종결 시점 미소 tail 차이는 시점 문제로
   예상되며, 이 신호가 가르는 것은 와이어에는 요청이 있는데 관찰자가 0건 본 dispatch 사망 계열입니다.
+  판별은 이 줄과 원시 캡처 요약이 함께 뒷받칠 때만 확정하고, `window` 줄 단독은 후보 분류로만 씁니다.
   `top`은 위와 같은 비민감 엔드포인트 버킷 JSON(최대 8행)입니다.
 
 창 시각은 페이지 로드 포렌식과 같은 증거 전용 시계를 쓰고 대기 루프의 주입 시계를 소모하지 않습니다.

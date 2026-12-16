@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydoll.exceptions import NetworkEventsNotEnabled
 
 import rail_waitlist.korail_sidecar.pydoll.login_submission_context as context_module
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
@@ -438,6 +439,22 @@ class _BufferedTab(Tab):
         return self.buffer
 
 
+class _VendorGatedBufferedTab(_BufferedTab):
+    """Mimics the locked vendor gate (pydoll 2.23.1, review round 1 D2).
+
+    The vendor Tab flips ``network_events_enabled`` off in
+    ``disable_network_events`` and ``get_network_logs`` raises
+    ``NetworkEventsNotEnabled`` once disabled, so an evidence line that reads
+    the buffer only after cleanup deterministically loses the cross-check on
+    the owned path.
+    """
+
+    async def get_network_logs(self) -> list[dict[str, Any]]:
+        if not self.network_events_enabled:
+            raise NetworkEventsNotEnabled("Network events must be enabled to get network logs")
+        return self.buffer
+
+
 def _observation_lines(caplog: pytest.LogCaptureFixture, marker: str) -> list[str]:
     return [
         row.getMessage()
@@ -587,6 +604,88 @@ async def test_crosscheck_reports_evicted_buffer_and_unavailable_fallbacks(
     assert any(
         "outcome=unavailable" in line for line in _observation_lines(caplog, "buffer crosscheck")
     )
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_survives_the_vendor_gate_on_the_owned_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 1 D2: the operating default path owns the network events
+    # (enabled=False at entry) and cleanup disables them before the evidence
+    # line runs. The buffer slice must be snapshotted inside the guaranteed
+    # cleanup — before the gate flips — or the outcome collapses to
+    # read_failed and the contradiction signal dies on the default path.
+    caplog.set_level("INFO")
+    tab = _VendorGatedBufferedTab()
+    async with observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    "requestId": "r1",
+                    "type": "XHR",
+                    "request": {"method": "POST", "url": "https://www.korail.com/opaque"},
+                }
+            },
+        )
+        tab.buffer.append(_request_entry("r1", "https://www.korail.com/opaque"))
+    lines = _observation_lines(caplog, "buffer crosscheck")
+    assert len(lines) == 1
+    assert "outcome=compared" in lines[0]
+    assert "observer_raw=1" in lines[0]
+    assert "buffer_requests=1" in lines[0]
+    assert "discrepancy=false" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_read_failed_survives_the_snapshot_refactor(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Characterization: the read_failed token mapping is preserved — a
+    # successful window-start read followed by a failing cleanup-time read.
+    caplog.set_level("INFO")
+
+    class FlakyBufferTab(Tab):
+        def __init__(self) -> None:
+            super().__init__()
+            self.buffer: list[dict[str, Any]] = [
+                _request_entry("r1", "https://www.korail.com/opaque")
+            ]
+            self.reads = 0
+
+        async def get_network_logs(self) -> list[dict[str, Any]]:
+            self.reads += 1
+            if self.reads > 1:
+                raise RuntimeError("fixture-sensitive-browser-error")
+            return self.buffer
+
+    tab = FlakyBufferTab()
+    async with observe_login_submission(tab, 10):
+        pass
+    assert any(
+        "outcome=read_failed" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+
+
+@pytest.mark.asyncio
+async def test_buffer_reads_stay_within_the_evidence_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review round 1 D3: BUFFER_READ_TIMEOUT_SECONDS must actually bound the
+    # vendor buffer wait. A hung getter degrades the window-start snapshot to
+    # "skip" instead of stalling the observation flow; the test-side bound
+    # keeps this RED-safe on code without the wiring.
+    class HangingBufferTab(Tab):
+        async def get_network_logs(self) -> list[dict[str, Any]]:
+            await asyncio.sleep(30)
+            return []
+
+    monkeypatch.setattr(context_module, "BUFFER_READ_TIMEOUT_SECONDS", 0.05, raising=False)
+    result = await asyncio.wait_for(
+        context_module._read_network_buffer_start(HangingBufferTab()), timeout=2.0
+    )
+    assert result is None
 
 
 @pytest.mark.asyncio

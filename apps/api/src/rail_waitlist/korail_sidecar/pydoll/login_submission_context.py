@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ from ..browser_contracts import BrowserSourceUnavailable
 from .chromium_lifecycle import finish_owned_cleanup
 from .login_submission import PydollLoginSubmission
 from .login_submission_raw_capture import (
+    BUFFER_READ_TIMEOUT_SECONDS,
     MAX_CROSSCHECK_ROWS,
     PydollRawNetworkCapture,
     aggregate_endpoint_buckets,
@@ -225,8 +227,14 @@ async def _cleanup_observation(
     async_stack_owned: bool,
     debugger_owned: bool,
     event_logger: LoginSubmissionWarningLogger,
+    buffer_snapshot: _BufferSnapshotBox | None = None,
 ) -> None:
     owner.close()
+    if buffer_snapshot is not None:
+        # Review round 1 D2: the cross-check slice is taken here — after the
+        # counters froze but before any teardown step can flip the vendor
+        # gate — and the bounded read keeps the cleanup guarantee intact.
+        await _snapshot_network_buffer(tab, buffer_snapshot)
     # The original tab remains the resource owner even if the browser rotates.
     for callback_id in callback_ids:
         try:
@@ -293,31 +301,71 @@ def _log_info(event_logger: object, message: str, *args: object) -> None:
         info(message, *args)
 
 
-async def _read_network_buffer_start(tab: LoginSubmissionObservationTab) -> int | None:
-    """Snapshot the pydoll request-buffer length at window start; None skips it."""
+class _BufferSnapshotBox:
+    """Three-state slot for the closing cross-check: untouched/read/failed.
+
+    Created only when the window-start length is known. The guaranteed
+    cleanup coroutine fills it before any teardown step can flip the vendor
+    gate (review round 1 D2: pydoll's ``get_network_logs`` raises
+    ``NetworkEventsNotEnabled`` once network events are disabled), and the
+    evidence line consumes it after the cleanup guarantees returned.
+    """
+
+    __slots__ = ("logs", "read_failed")
+
+    def __init__(self) -> None:
+        self.logs: list[object] | None = None
+        self.read_failed = False
+
+
+async def _snapshot_network_buffer(
+    tab: LoginSubmissionObservationTab, box: _BufferSnapshotBox
+) -> None:
+    """Fill ``box`` from the vendor buffer within the bounded evidence budget.
+
+    Review round 1 D3 wires ``BUFFER_READ_TIMEOUT_SECONDS`` here so neither
+    the window-start snapshot nor the closing snapshot can stall the
+    observation flow: a missing getter or a non-list payload leaves the box
+    untouched (outcome=unavailable), while an exception or a budget timeout
+    marks ``read_failed``. The list is copied because the vendor buffer keeps
+    mutating after the read returns.
+    """
 
     getter = getattr(tab, "get_network_logs", None)
     if not callable(getter):
-        return None
+        return
     try:
-        logs = await getter()
-    except Exception:  # noqa: BLE001 -- a missing buffer degrades the cross-check only.
+        logs = await asyncio.wait_for(getter(), timeout=BUFFER_READ_TIMEOUT_SECONDS)
+    except Exception:  # noqa: BLE001 -- an unreadable buffer is a token too.
+        box.read_failed = True
+        return
+    if isinstance(logs, list):
+        box.logs = list(logs)
+
+
+async def _read_network_buffer_start(tab: LoginSubmissionObservationTab) -> int | None:
+    """Snapshot the pydoll request-buffer length at window start; None skips it."""
+
+    box = _BufferSnapshotBox()
+    await _snapshot_network_buffer(tab, box)
+    if box.read_failed or box.logs is None:
         return None
-    return len(logs) if isinstance(logs, list) else None
+    return len(box.logs)
 
 
 async def _close_instrumentation(
-    tab: LoginSubmissionObservationTab,
     owner: PydollLoginSubmission,
     capture: PydollRawNetworkCapture | None,
     buffer_start: int | None,
+    buffer_snapshot: _BufferSnapshotBox | None,
     event_logger: LoginSubmissionWarningLogger,
 ) -> None:
     """Log the two closing evidence lines after guaranteed cleanup; never raises.
 
     Runs only after ``finish_owned_cleanup`` returned, so listener removal and
-    ``owner.close()`` already froze the counters and the tab buffer. Every
-    failure degrades to a token on the line itself (fail-open instrumentation).
+    ``owner.close()`` already froze the counters. The buffer side is the
+    snapshot taken inside the cleanup before the vendor gate could close;
+    every failure degrades to a token on the line itself (fail-open).
     """
 
     try:
@@ -348,33 +396,31 @@ async def _close_instrumentation(
         buffer_requests = 0
         top_rows = "[]"
         discrepancy = "-"
-        if buffer_start is not None:
-            getter = getattr(tab, "get_network_logs", None)
-            if callable(getter):
-                try:
-                    logs = await getter()
-                    if isinstance(logs, list):
-                        if len(logs) < buffer_start:
-                            # The bounded vendor deque evicted older entries.
-                            outcome = "evicted"
-                        else:
-                            outcome = "compared"
-                            total, rows, _truncated = aggregate_endpoint_buckets(
-                                logs[buffer_start:],
-                                max_rows=MAX_CROSSCHECK_ROWS,
-                            )
-                            buffer_requests = total
-                            top_rows = json.dumps(
-                                [dict(row) for row in rows],
-                                sort_keys=True,
-                                separators=(",", ":"),
-                            )
-                            # A small tail skew at close time is expected (the
-                            # buffer appends before callbacks run); the signal
-                            # is dispatch death, i.e. buffer>0 vs observer==0.
-                            discrepancy = str(total != telemetry.raw_requests).lower()
-                except Exception:  # noqa: BLE001 -- an unreadable buffer is a token too.
-                    outcome = "read_failed"
+        if buffer_start is not None and buffer_snapshot is not None:
+            if buffer_snapshot.read_failed:
+                outcome = "read_failed"
+            elif buffer_snapshot.logs is not None:
+                logs = buffer_snapshot.logs
+                if len(logs) < buffer_start:
+                    # The bounded vendor deque evicted older entries.
+                    outcome = "evicted"
+                else:
+                    outcome = "compared"
+                    total, rows, _truncated = aggregate_endpoint_buckets(
+                        logs[buffer_start:],
+                        max_rows=MAX_CROSSCHECK_ROWS,
+                    )
+                    buffer_requests = total
+                    top_rows = json.dumps(
+                        [dict(row) for row in rows],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    # A small tail skew at close time is expected (the buffer
+                    # appends before callbacks run and the snapshot precedes
+                    # the teardown); the signal is dispatch death, i.e.
+                    # buffer>0 vs observer==0.
+                    discrepancy = str(total != telemetry.raw_requests).lower()
         _log_info(
             event_logger,
             "KORAIL login observation buffer crosscheck outcome=%s observer_raw=%d "
@@ -467,6 +513,10 @@ async def observe_login_submission(
             raise BrowserSourceUnavailable("login_response") from None
         yield owner
     finally:
+        # The cross-check box exists only when the window-start length is
+        # known; the guaranteed cleanup fills it before the vendor gate can
+        # close, and the evidence lines consume it afterwards.
+        buffer_snapshot = _BufferSnapshotBox() if buffer_start is not None else None
         await finish_owned_cleanup(
             _cleanup_observation(
                 tab,
@@ -476,8 +526,9 @@ async def observe_login_submission(
                 async_stack_owned,
                 debugger_owned,
                 event_logger,
+                buffer_snapshot=buffer_snapshot,
             )
         )
         # Evidence lines run only after the cleanup guarantees returned; a
         # re-raised cancellation skips them on purpose (guarantees win).
-        await _close_instrumentation(tab, owner, capture, buffer_start, event_logger)
+        await _close_instrumentation(owner, capture, buffer_start, buffer_snapshot, event_logger)

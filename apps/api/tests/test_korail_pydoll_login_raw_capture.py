@@ -49,7 +49,10 @@ class FakeHandler:
         self.callbacks[name] = callback
         return len(self.callbacks)
 
-    def close(self) -> None:
+    async def close(self) -> None:
+        # Coroutine pin (review round 1 D1): the vendor close is `async def`,
+        # so a synchronous call site leaks the socket and drops the coroutine.
+        # These tests must fail loudly when the capture does not await it.
         self.closed = True
 
 
@@ -203,9 +206,12 @@ async def test_connect_failure_degrades_to_token(monkeypatch: pytest.MonkeyPatch
 async def test_enable_failure_closes_handler_and_reports_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    created: list[FakeHandler] = []
+
     def broken_enable_factory(**kwargs: Any) -> FakeHandler:
         handler = FakeHandler(**kwargs)
         handler.enable_error = RuntimeError("fixture-sensitive-browser-error")
+        created.append(handler)
         return handler
 
     monkeypatch.setattr(connection_handler_module, "ConnectionHandler", broken_enable_factory)
@@ -214,20 +220,60 @@ async def test_enable_failure_closes_handler_and_reports_token(
     summary = await capture.close()
     assert summary.outcome == "enable_failed"
     assert summary.requests == 0
+    # Review round 1 D1: the failed open must release the private socket via
+    # an awaited close, not a dropped coroutine.
+    assert created[0].closed is True
 
 
 @pytest.mark.asyncio
 async def test_register_failure_closes_handler_and_reports_token(
     handlers: list[FakeHandler], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    created: list[FakeHandler] = []
+
     class RegisterFailingHandler(FakeHandler):
         async def register_callback(self, name: str, callback: Any) -> int:
             raise RuntimeError("fixture-sensitive-browser-error")
 
-    monkeypatch.setattr(connection_handler_module, "ConnectionHandler", RegisterFailingHandler)
+    def failing_factory(**kwargs: Any) -> RegisterFailingHandler:
+        handler = RegisterFailingHandler(**kwargs)
+        created.append(handler)
+        return handler
+
+    monkeypatch.setattr(connection_handler_module, "ConnectionHandler", failing_factory)
     capture = PydollRawNetworkCapture(RawCaptureTarget(connection_port=1, page_id="T"))
     assert await capture.open() == "register_failed"
     assert capture.outcome == "register_failed"
+    # Review round 1 D1: the same awaited-release guarantee on the register path.
+    assert created[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_enable_error_envelope_is_promoted_to_enable_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review round 1 D4: pydoll's execute_command resolves CDP error
+    # envelopes as parsed dicts (only timeouts and closed sockets raise),
+    # so a rejected Network.enable must not be misrecorded as an armed
+    # capture — the envelope check belongs to this module.
+    created: list[FakeHandler] = []
+
+    class ErrorEnvelopeHandler(FakeHandler):
+        async def execute_command(self, command: dict[str, Any]) -> dict[str, Any]:
+            self.commands.append(command)
+            return {"id": len(self.commands), "error": {"code": -32000, "message": "rejected"}}
+
+    def envelope_factory(**kwargs: Any) -> ErrorEnvelopeHandler:
+        handler = ErrorEnvelopeHandler(**kwargs)
+        created.append(handler)
+        return handler
+
+    monkeypatch.setattr(connection_handler_module, "ConnectionHandler", envelope_factory)
+    capture = PydollRawNetworkCapture(RawCaptureTarget(connection_port=1, page_id="T"))
+    assert await capture.open() == "enable_failed"
+    assert capture.outcome == "enable_failed"
+    assert created[0].closed is True
+    assert (await capture.close()).requests == 0
 
 
 @pytest.mark.asyncio

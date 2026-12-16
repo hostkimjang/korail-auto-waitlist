@@ -136,9 +136,11 @@ def inspect_cookies() -> dict:
                 "count": len(items),
                 "names": sorted(str(i.get("name")) for i in items),
                 "max_creation_age": max((i.get("creation_utc_age_days") or 0) for i in items),
+                # expired_count 규약: expires_utc_age_days 양수=지남(만료 경과)만 집계.
+                # 음수=미래 만료(유효). 앵커: BM-session-id 수명 365.0일(문서 쿠키 수명 365일).
                 "expired_count": sum(
                     1 for i in items
-                    if i.get("expires_utc_age_days") is not None and i["expires_utc_age_days"] < 0
+                    if i.get("expires_utc_age_days") is not None and i["expires_utc_age_days"] > 0
                 ),
             }
             for host, items in sorted(by_host.items())

@@ -38,6 +38,7 @@ _TOKEN_LIMIT = 16
 _METHOD_TOKEN_LIMIT = 8
 _URL_LENGTH_LIMIT = 16384
 _OFFICIAL_HOST = "www.korail.com"
+_REQUEST_WILL_BE_SENT = "Network.requestWillBeSent"
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -222,9 +223,7 @@ class PydollRawNetworkCapture:
             await self._release_handler()
             return self._outcome
         try:
-            await handler.register_callback(
-                "Network.requestWillBeSent", self._on_request_will_be_sent
-            )
+            await handler.register_callback(_REQUEST_WILL_BE_SENT, self._on_request_will_be_sent)
             await handler.register_callback("Network.loadingFinished", self._on_loading_done)
             await handler.register_callback("Network.loadingFailed", self._on_loading_done)
         except Exception:  # noqa: BLE001 -- registration is best effort on a private socket.
@@ -355,14 +354,17 @@ def aggregate_endpoint_buckets(
 ) -> tuple[int, tuple[dict[str, object], ...], bool]:
     """Aggregate buffered request events into bounded non-sensitive buckets.
 
-    Used by the pydoll buffer cross-check: each entry is a raw
-    ``Network.requestWillBeSent`` event dict. Only type, method and hostname
-    survive; paths, queries and identifiers never leave this function.
+    Used by the pydoll buffer cross-check. Its deque also stores ExtraInfo
+    events; count only the exact event the request observer subscribes to.
+    Only type, method and hostname survive; paths, queries and identifiers
+    never leave this function.
     """
 
     counts: dict[tuple[str, str, str], int] = {}
     total = 0
     for entry in entries:
+        if not isinstance(entry, Mapping) or entry.get("method") != _REQUEST_WILL_BE_SENT:
+            continue
         params = _params_of(entry)
         if params is None:
             continue

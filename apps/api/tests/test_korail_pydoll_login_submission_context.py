@@ -4,18 +4,28 @@ import asyncio
 import inspect
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydoll.browser.tab import Tab as VendorTab
+from pydoll.connection.connection_handler import ConnectionHandler
 from pydoll.exceptions import NetworkEventsNotEnabled
+from pydoll.protocol.network.events import NetworkEvent
 
 import rail_waitlist.korail_sidecar.pydoll.login_submission_context as context_module
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
 from rail_waitlist.korail_sidecar.pydoll.login_submission_context import (
+    LoginSubmissionObservationTab,
     observe_login_submission,
 )
+from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
+
+if TYPE_CHECKING:
+    from pydoll.protocol.base import CDPEvent
 
 
 class Tab:
@@ -47,7 +57,8 @@ class Tab:
 
     async def on(self, event: object, callback: Callable[[dict[str, Any]], object]) -> int:
         callback_id = len(self.callbacks) + 1
-        self.events.append(f"attach:{event}")
+        event_name = event.value if isinstance(event, NetworkEvent) else event
+        self.events.append(f"attach:{event_name}")
         if callback_id == self.fail_on:
             raise RuntimeError("fixture-sensitive-browser-error")
         self.callbacks[callback_id] = callback
@@ -90,13 +101,6 @@ async def invoke(callback: Callable[[dict[str, Any]], object], event: dict[str, 
     result = callback(event)
     if inspect.isawaitable(result):
         await result
-
-
-@pytest.fixture(autouse=True)
-def stub_events(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        context_module, "_submission_events", lambda: ("request", "response", "finished", "failed")
-    )
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -163,10 +167,10 @@ async def test_observer_owns_bounded_async_stack_collection_around_callbacks() -
             "command:Debugger.setAsyncCallStackDepth:16",
         ]
         assert tab.events[3:7] == [
-            "attach:request",
-            "attach:response",
-            "attach:finished",
-            "attach:failed",
+            "attach:Network.requestWillBeSent",
+            "attach:Network.responseReceived",
+            "attach:Network.loadingFinished",
+            "attach:Network.loadingFailed",
         ]
     assert tab.events[-3:] == [
         "command:Debugger.setAsyncCallStackDepth:0",
@@ -474,6 +478,147 @@ def _request_entry(request_id: str, url: str) -> dict[str, Any]:
     }
 
 
+class _SocketlessVendorTab(VendorTab):
+    """Exercise real vendor callback scheduling, buffering and the getter without I/O."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            browser=Mock(), target_id="synthetic", connection_handler=ConnectionHandler()
+        )
+
+    async def emit(self, event: dict[str, Any], *, let_callback_run: bool = True) -> None:
+        await self._connection_handler._events_handler.process_event(cast("CDPEvent[Any]", event))
+        # Tab.on schedules the async callback as its own task.
+        if let_callback_run:
+            await asyncio.sleep(0)
+
+    def observation_tab(self) -> LoginSubmissionObservationTab:
+        # The protocol types event names broadly for test doubles; this
+        # context only supplies the NetworkEvent values accepted by VendorTab.
+        return cast(LoginSubmissionObservationTab, self)
+
+
+@pytest.fixture
+def socketless_vendor_tab(monkeypatch: pytest.MonkeyPatch) -> _SocketlessVendorTab:
+    tab = _SocketlessVendorTab()
+    monkeypatch.setattr(tab, "_execute_command", AsyncMock(return_value={"result": {}}))
+    monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: None)
+    return tab
+
+
+@pytest.mark.parametrize("include_request", [True, False], ids=["paired", "orphan"])
+async def test_crosscheck_vendor_extra_info_is_not_a_request(
+    socketless_vendor_tab: _SocketlessVendorTab,
+    caplog: pytest.LogCaptureFixture,
+    include_request: bool,
+) -> None:
+    tab = socketless_vendor_tab
+    caplog.set_level("INFO", logger=context_module.__name__)
+    async with observe_login_submission(tab.observation_tab(), 10) as owner:
+        owner.arm()
+        if include_request:
+            await tab.emit(_request_entry("r1", "https://example.invalid/synthetic"))
+        extra = {"method": "Network.requestWillBeSentExtraInfo", "params": {"requestId": "r1"}}
+        await tab.emit(extra)
+        assert (await tab.get_network_logs())[-1] is extra  # vendor really buffers ExtraInfo
+
+    (line,) = _observation_lines(caplog, "buffer crosscheck")
+    count = int(include_request)
+    expected_top = '[{"count":1,"host":"example.invalid","method":"POST","type":"XHR"}]'
+    assert line.endswith(
+        f"outcome=compared observer_raw={count} buffer_requests={count} discrepancy=false "
+        f"top={expected_top if include_request else '[]'}"
+    )
+    assert "synthetic" not in line
+
+
+async def test_crosscheck_vendor_request_missing_from_observer_is_still_a_discrepancy(
+    socketless_vendor_tab: _SocketlessVendorTab,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tab = socketless_vendor_tab
+    caplog.set_level("INFO", logger=context_module.__name__)
+    async with observe_login_submission(tab.observation_tab(), 10) as owner:
+        owner.arm()
+        await tab.clear_callbacks()
+        await tab.emit(_request_entry("r1", "https://example.invalid/synthetic"))
+
+    (line,) = _observation_lines(caplog, "buffer crosscheck")
+    assert "outcome=compared observer_raw=0 buffer_requests=1 discrepancy=true " in line
+
+
+async def test_crosscheck_vendor_extra_info_can_hide_rollover_from_empty_baseline(
+    socketless_vendor_tab: _SocketlessVendorTab,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tab = socketless_vendor_tab
+    manager = tab._connection_handler._events_handler
+    monkeypatch.setattr(manager, "network_logs", deque(maxlen=2))
+    monkeypatch.setattr(context_module, "_vendor_network_log_cap", lambda: 2)
+    caplog.set_level("INFO", logger=context_module.__name__)
+    async with observe_login_submission(tab.observation_tab(), 10) as owner:
+        owner.arm()
+        await tab.clear_callbacks()
+        await tab.emit(_request_entry("evicted", "https://example.invalid/synthetic"))
+        for request_id in ("extra1", "extra2"):
+            await tab.emit(
+                {
+                    "method": "Network.requestWillBeSentExtraInfo",
+                    "params": {"requestId": request_id},
+                }
+            )
+
+    (line,) = _observation_lines(caplog, "buffer crosscheck")
+    assert "outcome=evicted observer_raw=0 buffer_requests=0 discrepancy=- top=[]" in line
+
+
+@pytest.mark.parametrize(
+    ("let_callback_run", "window_requests"),
+    [(True, 0), (True, 1), (False, 1)],
+    ids=["setup-only", "with-window-request", "setup-callback-starts-late"],
+)
+async def test_crosscheck_excludes_requests_during_raw_capture_open(
+    socketless_vendor_tab: _SocketlessVendorTab,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    let_callback_run: bool,
+    window_requests: int,
+) -> None:
+    tab = socketless_vendor_tab
+
+    class Capture:
+        async def open(self) -> str:
+            await tab.emit(
+                _request_entry("setup", "https://setup.invalid/synthetic"),
+                let_callback_run=let_callback_run,
+            )
+            return "armed"
+
+        async def close(self) -> RawCaptureSummary:
+            return RawCaptureSummary(outcome="armed")
+
+    monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: Capture())
+    caplog.set_level("INFO", logger=context_module.__name__)
+    async with observe_login_submission(tab.observation_tab(), 10) as owner:
+        # With the vendor's scheduled callback, the buffer can already contain
+        # the setup request while the window's raw counter has yet to see it.
+        assert owner.observation_telemetry().raw_requests == int(let_callback_run)
+        await asyncio.sleep(0)
+        assert owner.observation_telemetry().raw_requests == 1
+        owner.arm()
+        if window_requests:
+            await tab.emit(_request_entry("in-window", "https://example.invalid/synthetic"))
+        assert owner.observation_telemetry().raw_requests == 1 + window_requests
+
+    (line,) = _observation_lines(caplog, "buffer crosscheck")
+    assert (
+        f"outcome=compared observer_raw={window_requests} buffer_requests={window_requests} "
+        "discrepancy=false " in line
+    )
+    assert "setup.invalid" not in line
+
+
 @pytest.mark.asyncio
 async def test_armed_marker_reports_ownership_axes_and_capture_skip(
     monkeypatch: pytest.MonkeyPatch,
@@ -712,8 +857,6 @@ async def test_raw_capture_handle_tokens_flow_into_marker_and_close_lines(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
-
     class FakeHandle:
         def __init__(self) -> None:
             self.opened = False
@@ -769,8 +912,6 @@ async def test_repeated_cancellation_releases_raw_handle_inside_guaranteed_clean
     # socket and receive task leaked per cancellation. The handle release now
     # lives inside the guaranteed coroutine; the evidence lines stay skippable
     # (guarantees win over lines).
-    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
-
     class ReleaseRecordingHandle:
         def __init__(self) -> None:
             self.opened = False
@@ -862,8 +1003,6 @@ async def test_child_cancelled_raw_close_stays_inside_the_cleanup_boundary(
     # Review round 2 F2 (close side): a child-originated CancelledError from
     # capture.close() must not propagate into the login flow — the raw summary
     # line degrades to a skip while every other cleanup step completes.
-    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
-
     class ChildCancelClosingHandle:
         def __init__(self) -> None:
             self.close_calls = 0

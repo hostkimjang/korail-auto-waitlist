@@ -244,20 +244,17 @@ async def _cleanup_observation(
     debugger_owned: bool,
     event_logger: LoginSubmissionWarningLogger,
     buffer_snapshot: _BufferSnapshotBox | None = None,
+    crosscheck_count: Callable[[], int] | None = None,
     capture: PydollRawNetworkCapture | None = None,
     raw_close_box: _RawCaptureCloseBox | None = None,
 ) -> None:
     owner.close()
     if buffer_snapshot is not None:
-        # Review round 1 D2: the cross-check slice is taken here — after the
-        # counters froze but before any teardown step can flip the vendor
-        # gate — and the bounded read keeps the cleanup guarantee intact.
+        # Snapshot before teardown flips the vendor gate. Freeze the callback
+        # count at this same boundary, not after the awaits for cleanup.
         await _snapshot_network_buffer(tab, buffer_snapshot)
-        # Review round 2 non-blocking: the observer side freezes at the same
-        # synchronous point; a dispatch landing between this read and the
-        # callback removal below can still move the live counter, and the
-        # cross-check line consumes this frozen value instead.
-        buffer_snapshot.observer_raw = owner.observation_telemetry().raw_requests
+        if crosscheck_count is not None:
+            buffer_snapshot.observer_raw = crosscheck_count()
     if capture is not None and raw_close_box is not None:
         # Review round 2 F1: the ONLY release point of the private CDP
         # handler. It lives inside this guaranteed coroutine so the
@@ -359,9 +356,8 @@ class _BufferSnapshotBox:
         # baseline point — a bounded-deque rollover replaces it even when
         # the start/end length comparison cannot see the shift.
         self.first: object | None = None
-        # Review round 2 non-blocking: the observer counter frozen at the
-        # same synchronous point as the buffer read (filled by
-        # _cleanup_observation, consumed by _close_instrumentation).
+        # Callback entries in the buffer slice's comparison interval, frozen
+        # at the closing snapshot (separate from the window telemetry total).
         self.observer_raw: int | None = None
 
 
@@ -469,14 +465,14 @@ def _buffer_boundary_unreliable(
 
     * the non-log baseline point — the first buffered entry object from the
       window-start snapshot; a deque shift replaces it even when lengths lie;
-    * start saturation against the vendor cap — any window traffic then
-      evicts, and the boundary is unknowable from lengths alone.
+    * saturation against the vendor cap — guard a full baseline, and a full
+      closing buffer if the baseline was empty and left no head to check.
     """
 
     if buffer_start_first is not None and (not logs or logs[0] is not buffer_start_first):
         return True
     cap = _vendor_network_log_cap()
-    return cap is not None and buffer_start >= cap
+    return cap is not None and (buffer_start >= cap or (buffer_start == 0 and len(logs) >= cap))
 
 
 async def _close_instrumentation(
@@ -592,6 +588,8 @@ async def observe_login_submission(
     capture: PydollRawNetworkCapture | None = None
     buffer_start: int | None = None
     buffer_start_first: object | None = None
+    baseline_entry_ids: set[int] = set()
+    crosscheck_requests = 0
     try:
         try:
             events = _submission_events()
@@ -612,6 +610,9 @@ async def observe_login_submission(
             )
 
             async def request_callback(event: dict[str, Any]) -> None:
+                nonlocal crosscheck_requests
+                if buffer_start is not None and id(event) not in baseline_entry_ids:
+                    crosscheck_requests += 1
                 owner.on_request_will_be_sent(
                     await _resolve_async_initiator(tab, event, event_logger)
                 )
@@ -624,10 +625,8 @@ async def observe_login_submission(
             )
             for event, callback in zip(events, callbacks, strict=True):
                 callback_ids.append(await tab.on(event, callback))
-            # Card t_f53ba897 instrumentation: open the unfiltered wire counter
-            # beside the owner observer, snapshot the vendor buffer start, then
-            # leave one armed marker. All three fail open and none can change
-            # the login verdict or the registration guarantees above.
+            # Parallel wire capture and buffer cross-check are evidence only.
+            # Neither changes listener ownership or the login verdict.
             try:
                 capture = open_raw_capture(tab)
                 raw_capture_token = "unavailable" if capture is None else await capture.open()
@@ -648,8 +647,15 @@ async def observe_login_submission(
                 )
                 baseline = await _network_buffer_baseline(tab)
                 if baseline is not None and baseline.logs is not None:
-                    buffer_start = len(baseline.logs)
+                    # pydoll buffers the dict before scheduling the callback.
+                    # A pre-baseline dict can reach the callback later; don't
+                    # count it against the post-baseline slice. The deque keeps
+                    # the entries alive as long as the rollover guard allows a
+                    # comparison; the observer needn't retain their payloads.
+                    baseline_entry_ids = {id(entry) for entry in baseline.logs}
                     buffer_start_first = baseline.first
+                    buffer_start = len(baseline.logs)
+                del baseline
             except Exception:  # noqa: BLE001 -- a lost marker must not break the observer.
                 pass
         except Exception:
@@ -673,6 +679,7 @@ async def observe_login_submission(
                 debugger_owned,
                 event_logger,
                 buffer_snapshot=buffer_snapshot,
+                crosscheck_count=lambda: crosscheck_requests,
                 capture=capture,
                 raw_close_box=raw_close_box,
             )

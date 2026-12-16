@@ -57,13 +57,16 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
   `outcome=auth_required`가 남는다. 이 기록은 로그인 검증 결과이지 저장 완료를 뜻하지 않는다
   (`provider_account_management/http.py:119~140`, `provider_account_management/login_verification.py:119~125`,
   `korail_sidecar/http.py:1001~1009`).
-- **공식 예매 목록을 조회할 때**는 정확한 경로(`/ticket/reservation/list`)에서 조회를 마쳤는지 확인한다.
-  조회에 쓴 세션이 여전히 활성 상태라면 목록이 비어 있어도 세션의 마지막 확인 시각과 사용 시각을
-  갱신한다. 별도 로그인 요청 없이
+- **공식 예매 목록**(`/ticket/reservation/list`)을 끝까지 읽어도 세션 확인 기록이 항상 남는 것은 아니다.
+  목록이 비어 있어도 세션을 확인할 수 있다. 반면 조건에 맞는 예매 내역이 중복돼 판단을 보류하면
+  이 기록은 남지 않는다. 결제 후 빈 목록을 읽고도 발권 여부를 확정하지 못해 판단을 보류한 경우도 마찬가지다.
+  최종 조회 결과에서 세션이 확인되고(내부 필드 `session_attested`가 참), 조회에 쓴 세션이 여전히
+  활성 상태일 때만 마지막 확인 시각과 사용 시각을 갱신한다. 이때
   `KORAIL session attested by official read source=korail-reservation-list`가 남는다.
-  기존 세션을 확인했다는 뜻이지 특정 예매를 찾았다는 뜻은 아니다. 예열할 때마다 목록을 조회하지도 않는다
-  (`pydoll/confirmation_reader.py:261~263, 287~289, 318~319`, `korail_pydoll_browser.py:607~618`,
-  `pydoll/auth_actor.py:686~700`).
+  별도 로그인 요청 없이 기존 세션을 확인했다는 뜻이지, 특정 예매를 찾았다는 뜻은 아니다.
+  예열할 때마다 목록을 조회하지는 않는다
+  (`pydoll/confirmation_reader.py:261~263, 286~344`, `reservations/provider_confirmation/korail.py:26, 57`,
+  `korail_pydoll_browser.py:607~614`, `pydoll/auth_actor.py:686~700`).
 
 ### 공식 세션 조회 결과와 로그인 단계
 

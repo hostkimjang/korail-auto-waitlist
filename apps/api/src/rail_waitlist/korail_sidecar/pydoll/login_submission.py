@@ -846,6 +846,27 @@ class LoginSubmissionSnapshot:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class LoginObservationTelemetry:
+    """Non-sensitive window counters for one observer lifetime (card t_f53ba897).
+
+    ``raw_requests`` counts every request-class event this observer was handed
+    while it existed, before any filter ran; the drop buckets attribute each
+    rejection to the first filter stage that refused it. ``accepted`` counts
+    recorded new requests and ``excluded_other`` counts ambiguous/expired/
+    re-noticed deliveries. The tuple never carries URLs, values or IDs, so it
+    is safe to log next to the closed diagnostics.
+    """
+
+    armed: bool = False
+    raw_requests: int = 0
+    accepted: int = 0
+    dropped_type: int = 0
+    dropped_host: int = 0
+    dropped_method: int = 0
+    excluded_other: int = 0
+
+
 def _event_params(event: object) -> Mapping[str, object] | None:
     if not isinstance(event, Mapping):
         return None
@@ -920,15 +941,38 @@ class PydollLoginSubmission:
         self._transport_failed_sequences: set[int] = set()
         self._group_revision = 0
         self._snapshot = LoginSubmissionSnapshot("missing")
+        # Window telemetry (card t_f53ba897): plain integers that outlive arm/
+        # close so the observation lines can be read after the verdict. They
+        # consume no clock ticks and never gate the login decision.
+        self._armed = False
+        self._telemetry_raw_requests = 0
+        self._telemetry_accepted = 0
+        self._telemetry_dropped_type = 0
+        self._telemetry_dropped_host = 0
+        self._telemetry_dropped_method = 0
+        self._telemetry_excluded_other = 0
 
     @property
     def group_revision(self) -> int:
         """Internal membership token; never include it in snapshots or diagnostics."""
         return self._group_revision
 
+    def observation_telemetry(self) -> LoginObservationTelemetry:
+        """Return the bounded counter snapshot for one observation line."""
+        return LoginObservationTelemetry(
+            armed=self._armed,
+            raw_requests=self._telemetry_raw_requests,
+            accepted=self._telemetry_accepted,
+            dropped_type=self._telemetry_dropped_type,
+            dropped_host=self._telemetry_dropped_host,
+            dropped_method=self._telemetry_dropped_method,
+            excluded_other=self._telemetry_excluded_other,
+        )
+
     def arm(self) -> None:
         if self._active:
             raise RuntimeError("login submission window is already armed")
+        self._armed = True
         self._requests.clear()
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
@@ -1126,28 +1170,36 @@ class PydollLoginSubmission:
         self._diagnostics = [replace(row, evidence_complete=False) for row in self._diagnostics]
 
     def on_request_will_be_sent(self, event: object) -> None:
+        # Telemetry first: the raw counter proves the observation window was
+        # listening even when every later filter stage refuses the event.
+        self._telemetry_raw_requests += 1
         if not self._accepting_events():
             return
         params = _event_params(event)
         if params is None or params.get("type") not in ("XHR", "Fetch"):
+            self._telemetry_dropped_type += 1
             return
         request = params.get("request")
         if not isinstance(request, Mapping) or not _official_origin(request.get("url")):
+            self._telemetry_dropped_host += 1
             return
         url = request.get("url")
         assert isinstance(url, str)
         path_family = _path_family(url)
         method = request.get("method")
         if method != "POST" and not (method == "GET" and path_family == "public_key"):
+            self._telemetry_dropped_method += 1
             return
         request_id = _request_id(params)
         if request_id is None:
             self._mark_diagnostics_incomplete()
             self._fail("ambiguous")
+            self._telemetry_excluded_other += 1
         elif request_id not in self._requests:
             if len(self._requests) >= self.MAX_REQUESTS:
                 self._mark_diagnostics_incomplete()
                 self._fail("ambiguous")
+                self._telemetry_excluded_other += 1
                 return
             initiator = _initiator_diagnostics(params.get("initiator"))
             payload_role, request_payload_shape = (
@@ -1191,9 +1243,11 @@ class PydollLoginSubmission:
             self._response_sizes[request_id] = None
             self._group_revision += 1
             self._refresh()
+            self._telemetry_accepted += 1
         elif params.get("redirectResponse") is not None:
             index = self._diagnostic_index(params)
             self._diagnostics[index] = replace(self._diagnostics[index], evidence_complete=False)
+            self._telemetry_excluded_other += 1
 
     def on_response_received(self, event: object) -> None:
         params = self._matching_event(event)

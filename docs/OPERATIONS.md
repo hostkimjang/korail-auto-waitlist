@@ -1756,6 +1756,44 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 저널은 별도 증거 전용 시계를 사용해 대기 루프용 주입 시계를 소모하지 않습니다. 실채증 결과로 ~29초 주기
 원인을 확정하는 판단은 배포 후 리드가 진행합니다.
 
+제출 실패 뒤 "요청이 애초에 나가지 않았는가, 나갔지만 관찰자 필터 밖인가"를 한 번의 로그로 가릴 수
+없도록 관측 공백을 메웁니다(카드 t_f53ba897, 계측 전용 — 제출 로직·재시도 정책·인증 판정을 바꾸지
+않으며 네 줄 모두 실패해도 관찰 보장과 정리 계약을 영향받지 않습니다(fail-open), INFO 수준입니다).
+증거 라인 4종이 추가됩니다:
+
+- `KORAIL login observation armed callbacks=... network_owned=... debugger_owned=... async_stack_owned=... window_seconds=... tz=... profile_mode=... raw_capture=...`
+  — 관찰자 등록이 성공한 시점에 한 줄 남습니다. 클릭 시점 기준 관찰이 열려 있었는지(소유권 축 3종과
+  함께), 실행 환경 모순축(`tz` 호스트 시간대 토큰, `profile_mode` 브라우저 프로파일 유형 토큰 —
+  `dedicated_auto`·`dedicated_manual`·`ephemeral`·`other`)를 남기고, 소유자 관찰자와 별개인 무필터
+  와이어 캡처(`raw_capture`)의 오픈 결과를 토큰으로 기록합니다(`armed`·`unavailable`·`connect_failed`·
+  `enable_failed`·`register_failed` 등). 원시 캡처는 같은 페이지 타깃에 대한 두 번째 CDP 연결로
+  `Network.requestWillBeSent`·`loadingFinished`·`loadingFailed` 세 이벤트만 세고, 탭에 CDP 주소 속성이
+  없거나 연결에 실패하면 위 토큰으로 강등될 뿐 등록을 실패시키지 않습니다.
+- `KORAIL login observation window flow=... result=... ticks=... probes=... duration_ms=... last_poll_state=... armed=... raw_requests=... accepted=... dropped_type=... dropped_host=... dropped_method=... excluded_other=...`
+  — 인증 대기 루프가 끝날 때(성공·실패·취소 경로 포함) 생존 카운터와 필터 드롭 요약을 한 줄로 남깁니다.
+  `ticks`·`probes`·`duration_ms`·`last_poll_state`는 관측 창 안에서 폴링과 공식 세션 프로브가 살아
+  있었음을 확인해 주고, 카운터는 옵저버가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
+  (타입→공식 오리진→메서드) 처리 결과입니다. `raw_requests`는 필터 게이트 이전 총계라 지각·만료 이벤트
+  차이도 드러납니다. 판별 규칙: 드롭 카운터가 0이 아닌 값이면 "나갔지만 필터 밖"(관측 공백)이고,
+  창이 생존했는데(`ticks` 양수) `raw_requests=0`이면 "와이어 무음"(핸들러 미발동·클릭 미스 계열
+  후보)입니다. `result`는 첫 토큰 우선이며 `deadline_reached`·`authenticated`·`auth_required`·
+  `aborted:<예외종류>` 값을 가집니다. 이 줄도 판정 기준을 대신하지 않는 채증입니다.
+- `KORAIL login observation raw capture outcome=... requests=... official_post=... completed=... latency_max_ms=... buckets=... buckets_truncated=...`
+  — 원시 와이어 캡처가 열린 경우에만 정리 시점에 남습니다. 무필터 총 요청 수, 공식 오리진 POST 수,
+  완료 응답 수, 최대 지연 밀리초(`-`는 미측정)와 엔드포인트 버킷 JSON(최대 24행)을 담습니다. 버킷 키는
+  (CDP 자원 타입, HTTP 메서드, 호스트, 개수) 토큰뿐이며 경로·query·헤더·본문·요청 식별자는 어떤 필드에도
+  남기지 않습니다. 캡처 핸들은 관찰이 취소되는 경로에서도 정리되고, 실패는 라인 자체의 토큰으로
+  강등됩니다(`outcome=not_started`·`closed_before_open` 등).
+- `KORAIL login observation buffer crosscheck outcome=... observer_raw=... buffer_requests=... discrepancy=... top=...`
+  — 정리 보장이 끝난 뒤 옵저버가 받은 요청 이벤트 수(`observer_raw`)와 pydoll 내부 요청 버퍼
+  (창 시작 시점 길이 이후 슬라이스)의 건수(`buffer_requests`)를 비교합니다. `outcome`은 `compared`·
+  `evicted`(버퍼가 상한보다 짧아져 슬라이스 불가)·`read_failed`·`unavailable`(버퍼 접근 불가)이고,
+  `discrepancy=true`는 두 카운트가 어긋났다는 불일치 신호입니다 — 종결 시점 미소 tail 차이는 시점 문제로
+  예상되며, 이 신호가 가르는 것은 와이어에는 요청이 있는데 관찰자가 0건 본 dispatch 사망 계열입니다.
+  `top`은 위와 같은 비민감 엔드포인트 버킷 JSON(최대 8행)입니다.
+
+창 시각은 페이지 로드 포렌식과 같은 증거 전용 시계를 쓰고 대기 루프의 주입 시계를 소모하지 않습니다.
+
 DynaPath 설치 상태는 자산 저널과 설치 프로브에서 각각 확인합니다. 아래 두 기록은 로그인 문제를 조사할
 때만 사용하며 인증 판정이나 재시도 간격에는 영향을 주지 않습니다. `x-dynapath-deferred`가 없다는 사실만으로
 래퍼 설치 여부나 로그인 실패를 판단하지 않습니다.

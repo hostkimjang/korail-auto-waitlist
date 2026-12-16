@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -12,6 +14,13 @@ from urllib.parse import urlsplit
 from ..browser_contracts import BrowserSourceUnavailable
 from .chromium_lifecycle import finish_owned_cleanup
 from .login_submission import PydollLoginSubmission
+from .login_submission_raw_capture import (
+    MAX_CROSSCHECK_ROWS,
+    PydollRawNetworkCapture,
+    aggregate_endpoint_buckets,
+    log_safe_token,
+    open_raw_capture,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +254,141 @@ async def _cleanup_observation(
             event_logger.warning("KORAIL login observation network cleanup failed")
 
 
+_PROFILE_MODE_TOKENS = frozenset({"ephemeral", "dedicated_auto", "dedicated_manual"})
+
+
+def _execution_axis_labels() -> tuple[str, str]:
+    """Return the sanitized (tz, profile-mode) axis pair for one attempt.
+
+    Card t_f53ba897 item ⑥: the contradiction axis between the operating host
+    (Asia/Seoul, dedicated profile) and lab reproductions (UTC, ephemeral).
+    Both labels come from this process' own environment; only whitelisted or
+    printable tokens are ever logged, never raw values.
+    """
+
+    tz_value = time.tzname[0] if time.tzname else ""
+    raw_mode = os.environ.get("KORAIL_BROWSER_PROFILE_MODE", "")
+    mode = raw_mode.strip().lower()
+    if not mode:
+        # Mirrors browser_profile_mode_setting()'s default without taking a
+        # lifecycle-owner import edge just to read a log label.
+        profile_token = "ephemeral"
+    elif mode in _PROFILE_MODE_TOKENS:
+        profile_token = mode
+    else:
+        profile_token = "other"
+    return log_safe_token(tz_value, 16), profile_token
+
+
+def _log_info(event_logger: object, message: str, *args: object) -> None:
+    """Emit one INFO observation line when the injected logger supports it.
+
+    The observer's contract type only promises ``warning``; the composition
+    root passes a real logging Logger. Probing for ``info`` keeps warning-only
+    fakes valid instead of failing an evidence line.
+    """
+
+    info = getattr(event_logger, "info", None)
+    if callable(info):
+        info(message, *args)
+
+
+async def _read_network_buffer_start(tab: LoginSubmissionObservationTab) -> int | None:
+    """Snapshot the pydoll request-buffer length at window start; None skips it."""
+
+    getter = getattr(tab, "get_network_logs", None)
+    if not callable(getter):
+        return None
+    try:
+        logs = await getter()
+    except Exception:  # noqa: BLE001 -- a missing buffer degrades the cross-check only.
+        return None
+    return len(logs) if isinstance(logs, list) else None
+
+
+async def _close_instrumentation(
+    tab: LoginSubmissionObservationTab,
+    owner: PydollLoginSubmission,
+    capture: PydollRawNetworkCapture | None,
+    buffer_start: int | None,
+    event_logger: LoginSubmissionWarningLogger,
+) -> None:
+    """Log the two closing evidence lines after guaranteed cleanup; never raises.
+
+    Runs only after ``finish_owned_cleanup`` returned, so listener removal and
+    ``owner.close()`` already froze the counters and the tab buffer. Every
+    failure degrades to a token on the line itself (fail-open instrumentation).
+    """
+
+    try:
+        if capture is not None:
+            try:
+                summary = await capture.close()
+                _log_info(
+                    event_logger,
+                    "KORAIL login observation raw capture outcome=%s requests=%d "
+                    "official_post=%d completed=%d latency_max_ms=%s buckets=%s "
+                    "buckets_truncated=%s",
+                    summary.outcome,
+                    summary.requests,
+                    summary.official_post,
+                    summary.completed,
+                    "-" if summary.latency_max_ms is None else str(summary.latency_max_ms),
+                    json.dumps(
+                        [dict(row) for row in summary.buckets],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    str(summary.truncated).lower(),
+                )
+            except Exception:  # noqa: BLE001 -- the raw summary is optional evidence.
+                pass
+        telemetry = owner.observation_telemetry()
+        outcome = "unavailable"
+        buffer_requests = 0
+        top_rows = "[]"
+        discrepancy = "-"
+        if buffer_start is not None:
+            getter = getattr(tab, "get_network_logs", None)
+            if callable(getter):
+                try:
+                    logs = await getter()
+                    if isinstance(logs, list):
+                        if len(logs) < buffer_start:
+                            # The bounded vendor deque evicted older entries.
+                            outcome = "evicted"
+                        else:
+                            outcome = "compared"
+                            total, rows, _truncated = aggregate_endpoint_buckets(
+                                logs[buffer_start:],
+                                max_rows=MAX_CROSSCHECK_ROWS,
+                            )
+                            buffer_requests = total
+                            top_rows = json.dumps(
+                                [dict(row) for row in rows],
+                                sort_keys=True,
+                                separators=(",", ":"),
+                            )
+                            # A small tail skew at close time is expected (the
+                            # buffer appends before callbacks run); the signal
+                            # is dispatch death, i.e. buffer>0 vs observer==0.
+                            discrepancy = str(total != telemetry.raw_requests).lower()
+                except Exception:  # noqa: BLE001 -- an unreadable buffer is a token too.
+                    outcome = "read_failed"
+        _log_info(
+            event_logger,
+            "KORAIL login observation buffer crosscheck outcome=%s observer_raw=%d "
+            "buffer_requests=%d discrepancy=%s top=%s",
+            outcome,
+            telemetry.raw_requests,
+            buffer_requests,
+            discrepancy,
+            top_rows,
+        )
+    except Exception:  # noqa: BLE001 -- instrumentation never changes the verdict.
+        pass
+
+
 @asynccontextmanager
 async def observe_login_submission(
     tab: LoginSubmissionObservationTab,
@@ -260,6 +404,8 @@ async def observe_login_submission(
     network_events_owned = False
     debugger_owned = False
     async_stack_owned = False
+    capture: PydollRawNetworkCapture | None = None
+    buffer_start: int | None = None
     try:
         try:
             events = _submission_events()
@@ -292,6 +438,31 @@ async def observe_login_submission(
             )
             for event, callback in zip(events, callbacks, strict=True):
                 callback_ids.append(await tab.on(event, callback))
+            # Card t_f53ba897 instrumentation: open the unfiltered wire counter
+            # beside the owner observer, snapshot the vendor buffer start, then
+            # leave one armed marker. All three fail open and none can change
+            # the login verdict or the registration guarantees above.
+            try:
+                capture = open_raw_capture(tab)
+                raw_capture_token = "unavailable" if capture is None else await capture.open()
+                tz_token, profile_token = _execution_axis_labels()
+                _log_info(
+                    event_logger,
+                    "KORAIL login observation armed callbacks=%d network_owned=%s "
+                    "debugger_owned=%s async_stack_owned=%s window_seconds=%.3g "
+                    "tz=%s profile_mode=%s raw_capture=%s",
+                    len(callback_ids),
+                    str(network_events_owned).lower(),
+                    str(debugger_owned).lower(),
+                    str(async_stack_owned).lower(),
+                    timeout_seconds,
+                    tz_token,
+                    profile_token,
+                    raw_capture_token,
+                )
+                buffer_start = await _read_network_buffer_start(tab)
+            except Exception:  # noqa: BLE001 -- a lost marker must not break the observer.
+                pass
         except Exception:
             raise BrowserSourceUnavailable("login_response") from None
         yield owner
@@ -307,3 +478,6 @@ async def observe_login_submission(
                 event_logger,
             )
         )
+        # Evidence lines run only after the cleanup guarantees returned; a
+        # re-raised cancellation skips them on purpose (guarantees win).
+        await _close_instrumentation(tab, owner, capture, buffer_start, event_logger)

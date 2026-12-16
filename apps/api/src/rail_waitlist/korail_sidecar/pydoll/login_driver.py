@@ -219,6 +219,47 @@ def _activation_response_outcome(response: object) -> str:
     return "failed"
 
 
+class _LoginObservationWindow:
+    """Bounded counters for one authentication-wait window (card t_f53ba897 ①).
+
+    Plain integers plus the caller's evidence clock: it never consumes the
+    driver's injected monotonic tick iterator that fixtures calibrate, and it
+    never gates a verdict. ``result`` is first-token-wins so the deadline path
+    keeps its own meaning even when the wait later raises or returns.
+    """
+
+    __slots__ = ("last_poll_state", "probes", "result", "started_at", "ticks")
+
+    def __init__(self, *, started_at: float) -> None:
+        self.started_at = started_at
+        self.ticks = 0
+        self.probes = 0
+        self.last_poll_state = "unpolled"
+        self.result = "in_progress"
+
+    def record_tick(self) -> None:
+        self.ticks += 1
+
+    def record_probe(self) -> None:
+        self.probes += 1
+
+    def record_poll_state(self, state: object) -> None:
+        if isinstance(state, str) and 0 < len(state) <= 32:
+            self.last_poll_state = state
+
+    def record_deadline_reached(self) -> None:
+        if self.result == "in_progress":
+            self.result = "deadline_reached"
+
+    def record_return(self, authenticated: bool) -> None:
+        if self.result == "in_progress":
+            self.result = "authenticated" if authenticated else "auth_required"
+
+    def record_abort(self, error: BaseException) -> None:
+        if self.result == "in_progress":
+            self.result = f"aborted:{type(error).__name__}"[:64]
+
+
 class PydollLoginDomDriver:
     """Own bounded login navigation, controls, and official session confirmation."""
 
@@ -1202,13 +1243,62 @@ class PydollLoginDomDriver:
         self,
         attempt: LoginAttemptState | None = None,
     ) -> bool:
+        # Card t_f53ba897 item ①: one bounded evidence line per authentication
+        # wait proves whether the observation window stayed alive (ticks,
+        # probes, duration) and how the owner filter treated every request
+        # class event it was handed. Evidence only: no verdict reads it.
+        window = _LoginObservationWindow(started_at=self._evidence_monotonic())
+        try:
+            authenticated = await self._wait_for_login_authentication_attempt(
+                attempt or _LocalLoginAttemptState(),
+                window,
+            )
+            window.record_return(authenticated)
+            return authenticated
+        except BaseException as error:
+            window.record_abort(error)
+            raise
+        finally:
+            self._log_observation_window(window)
+
+    def _log_observation_window(self, window: _LoginObservationWindow) -> None:
+        """Emit the window evidence line; fail open like all instrumentation."""
+        try:
+            owner = self._submission
+            telemetry = owner.observation_telemetry() if owner is not None else None
+            self._event_logger.info(
+                "KORAIL login observation window flow=%s result=%s ticks=%d probes=%d "
+                "duration_ms=%d last_poll_state=%s armed=%s raw_requests=%d accepted=%d "
+                "dropped_type=%d dropped_host=%d dropped_method=%d excluded_other=%d",
+                _pacing.current_submission_purpose(),
+                window.result,
+                window.ticks,
+                window.probes,
+                max(0, int((self._evidence_monotonic() - window.started_at) * 1000)),
+                window.last_poll_state,
+                str(telemetry.armed).lower() if telemetry is not None else "false",
+                telemetry.raw_requests if telemetry is not None else 0,
+                telemetry.accepted if telemetry is not None else 0,
+                telemetry.dropped_type if telemetry is not None else 0,
+                telemetry.dropped_host if telemetry is not None else 0,
+                telemetry.dropped_method if telemetry is not None else 0,
+                telemetry.excluded_other if telemetry is not None else 0,
+            )
+        except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
+            pass
+
+    async def _wait_for_login_authentication_attempt(
+        self,
+        attempt: LoginAttemptState,
+        window: _LoginObservationWindow,
+    ) -> bool:
         submitted_at = self._monotonic()
         deadline = submitted_at + self._timeout_seconds
-        attempt = attempt or _LocalLoginAttemptState()
         official_session_unavailable = False
         probe_owner: _submission_owner.PydollLoginSubmission | None = None
         probe_revision: int | None = None
         while self._monotonic() < deadline:
+            window.record_tick()
             snapshot = await self._observed_login_step("login_result_snapshot", self._snapshot())
             observed_submission = self._submission
             submission = observed_submission.snapshot() if observed_submission is not None else None
@@ -1217,6 +1307,7 @@ class PydollLoginDomDriver:
                 if observed_submission is not None
                 else "blocked"
             )
+            window.record_poll_state(submission.state if submission is not None else "no_owner")
             try:
                 self._response_safety_guard(snapshot, "authenticate")
             except _BrowserProviderUnavailable as error:
@@ -1273,6 +1364,7 @@ class PydollLoginDomDriver:
                     await self._sleep(0.1)
                     continue
                 attempt.post_submit_check_attempted = True
+                window.record_probe()
                 try:
                     probe_authenticated = bool(
                         await self._observed_login_step(
@@ -1303,6 +1395,7 @@ class PydollLoginDomDriver:
                 return True
             if not attempt.post_submit_check_attempted:
                 attempt.post_submit_check_attempted = True
+                window.record_probe()
                 try:
                     probe_authenticated = bool(
                         await self._observed_login_step(
@@ -1352,6 +1445,7 @@ class PydollLoginDomDriver:
                 ):
                     return True
             await self._sleep(0.1)
+        window.record_deadline_reached()
         self._event_logger.info("KORAIL login session marker stage=login_page present=false")
         submission = self._submission.snapshot() if self._submission is not None else None
         if (

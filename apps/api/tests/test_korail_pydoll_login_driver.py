@@ -3041,3 +3041,136 @@ async def test_failed_prewarm_keeps_dispatch_fact_across_observer_cleanup(monkey
     assert tab.callbacks == {}
     assert submit.await_count == (0 if stage == "before_click" else 1)
     assert attempt.submission_dispatched is (stage != "before_click")
+
+
+# --- card t_f53ba897: observation-window evidence lines ----------------------
+
+
+def _window_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login observation window" in row.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_window_line_separates_filter_drops_from_silent_wire(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Same harness twice; only the wire differs. Scenario A proves the single
+    # log line exposes out-of-filter drops (filter gap), scenario B proves the
+    # zero counters expose a silent wire (dispatch death) — the H1/H2 split the
+    # card requires without forensic hand work.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        tab.request("drop-type", url="https://www.korail.com/style.css", resource_type="Script")
+        tab.request("drop-host", url="https://cdn.korail.com/bundle.js", resource_type="XHR")
+        tab.request(
+            "drop-method",
+            url="https://www.korail.com/some-other-path",
+            method="GET",
+            resource_type="XHR",
+        )
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+    with pytest.raises(BrowserSourceUnavailable):
+        await session.ensure_authenticated(_credential())
+    lines = _window_lines(caplog)
+    assert len(lines) == 1
+    line = lines[0]
+    assert "result=deadline_reached" in line
+    assert "ticks=1" in line
+    assert "armed=true" in line
+    assert "raw_requests=3" in line
+    assert "accepted=0" in line
+    assert "dropped_type=1" in line
+    assert "dropped_host=1" in line
+    assert "dropped_method=1" in line
+    assert "excluded_other=0" in line
+    assert "last_poll_state=missing" in line
+    assert "flow=" in line
+
+
+@pytest.mark.asyncio
+async def test_window_line_reads_silent_wire_as_zero_drop_count(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, _tab, _submit = prepare_observed_login(monkeypatch)
+    caplog.set_level("INFO")
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+    with pytest.raises(BrowserSourceUnavailable):
+        await session.ensure_authenticated(_credential())
+    line = _window_lines(caplog)[0]
+    assert "result=deadline_reached" in line
+    assert "armed=true" in line
+    for field in (
+        "raw_requests=0",
+        "accepted=0",
+        "dropped_type=0",
+        "dropped_host=0",
+        "dropped_method=0",
+        "excluded_other=0",
+    ):
+        assert field in line
+
+
+@pytest.mark.asyncio
+async def test_window_line_counts_probes_and_keeps_terminal_behavior(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The completed-but-rejected flow must still return False and keep its
+    # terminal observation line while the window line adds probes/poll state.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        url = "https://www.korail.com/ebizweb/common/loginProcess?fixture-query"
+        tab.request("fixture-request-id", url=url, post_data=_login_post_data())
+        tab.response(
+            200,
+            request_id="fixture-request-id",
+            url=url,
+            mime="application/json",
+        )
+        tab.finish("fixture-request-id")
+        tab.response_bodies["fixture-request-id"] = {
+            "result": {
+                "body": json.dumps({"strResult": "FAIL", "h_msg_cd": "fixture-code"}),
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    result = await session.ensure_authenticated(_credential())
+
+    assert result is False
+    line = _window_lines(caplog)[0]
+    assert "result=deadline_reached" in line
+    assert "ticks=1" in line
+    assert "probes=1" in line
+    assert "accepted=1" in line
+    assert "last_poll_state=completed" in line
+    terminals = [
+        row.getMessage()
+        for row in caplog.records
+        if "login submission terminal observation" in row.getMessage()
+    ]
+    assert len(terminals) == 1
+    assert "outcome=auth_required" in terminals[0]

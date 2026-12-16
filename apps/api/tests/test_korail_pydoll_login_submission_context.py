@@ -422,3 +422,231 @@ def test_module_import_does_not_load_optional_pydoll_runtime() -> None:
     )
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, check=False)
     assert result.returncode == 0, result.stderr.decode()
+
+
+# --- card t_f53ba897: armed marker + closing evidence lines -------------------
+
+
+class _BufferedTab(Tab):
+    """A tab with a fabricable vendor request buffer for the cross-check line."""
+
+    def __init__(self, *, enabled: bool = False) -> None:
+        super().__init__(enabled=enabled)
+        self.buffer: list[dict[str, Any]] = []
+
+    async def get_network_logs(self) -> list[dict[str, Any]]:
+        return self.buffer
+
+
+def _observation_lines(caplog: pytest.LogCaptureFixture, marker: str) -> list[str]:
+    return [
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login observation" in row.getMessage() and marker in row.getMessage()
+    ]
+
+
+def _request_entry(request_id: str, url: str) -> dict[str, Any]:
+    return {
+        "method": "Network.requestWillBeSent",
+        "params": {
+            "requestId": request_id,
+            "type": "XHR",
+            "request": {"method": "POST", "url": url},
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_armed_marker_reports_ownership_axes_and_capture_skip(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A tab without CDP addressing must degrade the wire capture to a token,
+    # never fail the observer registration.
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    caplog.set_level("INFO")
+    tab = Tab()
+    async with observe_login_submission(tab, 10):
+        pass
+    lines = _observation_lines(caplog, "armed")
+    assert len(lines) == 1
+    assert "callbacks=4" in lines[0]
+    assert "network_owned=true" in lines[0]
+    assert "debugger_owned=true" in lines[0]
+    assert "async_stack_owned=true" in lines[0]
+    assert "window_seconds=10" in lines[0]
+    assert "tz=" in lines[0]
+    assert "profile_mode=ephemeral" in lines[0]
+    assert "raw_capture=unavailable" in lines[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env_value", "expected_token"),
+    [
+        ("dedicated_auto", "dedicated_auto"),
+        ("DEDICATED_MANUAL", "dedicated_manual"),
+        ("weird value!", "other"),
+    ],
+)
+async def test_armed_marker_records_profile_mode_axis(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    env_value: str,
+    expected_token: str,
+) -> None:
+    # Card item ⑥: the operating host runs dedicated profiles while lab reruns
+    # use ephemeral ones; the mode axis must be readable from the marker alone.
+    monkeypatch.setenv("KORAIL_BROWSER_PROFILE_MODE", env_value)
+    caplog.set_level("INFO")
+    async with observe_login_submission(Tab(), 10):
+        pass
+    assert any(
+        f"profile_mode={expected_token}" in line for line in _observation_lines(caplog, "armed")
+    )
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_compares_observer_counters_with_vendor_buffer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    tab = _BufferedTab()
+    async with observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    "requestId": "r1",
+                    "type": "XHR",
+                    "request": {"method": "POST", "url": "https://www.korail.com/opaque"},
+                }
+            },
+        )
+        tab.buffer.append(_request_entry("r1", "https://www.korail.com/opaque"))
+    lines = _observation_lines(caplog, "buffer crosscheck")
+    assert len(lines) == 1
+    assert "outcome=compared" in lines[0]
+    assert "observer_raw=1" in lines[0]
+    assert "buffer_requests=1" in lines[0]
+    assert "discrepancy=false" in lines[0]
+    # Non-sensitive tokens only: no URL material leaves the observer.
+    assert "opaque" not in lines[0]
+    assert "www.korail.com" in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_signals_discrepancy_when_counts_diverge(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    tab = _BufferedTab()
+    async with observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    "requestId": "r1",
+                    "type": "XHR",
+                    "request": {"method": "POST", "url": "https://www.korail.com/opaque"},
+                }
+            },
+        )
+        # Two wire events arrived, but the owner filter dropped one: the exact
+        # contradiction signature the card must expose in a single log line.
+        tab.buffer.append(_request_entry("r1", "https://www.korail.com/opaque"))
+        tab.buffer.append(_request_entry("r2", "https://cdn.korail.com/bundle.js"))
+    line = _observation_lines(caplog, "buffer crosscheck")[0]
+    assert "observer_raw=1" in line
+    assert "buffer_requests=2" in line
+    assert "discrepancy=true" in line
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_reports_evicted_buffer_and_unavailable_fallbacks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    tab = _BufferedTab()
+    tab.buffer.extend(
+        [_request_entry(f"old{index}", f"https://cdn.korail.com/a{index}.js") for index in range(3)]
+    )
+    async with observe_login_submission(tab, 10):
+        # The bounded vendor deque shrank below the window-start snapshot.
+        tab.buffer[:] = tab.buffer[:1]
+    assert any(
+        "outcome=evicted" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+
+    caplog.clear()
+    async with observe_login_submission(Tab(), 10):
+        pass
+    assert any(
+        "outcome=unavailable" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+
+
+@pytest.mark.asyncio
+async def test_registration_failure_still_leaves_unavailable_crosscheck_without_raw_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    tab = Tab()
+    tab.fail_on = 1
+    with pytest.raises(BrowserSourceUnavailable):
+        async with observe_login_submission(tab, 10):
+            pass
+    assert any(
+        "outcome=unavailable" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+    assert not _observation_lines(caplog, "raw capture")
+
+
+@pytest.mark.asyncio
+async def test_raw_capture_handle_tokens_flow_into_marker_and_close_lines(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
+
+    class FakeHandle:
+        def __init__(self) -> None:
+            self.opened = False
+            self.closed = False
+
+        async def open(self) -> str:
+            self.opened = True
+            return "armed"
+
+        async def close(self) -> RawCaptureSummary:
+            self.closed = True
+            return RawCaptureSummary(
+                outcome="armed",
+                requests=5,
+                official_post=1,
+                completed=4,
+                latency_max_ms=250,
+                buckets=({"type": "XHR", "method": "POST", "host": "www.korail.com", "count": 1},),
+                truncated=False,
+            )
+
+    handle = FakeHandle()
+    monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: handle)
+    caplog.set_level("INFO")
+    async with observe_login_submission(Tab(), 10):
+        pass
+    assert handle.opened is True
+    assert handle.closed is True
+    assert any("raw_capture=armed" in line for line in _observation_lines(caplog, "armed"))
+    raw_lines = _observation_lines(caplog, "raw capture")
+    assert len(raw_lines) == 1
+    assert "outcome=armed" in raw_lines[0]
+    assert "requests=5" in raw_lines[0]
+    assert "official_post=1" in raw_lines[0]
+    assert "completed=4" in raw_lines[0]
+    assert "latency_max_ms=250" in raw_lines[0]
+    assert "buckets_truncated=false" in raw_lines[0]
+    assert '"host":"www.korail.com"' in raw_lines[0]

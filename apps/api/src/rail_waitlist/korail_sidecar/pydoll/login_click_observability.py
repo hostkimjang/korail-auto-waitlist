@@ -23,10 +23,12 @@ from collections.abc import Mapping
 __all__ = (
     "CLICK_TARGET_PROBE_SCRIPT",
     "CLICK_TARGET_PROBE_TIMEOUT_SECONDS",
+    "CLICK_TARGET_REAIM_BUDGET_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS",
     "POST_CLICK_DOM_SNAPSHOT_SCRIPT",
     "POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS",
+    "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
     "parse_click_target_probe",
     "parse_post_click_dom_snapshot",
     "sanitize_log_token",
@@ -35,6 +37,24 @@ __all__ = (
 # One evaluate round trip; a hung probe degrades to the unavailable marker
 # instead of stalling the click dispatch that follows it.
 CLICK_TARGET_PROBE_TIMEOUT_SECONDS = 2.0
+
+# Card t_e12aa556 (review round 3, defect ①): every ADDITIONAL observation call
+# of one re-aim (the fresh bounds read, the hover dispatch) is capped too, so a
+# hung renderer cannot hold the original click behind observation alone. Expiry
+# reuses the existing fail-open tokens (``bounds_error``/``dispatch_error`` keep
+# the press at the original point). These two calls ride the vendor/injected
+# channel without owning their command dict: a registration cancelled mid-wait
+# stays reclaimed by the late reply or connection teardown instead of the
+# surgical cleanup the probe evaluate gets — bounded either way, and the probe
+# accumulation contract (zero residue across repeated misses) is unaffected.
+CLICK_TARGET_REAIM_BUDGET_SECONDS = 2.0
+
+# Card t_e12aa556 (review round 3, defect ②): per-field caller-side cap for the
+# passive pre-click value attestation. The vendor response wait can reach ~60s
+# per command, so two serial field reads without a cap could hold the click for
+# minutes while a field evaluation stalls. Expiry demotes the field to
+# ``result=error`` (never ``cleared``) and the click still dispatches.
+PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS = 2.0
 
 # Delay between the click dispatch and the post-click snapshot. Small enough to
 # stay far inside the owner's response window, large enough for an SPA to have

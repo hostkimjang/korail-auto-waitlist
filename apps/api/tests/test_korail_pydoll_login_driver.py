@@ -14,6 +14,8 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, call
 
 import pytest
+from pydoll.connection.connection_handler import ConnectionHandler
+from pydoll.elements.web_element import WebElement
 
 import rail_waitlist.korail_pydoll_auth_actor as auth_actor_module
 import rail_waitlist.korail_pydoll_auth_contracts as auth_contracts_module
@@ -396,6 +398,12 @@ def prepare_observed_login(
         clear=AsyncMock(),
         type_text=AsyncMock(),
         execute_script=AsyncMock(return_value={"result": {"result": {"value": True}}}),
+        # Card t_e12aa556: the passive pre-click read rides the cleanup-safe
+        # raw route; the fixture serves the same True shells there so default
+        # fixture flows keep reading ``preserved`` after the route switch.
+        _object_id="fixture-field",
+        _resolve_routing=lambda: (None, None),
+        _execute_command=AsyncMock(return_value={"result": {"result": {"value": True}}}),
     )
     submit = AsyncMock()
     monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
@@ -3458,6 +3466,14 @@ async def test_pre_click_attestation_cleared_is_recorded_and_click_still_dispatc
                 _attestation_shell(True),  # password clear gate
                 _attestation_shell(True),  # identity attestation
                 _attestation_shell(True),  # password attestation
+            ]
+        ),
+        # Card t_e12aa556: the passive re-attestation reads ride the raw route;
+        # the shells below are what those reads consume.
+        _object_id="fixture-field",
+        _resolve_routing=lambda: (None, None),
+        _execute_command=AsyncMock(
+            side_effect=[
                 _attestation_shell(True),  # pre-click re-attestation: identity kept
                 _attestation_shell(False),  # pre-click re-attestation: password cleared
             ]
@@ -3496,6 +3512,14 @@ async def test_pre_click_attestation_error_is_recorded_and_click_still_dispatche
                 _attestation_shell(True),  # password clear gate
                 _attestation_shell(True),  # identity attestation
                 _attestation_shell(True),  # password attestation
+            ]
+        ),
+        # Card t_e12aa556: the evaluation-error reading arrives through the raw
+        # route the passive reader now owns.
+        _object_id="fixture-field",
+        _resolve_routing=lambda: (None, None),
+        _execute_command=AsyncMock(
+            side_effect=[
                 RuntimeError("reload destroyed the context"),  # re-attestation error
                 _attestation_shell(True),  # password re-attestation still runs
             ]
@@ -3772,7 +3796,6 @@ async def test_cancelled_observation_removes_only_its_pydoll_pending_command(
     termination: str,
 ) -> None:
     from pydoll.browser.tab import Tab
-    from pydoll.connection.connection_handler import ConnectionHandler
 
     gate_on = observation == "screenshot"
     if gate_on:
@@ -3844,3 +3867,125 @@ async def test_cancelled_observation_removes_only_its_pydoll_pending_command(
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+# --- card t_e12aa556 (defect ②): the passive pre-click re-attestation gets a
+# caller-side budget cap and stops reading CDP error envelopes as ``cleared``
+# ---
+# Review round 3: pydoll passes error responses through without raising, so an
+# error envelope fell into the reader's not-True branch and was recorded as
+# ``cleared`` — H-C evidence that never ran a comparison. And with no caller
+# cap, two serial field reads inherited the vendor's ~60s response wait each;
+# a stalled field evaluation kept the click waiting minutes past the attempt
+# budget (no re-attestation return, no second field evaluation). The fixed
+# reader owns the compare: strict verdicts (``cleared`` only for an evaluated
+# false), a per-field cap, and the cleanup-safe observation boundary.
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_cdp_error_envelope_is_not_cleared(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    error_envelope = {"id": 7, "error": {"code": -32000, "message": "Execution was destroyed"}}
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(
+            side_effect=[
+                _attestation_shell(True),  # identity clear gate
+                _attestation_shell(True),  # password clear gate
+                _attestation_shell(True),  # identity attestation
+                _attestation_shell(True),  # password attestation
+                error_envelope,  # legacy route: pre-click re-attestation identity
+                _attestation_shell(True),  # legacy route: password re-attestation
+            ]
+        ),
+        _object_id="fixture-field",
+        _resolve_routing=lambda: (None, None),
+        _execute_command=AsyncMock(side_effect=[error_envelope, _attestation_shell(True)]),
+    )
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    # The protocol failure reads as ``error`` — never as the H-C token.
+    assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
+    assert not any("field=identity result=cleared" in message for message in attestations)
+    # The next field still evaluates: one degraded read never skips the other.
+    assert (
+        "KORAIL login pre-click value attestation field=password result=preserved" in attestations
+    )
+    submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_budget_caps_hung_renderer_and_submits_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    handler = ConnectionHandler()
+    manager = handler._command_manager
+    handler._ensure_active_connection = AsyncMock()
+
+    async def silent_send(message: str) -> None:
+        return None  # the renderer stops answering: nothing ever resolves.
+
+    handler._ws_connection = SimpleNamespace(send=silent_send)
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver."
+        "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
+        0.05,
+        raising=False,
+    )
+
+    gate_shells = [_attestation_shell(True)] * 4
+    script_reads = 0
+
+    async def renderer_goes_silent(*args: object, **kwargs: object) -> object:
+        nonlocal script_reads
+        script_reads += 1
+        if script_reads <= len(gate_shells):
+            return gate_shells[script_reads - 1]
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable: the renderer never answers again")
+
+    control = SimpleNamespace(
+        clear=AsyncMock(), type_text=AsyncMock(), execute_script=renderer_goes_silent
+    )
+    control._object_id = "hung-field"
+    control._resolve_routing = lambda: (handler, None)
+    # The real vendor element route: registration + send + 60s response wait,
+    # exactly the chain a hung renderer stalls.
+    control._execute_command = lambda command: WebElement._execute_command(control, command)
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    async def bounded_submit() -> bool:
+        async with asyncio.timeout(5.0):  # safety net: unfixed code hangs here.
+            return await session._submit_login_form(_credential())
+
+    assert await bounded_submit() is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    # Both fields degrade to ``error`` inside their caps; neither holds the click.
+    assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
+    assert "KORAIL login pre-click value attestation field=password result=error" in attestations
+    # The cleanup boundary removed each timed-out read's own registration.
+    assert manager._pending_commands == {}
+    # Observation never refuses the submission: exactly one click dispatches.
+    submit.assert_awaited_once()

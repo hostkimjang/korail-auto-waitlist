@@ -69,6 +69,9 @@ class CredentialFieldModel:
         self.value = ""
         self.events = events
         self.label = label
+        # Card t_e12aa556: the observation boundary routes the passive
+        # pre-click re-attestation through this raw capability contract.
+        self._object_id = f"scripted-field-{label}"
         self.type_calls = 0
         self.clear_calls = 0
         self.attestations: list[bool] = []
@@ -136,6 +139,21 @@ class CredentialFieldModel:
         self.attestations.append(valid)
         self.events.append(f"attest:{self.label}")
         return {"result": {"result": {"value": valid}}}
+
+    def _resolve_routing(self) -> tuple[None, None]:
+        return (None, None)
+
+    async def _execute_command(self, command: dict[str, object]) -> dict[str, object]:
+        # Card t_e12aa556: the passive pre-click re-attestation rides the
+        # cleanup-safe raw route; delegating into the SAME scripted responder
+        # keeps the recorded attestation order and verdicts byte-identical to
+        # the vendor wrapper path these tests were written against.
+        params = command["params"]
+        assert isinstance(params, dict)
+        declaration = params["functionDeclaration"]
+        arguments = params["arguments"]
+        assert isinstance(declaration, str) and isinstance(arguments, list)
+        return await self.execute_script(declaration, arguments=arguments, return_by_value=True)
 
 
 class ActivationTab:

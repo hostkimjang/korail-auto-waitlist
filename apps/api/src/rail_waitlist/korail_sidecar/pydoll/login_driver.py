@@ -19,6 +19,7 @@ from ..browser_contracts import (
 )
 from ..browser_service_availability import BrowserProviderUnavailable as _BrowserProviderUnavailable
 from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from . import login_observation_cdp as _observation_cdp
 from . import login_page_forensics as _page_forensics
 from . import login_submission as _submission_owner
 from . import login_submission_pacing as _pacing
@@ -34,6 +35,7 @@ from .login_click_observability import (
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
     POST_CLICK_DOM_SNAPSHOT_TIMEOUT_MS,
+    PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS,
     parse_post_click_dom_snapshot,
 )
 from .login_failure_layer import classify_login_failure_layer, pydoll_login_error_layer
@@ -88,6 +90,25 @@ MAIN_PAGE_DWELL_MIN_SECONDS = 8.0
 MAIN_PAGE_DWELL_MAX_SECONDS = 20.0
 PRE_SUBMIT_DWELL_MIN_SECONDS = 10.0
 PRE_SUBMIT_DWELL_MAX_SECONDS = 40.0
+
+# Card t_e12aa556 (defect ②): the one value-comparing evaluate script shared by
+# the rejecting gate and the passive pre-click re-attestation read. The text is
+# byte-identical to the gate's original literal — both readers run the same
+# comparison; the fix changes how the passive verdict is parsed, not what it
+# compares.
+_INPUT_VALUE_ATTESTATION_SCRIPT = """function(selector, expected) {
+                      const visible = e => {
+                        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
+                        return r.width > 0 && r.height > 0 && s.display !== 'none'
+                          && s.visibility !== 'hidden';
+                      };
+                      const panels = [...document.querySelectorAll(
+                        '.tabPage.active[role=tabpanel]')].filter(visible);
+                      const inputs = panels.length === 1
+                        ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
+                      return inputs.length === 1 && inputs[0] === this && this.isConnected
+                        && !this.disabled && !this.readOnly && this.value === expected;
+                    }"""
 
 
 class LoginAttemptState(Protocol):
@@ -1115,20 +1136,34 @@ class PydollLoginDomDriver:
         item 3 these ``capture=False`` reads leave the rejecting gate's forensic
         slot untouched, so a later unrelated failure observation cannot quote an
         input stage that never gated anything.
+
+        Card t_e12aa556 (review round 3, defect ②) tightened the passive read
+        without changing its vocabulary: the verdict comes from an envelope-
+        aware reader (``_passive_value_attestation``) that separates protocol
+        failures into ``result=error`` — pydoll passes error responses through
+        without raising, so the old bool-only reader logged CDP errors as
+        ``cleared``, misattributing H-C evidence that never ran its comparison
+        — and each field read runs under a caller-side cap
+        (``PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS``) instead of inheriting
+        the vendor's ~60s response wait. ``cleared`` again means exactly one
+        thing: the comparison ran and was false.
         """
 
         for field, control, selector, expected in (
             ("identity", login_id, identity_selector, credential.login_id),
             ("password", password_element, password_selector, credential.password),
         ):
+            # Card t_e12aa556 (defect ②): per-field caller-side cap. The vendor
+            # response wait can reach ~60s per command, so two serial reads
+            # could hold the click for minutes while a field evaluation stalls.
+            # Expiry lands as TimeoutError in the handler below — the
+            # observation boundary has already removed this read's own
+            # registration by then — and the field demotes to ``error``.
             try:
-                preserved = await self._attest_input_value(
-                    control,
-                    selector,
-                    expected,
-                    "pre_click_value_attestation",
-                    capture=False,
-                )
+                async with asyncio.timeout(
+                    min(PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS, self._timeout_seconds)
+                ):
+                    verdict = await self._passive_value_attestation(control, selector, expected)
             except Exception:  # noqa: BLE001 -- observation never refuses the submission.
                 self._event_logger.info(
                     "KORAIL login pre-click value attestation field=%s result=error",
@@ -1138,8 +1173,54 @@ class PydollLoginDomDriver:
             self._event_logger.info(
                 "KORAIL login pre-click value attestation field=%s result=%s",
                 field,
-                "preserved" if preserved else "cleared",
+                verdict,
             )
+
+    async def _passive_value_attestation(self, control: Any, selector: str, expected: str) -> str:
+        """One bounded, envelope-aware value comparison for the passive read.
+
+        Returns a closed verdict token — never the value: ``preserved`` (the
+        comparison ran and was true), ``cleared`` (the comparison ran and was
+        false; the only reading that counts as H-C evidence), or ``error``
+        (evaluation failed or was unreadable: CDP error envelope, budget
+        timeout, missing handle, unexpected shape). Review round 3 (defect ②):
+        the rejecting gate keeps its own byte-identical reader
+        (``_attest_input_value``) — this method exists so the passive read can
+        be strict without touching the gate's forensic failure-mode mapping.
+        The command rides the cancellation-safe observation boundary (same
+        cleanup contract as the click probe), so a capped or externally
+        cancelled read removes its own CDP registration and leaves siblings
+        and late replies alone.
+        """
+
+        object_id = getattr(control, "_object_id", None)
+        command_port = getattr(control, "_execute_command", None)
+        if not isinstance(object_id, str) or not callable(command_port):
+            # Element without the observation route: fail the read toward
+            # ``error`` — never toward the H-C token.
+            return "error"
+        result = await _observation_cdp.execute_observation_command(
+            control,
+            {
+                "method": "Runtime.callFunctionOn",
+                "params": {
+                    "functionDeclaration": _INPUT_VALUE_ATTESTATION_SCRIPT,
+                    "objectId": object_id,
+                    "arguments": [{"value": selector}, {"value": expected}],
+                    "returnByValue": True,
+                },
+            },
+        )
+        if isinstance(result, Mapping) and "error" in result:
+            return "error"
+        outer = result.get("result") if isinstance(result, Mapping) else None
+        inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
+        value = inner.get("value") if isinstance(inner, Mapping) else None
+        if value is True:
+            return "preserved"
+        if value is False:
+            return "cleared"
+        return "error"
 
     async def _observe_post_click_dom_snapshot(self) -> None:
         """Card t_6af54778 (P0-3): one post-click DOM state marker.
@@ -1230,19 +1311,7 @@ class PydollLoginDomDriver:
             result = await self._port._login_step(
                 stage,
                 control.execute_script(
-                    """function(selector, expected) {
-                      const visible = e => {
-                        const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-                        return r.width > 0 && r.height > 0 && s.display !== 'none'
-                          && s.visibility !== 'hidden';
-                      };
-                      const panels = [...document.querySelectorAll(
-                        '.tabPage.active[role=tabpanel]')].filter(visible);
-                      const inputs = panels.length === 1
-                        ? [...panels[0].querySelectorAll(selector)].filter(visible) : [];
-                      return inputs.length === 1 && inputs[0] === this && this.isConnected
-                        && !this.disabled && !this.readOnly && this.value === expected;
-                    }""",
+                    _INPUT_VALUE_ATTESTATION_SCRIPT,
                     arguments=[{"value": selector}, {"value": expected}],
                     return_by_value=True,
                 ),

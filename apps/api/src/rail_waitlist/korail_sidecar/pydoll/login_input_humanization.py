@@ -43,8 +43,10 @@ from typing import Any
 from .login_click_observability import (
     CLICK_TARGET_PROBE_SCRIPT,
     CLICK_TARGET_PROBE_TIMEOUT_SECONDS,
+    CLICK_TARGET_REAIM_BUDGET_SECONDS,
     parse_click_target_probe,
 )
+from .login_observation_cdp import execute_observation_command
 
 __all__ = (
     "HumanizedCredentialLoginInput",
@@ -370,13 +372,21 @@ class HumanizedCredentialLoginInput:
         (missing boundary, evaluation error, timeout) never fails the login.
         """
 
-        script_boundary = getattr(element, "execute_script", None)
-        if not callable(script_boundary):
+        # Card t_e12aa556 (defect ①): the probe evaluates through the
+        # cancel-safe observation boundary in ``_probe_click_target`` below, so
+        # the element capability contract is that raw route — an object id plus
+        # a command port — not the vendor's execute_script wrapper. Skip tokens
+        # are unchanged: an element without the boundary stays unprobeable and
+        # the click still proceeds.
+        if not (
+            isinstance(getattr(element, "_object_id", None), str)
+            and callable(getattr(element, "_execute_command", None))
+        ):
             self._event_logger.info(
                 "KORAIL login click target probe skipped reason=no_script_boundary"
             )
             return target
-        first = await self._probe_click_target(script_boundary, target)
+        first = await self._probe_click_target(element, target)
         if first is not None and first[0] == "hit":
             self._event_logger.info("KORAIL login click target check result=hit attempt=1")
             return target
@@ -392,18 +402,26 @@ class HumanizedCredentialLoginInput:
         # not become the login failure Base never had (a lost press/release
         # would contradict "every outcome keeps the click"); it fails open to
         # the missed marker and the press keeps the original point.
+        # Card t_e12aa556 (review round 3): the fresh bounds read and the hover
+        # dispatch are NEW observation calls — each is capped so a hung
+        # renderer cannot hold the original click behind observation alone.
+        # Expiry falls into the existing fail-open tokens below; the press
+        # keeps the original landing point either way.
         try:
-            reaimed = self._landing_target(await element.get_bounds_using_js())
+            async with asyncio.timeout(CLICK_TARGET_REAIM_BUDGET_SECONDS):
+                fresh_bounds = await element.get_bounds_using_js()
+            reaimed = self._landing_target(fresh_bounds)
         except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
             self._log_click_target_missed(first, reaim_outcome="bounds_error")
             return target
         try:
-            await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
+            async with asyncio.timeout(CLICK_TARGET_REAIM_BUDGET_SECONDS):
+                await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
         except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
             self._log_click_target_missed(first, reaim_outcome="dispatch_error")
             return target
         self._mouse_position = reaimed
-        second = await self._probe_click_target(script_boundary, reaimed)
+        second = await self._probe_click_target(element, reaimed)
         if second is not None and second[0] == "hit":
             self._event_logger.info("KORAIL login click target check result=hit attempt=2")
             return reaimed
@@ -416,16 +434,35 @@ class HumanizedCredentialLoginInput:
         return reaimed
 
     async def _probe_click_target(
-        self, script_boundary: Any, point: tuple[float, float]
+        self, element: Any, point: tuple[float, float]
     ) -> tuple[str, str, str] | None:
-        """One element-scoped hit probe; ``None`` means unreadable, never fatal."""
+        """One element-scoped hit probe; ``None`` means unreadable, never fatal.
+
+        Card t_e12aa556 (defect ①): the evaluate owns its command dict and runs
+        under the cancellation-safe observation boundary — a timeout or an
+        external cancel removes exactly that registration and nothing else, so
+        repeated misses accumulate zero residual registrations on the shared CDP
+        connection instead of piling up behind the probe itself. The vendor
+        wrapper path had no such cleanup branch: pydoll unregisters only on its
+        own ~60s response timeout or connection teardown, so an
+        ``asyncio.timeout`` cancellation left every timed-out probe registered
+        (review round 3 reproduced pending growth 0→1→2→3 across three
+        non-responses).
+        """
 
         try:
             async with asyncio.timeout(CLICK_TARGET_PROBE_TIMEOUT_SECONDS):
-                result = await script_boundary(
-                    CLICK_TARGET_PROBE_SCRIPT,
-                    arguments=[{"value": point[0]}, {"value": point[1]}],
-                    return_by_value=True,
+                result = await execute_observation_command(
+                    element,
+                    {
+                        "method": "Runtime.callFunctionOn",
+                        "params": {
+                            "functionDeclaration": CLICK_TARGET_PROBE_SCRIPT,
+                            "objectId": element._object_id,
+                            "arguments": [{"value": point[0]}, {"value": point[1]}],
+                            "returnByValue": True,
+                        },
+                    },
                 )
         except Exception:  # noqa: BLE001 -- probe trouble is evidence, not a verdict.
             return None

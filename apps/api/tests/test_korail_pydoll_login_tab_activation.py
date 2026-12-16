@@ -113,7 +113,24 @@ def recording_control(events: list[str], name: str, attestations: list[bool]) ->
     async def type_text(*_args: object, **_kwargs: object) -> None:
         events.append(f"type:{name}")
 
-    return SimpleNamespace(clear=AsyncMock(), execute_script=execute_script, type_text=type_text)
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        # Card t_e12aa556: the passive pre-click re-attestation rides the
+        # cleanup-safe raw route; sharing the scripted responder keeps the
+        # recorded event order identical to the vendor wrapper path.
+        params = command["params"]
+        assert isinstance(params, dict)
+        declaration = params["functionDeclaration"]
+        assert isinstance(declaration, str)
+        return await execute_script(declaration)
+
+    return SimpleNamespace(
+        clear=AsyncMock(),
+        execute_script=execute_script,
+        type_text=type_text,
+        _object_id=f"recording-{name}",
+        _resolve_routing=lambda: (None, None),
+        _execute_command=execute_command,
+    )
 
 
 def prepare_login(

@@ -18,9 +18,11 @@ import pytest
 
 from rail_waitlist.korail_sidecar.pydoll.login_click_observability import (
     CLICK_TARGET_PROBE_SCRIPT,
+    CLICK_TARGET_REAIM_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS,
     POST_CLICK_DOM_SNAPSHOT_SCRIPT,
+    PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS,
     parse_click_target_probe,
     parse_post_click_dom_snapshot,
     sanitize_log_token,
@@ -205,6 +207,10 @@ def test_marker_catalog_documents_every_emitted_marker() -> None:
         "post_click",
         "give_up",
         "별도 승인",
+        # Card t_e12aa556 (review round 3): the re-aim/re-attestation budgets
+        # and the strict verdict split stay cataloged where ops reads them.
+        "CLICK_TARGET_REAIM_BUDGET_SECONDS",
+        "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
     ):
         assert needle in text, needle
 
@@ -269,6 +275,17 @@ def test_snapshot_budget_covers_delay_and_stays_small() -> None:
     # toward the owner window budget it is meant to protect.
     assert POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS > POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS
     assert POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS <= POST_CLICK_DOM_SNAPSHOT_DELAY_SECONDS + 3
+
+
+def test_reaim_and_revalidation_budgets_stay_bounded() -> None:
+    # Card t_e12aa556 (review round 3): the re-aim's new observation calls and
+    # the passive value re-attestation each get a caller-side cap so a hung
+    # renderer cannot hold the click behind observation. Both stay far below
+    # the vendor-internal ~60s response wait and inside the window they
+    # protect; expiry demotes to the existing fail-open tokens (or to
+    # ``result=error`` for the attestation), never to a submission refusal.
+    assert 0 < CLICK_TARGET_REAIM_BUDGET_SECONDS <= 3.0
+    assert 0 < PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS <= 3.0
 
 
 def test_admission_bypass_comments_exist_at_both_code_sites() -> None:

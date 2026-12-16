@@ -14,17 +14,24 @@ difference against the batched vendor typing path.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import math
 import random
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from pydoll.connection.connection_handler import ConnectionHandler
+from pydoll.elements.web_element import WebElement
 
 from rail_waitlist.korail_pydoll_browser import KorailCredentialInput, _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
+from rail_waitlist.korail_sidecar.pydoll import login_input_humanization as humanization_module
 from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
     DISPATCH_KEY_EVENT_METHOD,
     MOUSE_EVENT_METHOD,
@@ -831,7 +838,14 @@ def scriptable(
     element = clickable(bounds_sequence[0])
     if len(bounds_sequence) > 1:
         element.get_bounds_using_js = AsyncMock(side_effect=list(bounds_sequence))
+    # Card t_e12aa556: verdicts now arrive through the cleanup-safe raw route
+    # (``_execute_command`` owns the command dict); the vendor wrapper stays
+    # fed from its own copy of the queue so the fixture remains faithful to
+    # the pre-fix route during review cross-checks.
     element.execute_script = AsyncMock(side_effect=list(probe_results))
+    element._object_id = "login-button-object"
+    element._resolve_routing = lambda: (None, None)
+    element._execute_command = AsyncMock(side_effect=list(probe_results))
     return element
 
 
@@ -857,7 +871,7 @@ async def test_click_target_hit_marker_precedes_press_without_changing_landing(
 
     messages = [record.getMessage() for record in caplog.records]
     assert click_target_markers(caplog) == ["KORAIL login click target check result=hit attempt=1"]
-    assert element.execute_script.await_count == 1
+    assert element._execute_command.await_count == 1
     # The probe fired before the humanized click line, i.e. before dispatch.
     assert messages.index(click_target_markers(caplog)[0]) < next(
         index for index, message in enumerate(messages) if "click humanized" in message
@@ -867,9 +881,9 @@ async def test_click_target_hit_marker_precedes_press_without_changing_landing(
     assert len(mouse_events(recorder, "mousePressed")) == 1
     assert len(mouse_events(recorder, "mouseReleased")) == 1
     # The probe aimed at the same landing point the press dispatches.
-    probe_call = element.execute_script.await_args
+    probe_call = element._execute_command.await_args
     assert probe_call is not None
-    aimed = [entry["value"] for entry in probe_call.kwargs["arguments"]]
+    aimed = [entry["value"] for entry in probe_call.args[0]["params"]["arguments"]]
     assert abs(float(aimed[0]) - float(press_params["x"])) <= 1.0
     assert abs(float(aimed[1]) - float(press_params["y"])) <= 1.0
     assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])
@@ -890,7 +904,7 @@ async def test_click_target_blocked_reaims_once_and_marks_hit_attempt_two(
 
     assert click_target_markers(caplog) == ["KORAIL login click target check result=hit attempt=2"]
     assert element.get_bounds_using_js.await_count == 2
-    assert element.execute_script.await_count == 2
+    assert element._execute_command.await_count == 2
     moves = mouse_events(recorder, "mouseMoved")
     (press_params,) = mouse_events(recorder, "mousePressed")
     # Exactly one re-aim hop separates the path from the press, at the fresh
@@ -900,8 +914,8 @@ async def test_click_target_blocked_reaims_once_and_marks_hit_attempt_two(
     center_y = SHIFTED_BUTTON_BOUNDS["y"] + SHIFTED_BUTTON_BOUNDS["height"] / 2
     assert abs(float(press_params["x"]) - center_x) <= 3.5
     assert abs(float(press_params["y"]) - center_y) <= 3.5
-    second_probe = element.execute_script.await_args_list[1]
-    aimed = [entry["value"] for entry in second_probe.kwargs["arguments"]]
+    second_probe = element._execute_command.await_args_list[1]
+    aimed = [entry["value"] for entry in second_probe.args[0]["params"]["arguments"]]
     assert abs(float(aimed[0]) - float(press_params["x"])) <= 1.0
     assert abs(float(aimed[1]) - float(press_params["y"])) <= 1.0
 
@@ -979,6 +993,9 @@ async def test_click_target_probe_evaluation_error_skips_and_clicks(
     owner, recorder, _ = make_owner(7)
     element = clickable()
     element.execute_script = AsyncMock(side_effect=RuntimeError("context destroyed"))
+    element._object_id = "login-button-object"
+    element._resolve_routing = lambda: (None, None)
+    element._execute_command = AsyncMock(side_effect=RuntimeError("context destroyed"))
 
     with caplog.at_level(logging.INFO):
         await owner.move_and_click(element)
@@ -986,7 +1003,7 @@ async def test_click_target_probe_evaluation_error_skips_and_clicks(
     assert click_target_markers(caplog) == [
         "KORAIL login click target probe skipped reason=evaluation_error"
     ]
-    assert element.execute_script.await_count == 1
+    assert element._execute_command.await_count == 1
     assert len(mouse_events(recorder, "mousePressed")) == 1
     assert len(mouse_events(recorder, "mouseReleased")) == 1
 
@@ -1001,6 +1018,9 @@ async def test_click_target_reaim_failure_keeps_original_point_and_marks_miss(
         side_effect=[BUTTON_BOUNDS, RuntimeError("detached handle")]
     )
     element.execute_script = AsyncMock(side_effect=[_blocked_shell("div", "ov1")])
+    element._object_id = "login-button-object"
+    element._resolve_routing = lambda: (None, None)
+    element._execute_command = AsyncMock(side_effect=[_blocked_shell("div", "ov1")])
 
     with caplog.at_level(logging.INFO):
         await owner.move_and_click(element)
@@ -1013,7 +1033,7 @@ async def test_click_target_reaim_failure_keeps_original_point_and_marks_miss(
     assert "reaim_outcome=bounds_error" in missed[0]
     # A lost re-aim must not re-probe nor move the cursor again; the press
     # keeps the original landing point.
-    assert element.execute_script.await_count == 1
+    assert element._execute_command.await_count == 1
     (press_params,) = mouse_events(recorder, "mousePressed")
     assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
     assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
@@ -1060,7 +1080,7 @@ async def test_click_target_reaim_dispatch_error_fails_open_at_original_point(
     # The FIRST probe's evidence survives the lost dispatch.
     assert "blocker_tag=div" in missed[0]
     assert "blocker_id=ov1" in missed[0]
-    assert element.execute_script.await_count == 1  # no re-probe happened
+    assert element._execute_command.await_count == 1  # no re-probe happened
     # Fail-open: press AND release still dispatch at the original point.
     (press_params,) = mouse_events(recorder, "mousePressed")
     (release_params,) = mouse_events(recorder, "mouseReleased")
@@ -1099,3 +1119,232 @@ async def test_click_target_unreadable_reprobe_keeps_first_evidence_and_says_so(
     center_y = SHIFTED_BUTTON_BOUNDS["y"] + SHIFTED_BUTTON_BOUNDS["height"] / 2
     assert abs(float(press_params["x"]) - center_x) <= 3.5
     assert abs(float(press_params["y"]) - center_y) <= 3.5
+
+
+# --- card t_e12aa556 (defect ①): probe non-response must not accumulate CDP
+# registrations, and the re-aim's new observation calls stay budget-bounded ---
+# Review round 3 reproduced the leak with a real ConnectionHandler behind a
+# socket that never answers: pydoll registers every command in the shared
+# pending registry and unregisters only on its own timeout or connection-close
+# paths, so an ``asyncio.timeout`` cancellation left each probe's registration
+# behind (pending grew 0→1→2→3 across three non-responses). The fix routes the
+# probe through the cancellation-safe observation boundary, which removes
+# exactly its own registration and leaves siblings and late replies alone.
+
+
+def _silent_cdp_handler() -> tuple[Any, list[dict[str, object]], Any]:
+    """Real ConnectionHandler/CommandsManager behind a socket that never answers."""
+
+    handler = ConnectionHandler()
+    manager = handler._command_manager
+    handler._ensure_active_connection = AsyncMock()
+    sent: list[dict[str, object]] = []
+
+    async def send(message: str) -> None:
+        sent.append(json.loads(message))
+
+    handler._ws_connection = SimpleNamespace(send=send)
+    return handler, sent, manager
+
+
+async def _wait_for(predicate: Callable[[], bool]) -> None:
+    for _ in range(200):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition never became true")
+
+
+@pytest.mark.asyncio
+async def test_click_probe_nonresponse_accumulates_no_pending_registrations(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    handler, sent, manager = _silent_cdp_handler()
+    element = WebElement("login-button-object", handler)
+    element.focus = AsyncMock()
+    element.get_bounds_using_js = AsyncMock(return_value=dict(BUTTON_BOUNDS))
+    monkeypatch.setattr(humanization_module, "CLICK_TARGET_PROBE_TIMEOUT_SECONDS", 0.05)
+
+    with caplog.at_level(logging.INFO):
+        for round_number in range(3):
+            await owner.move_and_click(element)
+            assert manager._pending_commands == {}, (
+                f"probe round {round_number + 1} leaked a CDP registration"
+            )
+
+    # Every lost probe keeps the click alive: one skip marker and one
+    # press/release per attempt, all at the original landing point.
+    assert (
+        click_target_markers(caplog)
+        == ["KORAIL login click target probe skipped reason=evaluation_error"] * 3
+    )
+    assert len(sent) == 3
+    assert {str(entry["method"]) for entry in sent} == {"Runtime.callFunctionOn"}
+    assert len(mouse_events(recorder, "mousePressed")) == 3
+    assert len(mouse_events(recorder, "mouseReleased")) == 3
+
+
+@pytest.mark.asyncio
+async def test_click_probe_external_cancel_removes_own_registration_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _, _ = make_owner(7)
+    handler, sent, manager = _silent_cdp_handler()
+    element = WebElement("login-button-object", handler)
+    # Budget stays far above the cancel point: this exercises external task
+    # cancellation, not the internal timeout.
+    monkeypatch.setattr(humanization_module, "CLICK_TARGET_PROBE_TIMEOUT_SECONDS", 5.0)
+
+    async def send_sibling() -> None:
+        await handler.execute_command({"method": "Page.enable", "params": {}}, timeout=60)
+
+    sibling = asyncio.create_task(send_sibling())
+    await _wait_for(lambda: bool(manager._pending_commands))
+    sibling_id = next(iter(manager._pending_commands))
+    sibling_future = manager._pending_commands[sibling_id]
+
+    probe = asyncio.create_task(owner._confirm_click_target(element, (CENTER_X, CENTER_Y)))
+    # Wait for the PROBE's send specifically: the sibling's Page.enable lands
+    # in ``sent`` first and would satisfy a bare ``bool(sent)`` race.
+    await _wait_for(lambda: any(entry.get("method") == "Runtime.callFunctionOn" for entry in sent))
+    (probe_entry,) = [entry for entry in sent if entry.get("method") == "Runtime.callFunctionOn"]
+    probe_id = probe_entry["id"]
+
+    probe.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await probe
+
+    # The cancelled probe removed ONLY its own registration; the unrelated
+    # sibling on the same route is untouched, and its late reply cannot
+    # resurrect the removed id.
+    assert probe_id not in manager._pending_commands
+    assert manager._pending_commands == {sibling_id: sibling_future}
+    manager.resolve_command(
+        probe_id, json.dumps({"result": {"result": {"value": {"status": "hit"}}}})
+    )
+    assert not sibling_future.done()
+    assert sibling_id in manager._pending_commands
+    sibling.cancel()
+    await asyncio.gather(sibling, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_click_probe_timeout_then_late_reply_leaves_registry_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner, _, _ = make_owner(7)
+    handler, sent, manager = _silent_cdp_handler()
+    element = WebElement("login-button-object", handler)
+    monkeypatch.setattr(humanization_module, "CLICK_TARGET_PROBE_TIMEOUT_SECONDS", 0.05)
+
+    result = await owner._confirm_click_target(element, (CENTER_X, CENTER_Y))
+
+    # Fail-open: an unreadable probe returns the aimed point unchanged…
+    assert result == (CENTER_X, CENTER_Y)
+    # …and leaves no registration behind for the late reply to disturb.
+    assert manager._pending_commands == {}
+    (entry,) = sent
+    manager.resolve_command(
+        entry["id"], json.dumps({"result": {"result": {"value": {"status": "hit"}}}})
+    )
+    assert manager._pending_commands == {}
+
+
+def _dual_route_element(probe_results: list[object]) -> SimpleNamespace:
+    """An element serving probe verdicts on both the vendor and raw routes.
+
+    Card t_e12aa556 migration window: the unfixed code reads verdicts through
+    ``execute_script``, the fixed code through the cleanup-safe raw route; the
+    dual fixture keeps one element faithful to both worlds.
+    """
+
+    element = clickable(BUTTON_BOUNDS)
+    element._object_id = "login-button-object"
+    element._resolve_routing = lambda: (None, None)
+    element.execute_script = AsyncMock(side_effect=list(probe_results))
+    element._execute_command = AsyncMock(side_effect=list(probe_results))
+    return element
+
+
+@pytest.mark.asyncio
+async def test_click_target_reaim_bounds_timeout_fails_open_at_original_point(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Review round 3: the re-aim's fresh bounds read is a NEW observation call —
+    # a hung renderer must not hold the original click beyond a bounded budget.
+    # Expiry degrades to the existing bounds_error token and the press keeps
+    # the original landing point.
+    owner, recorder, _ = make_owner(7)
+    element = _dual_route_element([_blocked_shell("div", "ov1")])
+    bounds_reads = 0
+
+    async def bounds_then_hang(*args: object, **kwargs: object) -> dict[str, float]:
+        nonlocal bounds_reads
+        bounds_reads += 1
+        if bounds_reads == 1:
+            return dict(BUTTON_BOUNDS)
+        await asyncio.sleep(3600)
+        return dict(BUTTON_BOUNDS)
+
+    element.get_bounds_using_js = bounds_then_hang
+    monkeypatch.setattr(
+        humanization_module, "CLICK_TARGET_REAIM_BUDGET_SECONDS", 0.05, raising=False
+    )
+
+    with caplog.at_level(logging.INFO):
+        async with asyncio.timeout(3.0):  # safety net: unfixed code hangs here.
+            await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "reaim_outcome=bounds_error" in missed[0]
+    assert "dispatched_at_reaimed_point=false" in missed[0]
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
+    assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
+
+
+@pytest.mark.asyncio
+async def test_click_target_reaim_dispatch_timeout_fails_open_at_original_point(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same contract for the re-aim's hover dispatch: a hung CDP send expires
+    # into the existing dispatch_error token and the press keeps the original
+    # point — observation never holds the click hostage.
+    owner, recorder, _ = make_owner(7)
+    element = _dual_route_element([_blocked_shell("div", "ov1"), _hit_shell()])
+    real_dispatch = owner._dispatch_mouse
+    real_probe = owner._probe_click_target  # capture BEFORE patching: the wrapper
+    # below must call the original, or monkeypatched attribute lookup recurses.
+    phase = {"after_first_probe": False}
+
+    async def tracking_probe(*args: object, **kwargs: object) -> object:
+        result = await real_probe(*args, **kwargs)
+        phase["after_first_probe"] = True
+        return result
+
+    async def hanging_dispatch(event_type: str, x: float, y: float, **kwargs: object) -> None:
+        if phase["after_first_probe"] and event_type == "mouseMoved" and kwargs.get("buttons") == 0:
+            await asyncio.sleep(3600)
+        return await real_dispatch(event_type, x, y, **kwargs)
+
+    monkeypatch.setattr(owner, "_probe_click_target", tracking_probe)
+    monkeypatch.setattr(owner, "_dispatch_mouse", hanging_dispatch)
+    monkeypatch.setattr(
+        humanization_module, "CLICK_TARGET_REAIM_BUDGET_SECONDS", 0.05, raising=False
+    )
+
+    with caplog.at_level(logging.INFO):
+        async with asyncio.timeout(3.0):  # safety net: unfixed code hangs here.
+            await owner.move_and_click(element)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "reaim_outcome=dispatch_error" in missed[0]
+    assert "dispatched_at_reaimed_point=false" in missed[0]
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    (release_params,) = mouse_events(recorder, "mouseReleased")
+    assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
+    assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
+    assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])

@@ -215,6 +215,9 @@ class FakeLoginInput(FakeElement):
         self.deliver_input = True
         self.clear_calls = 0
         self.attestations: list[bool] = []
+        # Card t_e12aa556: the observation boundary routes the passive
+        # pre-click re-attestation through this raw capability contract.
+        self._object_id = f"fake-login-input-{selector}"
 
     async def clear(self) -> None:
         self.clear_calls += 1
@@ -255,6 +258,20 @@ class FakeLoginInput(FakeElement):
         )
         self.attestations.append(valid)
         return {"result": {"result": {"value": valid}}}
+
+    def _resolve_routing(self) -> tuple[None, None]:
+        return (None, None)
+
+    async def _execute_command(self, command: dict[str, object]) -> dict[str, object]:
+        # Card t_e12aa556: the passive pre-click re-attestation rides the
+        # cleanup-safe raw route; delegating into the SAME scripted responder
+        # keeps the recorded attestation order and verdicts unchanged.
+        params = command["params"]
+        assert isinstance(params, dict)
+        declaration = params["functionDeclaration"]
+        arguments = params["arguments"]
+        assert isinstance(declaration, str) and isinstance(arguments, list)
+        return await self.execute_script(declaration, arguments=arguments, return_by_value=True)
 
 
 def reservation_request(

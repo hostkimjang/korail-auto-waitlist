@@ -20,12 +20,16 @@
 | `KORAIL login click target check result=hit attempt=1\|2` | `pydoll/login_input_humanization.py::_confirm_click_target` | 디스패치 직전 `document.elementFromPoint`가 제출 버튼(또는 후손)임을 증명. `attempt=2`는 좌표 재조준 1회 후 적중 | H-B 반박 |
 | `KORAIL login click target missed attempt=2 blocker_status=blocked\|empty blocker_tag=<토큰> blocker_id=<토큰> dispatched_at_reaimed_point=true\|false reaim_outcome=bounds_error\|dispatch_error\|probe_unreadable\|reprobed_missed` | 같은 곳 | 클릭 적중 실패 명시 관측. 재조준 후 그래도 어긋났는지, 디스패치가 어느 좌표에서 나갔는지 남긴다. `reaim_outcome`이 재조준 실패 유형을 가른다: `bounds_error`/`dispatch_error`는 원좌표를 유지하고(디스패치 미전송) 첫 프로브 증거를 싣으며, `probe_unreadable`은 두 번째 프로브를 읽지 못해 첫 프로브 증거를 싣되 누르는 좌표는 재조준 지점이고, `reprobed_missed`는 두 번째 프로브 증거를 싣는다 | H-B 확정 |
 | `KORAIL login click target probe skipped reason=no_script_boundary\|evaluation_error` | 같은 곳 | 프로브를 실행할 수 없었음(증빙 부재 구분 — 적증 아님) | 증거 공백 구분 |
-| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 CDP 내부에서 비교만 하고, 값을 반환·기록하지 않음). `cleared`가 드미션 중 초기화 증명 | H-C |
+| `KORAIL login pre-click value attestation field=identity\|password result=preserved\|cleared\|error` | `pydoll/login_driver.py::_reattest_input_before_click` | 프리 제출 드미션(10~40s) 직후·클릭 직전, 입력창 값 존재를 불리언으로 재증빙(값은 CDP 내부에서 비교만 하고, 값을 반환·기록하지 않음). `cleared`가 드미션 중 초기화 증명 — 판정은 비교가 실제로 실행된 경우만 `preserved`/`cleared`이고, CDP 오류 응답·필드당 예산(`PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS`, 2초) 초과·판독 불가 모양은 `error`로 분리된다(Card t_e12aa556: 프로토콜 실패가 H-C 증거로 오인되지 않는다) | H-C |
 | `KORAIL login post-click DOM snapshot result=observed\|unreadable\|unavailable[ reason=timeout] form_present=<bool> error_text_present=<bool> dialog_present=<bool> overlay_present=<bool> active_element_tag=<토큰>` | `pydoll/login_driver.py::_observe_post_click_dom_snapshot` | 클릭 디스패치 1.5초 후 페이지 구조 상태. 4개 불리언과 활성 요소 태그만, 값 없음. 슬립+평가를 묶는 호출측 예산(`POST_CLICK_DOM_SNAPSHOT_BUDGET_SECONDS`, 합계 2.5초) 초과 시 `unavailable reason=timeout`으로 강등된다 — 매달린 렌더러가 제출 반환을 붙잡지 못한다 | H-A(b)/H-D/H-E |
 | `Provider sidecar request started\|failed\|completed event=provider_sidecar_request_* provider=KORAIL operation=verify_login\|prewarm_login request_id=<id>` | `korail_sidecar/client.py::_login_request` | 사이드카 로그인 호출의 상관 시작/종료 각 1줄(`confirm_reservation`과 동일 패턴, `REQUEST_ID_HEADER` 전송 포함) | 관측 공백 봉인 |
 
-DOM 스냅샷과 관측 스크린샷의 CDP 호출은 호출측 시간 초과나 외부 취소 시 해당 명령 ID의
-pydoll 대기 등록만 정리한다. 늦은 응답은 무시하며 같은 연결의 다른 명령과 제출 창은 건드리지 않는다.
+DOM 스냅샷·관측 스크린샷·클릭 타깃 프로브·프리 클릭 값 재증빙의 CDP 평가는 호출측 시간
+초과나 외부 취소 시 해당 명령 ID의 pydoll 대기 등록만 정리한다(Card t_e12aa556: 클릭
+프로브와 값 재증빙도 같은 정리 경계를 타며, 반복 미스 후에도 대기 등록 잔류는 0이다).
+늦은 응답은 무시하며 같은 연결의 다른 명령과 제출 창은 건드리지 않는다. 프로브와 재조준의
+추가 관찰 호출은 호출측 예산(`CLICK_TARGET_PROBE_TIMEOUT_SECONDS`,
+`CLICK_TARGET_REAIM_BUDGET_SECONDS`) 안에 묶인다.
 
 기존 마커(이번 카드에서 추가 없음, 결정 테이블에서 참조만 함):
 
@@ -46,7 +50,7 @@ pydoll 대기 등록만 정리한다. 늦은 응답은 무시하며 같은 연�
 | --- | --- |
 | `click target missed` 존재 | **H-B(클릭 어긋남) 확정** — 차단 요소 토큰(`blocker_tag`/`blocker_id`)이 무엇을 가렸는지 지정 |
 | `check result=hit attempt=1` + 재증빙 `preserved`×2 + 스냅샷 `form_present=true error_text_present=false dialog_present=false` + terminal `requests=[]` | **H-A(b)(사이트 클라이언트 계층의 침묵 제출 차단)** — 맞는 대상·산 입력·무반응 페이지가 함께 선 경우에만 |
-| 재증빙 `cleared`(적어도 한 필드) | **H-C(드미션 중 입력 초기화)** — 클릭은 진행됐으므로 제출이 값 없이 나갔을 가능성 |
+| 재증빙 `cleared`(적어도 한 필드) | **H-C(드미션 중 입력 초기화)** — 클릭은 진행됐으므로 제출이 값 없이 나갔을 가능성. `cleared`는 비교가 실행되고 false로 평가된 경우만 가리키며, 프로토콜 실패·예산 초과는 `error`로 분리되어 이 행의 증거가 아니다(Card t_e12aa556) |
 | 스냅샷 `form_present=false` 이거나 `result=unreadable\|unavailable` + 응답 마커·dynapath 증거 변화 | **H-D(사이트 채널/_markup 변경)** 스캔 대상 |
 | 시작 시 `session marker stage=restored_session present=false\|unavailable` | 시계선의 **복원 실패 분기** — 시도 시작부터 로그아웃된 탭에서 출발했음을 기존 마커로 확인(신규 계측 중복 없음) |
 | 위 조합 모두 무마커(프로브 skip·스냅샷 unavailable 포함) | **H-E(캡처 사각지대) 잔여** — 관측 자체가 못 본 것. 이 경우에만 P0-2(아래) 발화 검토 |

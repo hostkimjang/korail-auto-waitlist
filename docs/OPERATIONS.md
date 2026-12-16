@@ -1831,6 +1831,19 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 
 창 시각은 페이지 로드 포렌식과 같은 증거 전용 시계를 쓰고 대기 루프의 주입 시계를 소모하지 않습니다.
 
+`KORAIL login submission emission evidence flow=... handler=... verified_handler_requests=... pinned_callsite_requests=... classified_submission_requests=... capture_requests=...`
+— 제출 관찰 창을 연 시도에서 정리가 끝난 뒤 한 줄을 남깁니다. 기존 요청 관측만 사용하며 페이지 함수나
+리스너를 바꾸지 않습니다. `handler=observed_in_request_stack`은 수집이 완료된 요청 발신 스택에
+검증된 메인 번들의 `handleLogin` 프레임이 있었다는 뜻입니다. `pinned_callsite_requests`는 검증된
+번들의 공개 키 조회·제출 호출 지점이 확인된 요청 수이고, `classified_submission_requests`는 기존
+분류기가 로그인 제출로 분류한 요청 수입니다. 공개 키 조회만 관측되면 두 수가 다를 수 있습니다.
+`capture_requests`는 병행 캡처에서 본 모든 요청 수(`-`는 미측정)로, 로그인 요청 수가 아닙니다.
+두 관측 창의 시작·종료 시점은 같지 않습니다. 취소가 정리 중에 다시 들어오면 이 줄은 생략될 수 있습니다.
+
+`handler=unknown`은 미호출이 아닙니다. 요청 없이 끝난 핸들러 실행, 번들 변경, 발신 스택 누락은 이 줄로
+구분할 수 없습니다. 요청 수가 0이어도 사이트 보호 개입이나 클릭 미스를 확정하지 말고, 계측 ①의
+원시 캡처·버퍼 교차검증과 `t_6af54778`의 클릭 적중·입력 유지·클릭 후 DOM 기록을 함께 확인합니다.
+
 DynaPath 설치 상태는 자산 저널과 설치 프로브에서 각각 확인합니다. 아래 두 기록은 로그인 문제를 조사할
 때만 사용하며 인증 판정이나 재시도 간격에는 영향을 주지 않습니다. `x-dynapath-deferred`가 없다는 사실만으로
 래퍼 설치 여부나 로그인 실패를 판단하지 않습니다.
@@ -1854,6 +1867,14 @@ getter 보호를 구분한 값), `XMLHttpRequest.prototype`의 `open`·`send`와
 `dp_typeof=undefined`면 '랩퍼 미설치'(분기 ①) 근거이고, 어느 하나 `native=false`가 보이면 설치 후 장식
 조건 미통과(분기 ②) 쪽으로 방향이 기웁니다. 프로브 실패는 payload에 `install_probe_unreadable`
 token만 남기고 로그인 동작에 무영향입니다.
+
+같은 설치 프로브 줄의 `site_fingerprint`는 로그인 페이지를 새로 연 시도에서만 기록합니다. 추가 요청
+없이 현재 문서의 스크립트 요소와 리소스 타이밍 항목을 각각 최대 128개 읽습니다. 공식 CDN의 메인
+번들 파일명에서 해시 앞 8자리(최대 8개)를, DynaPath 로더 파일명에서는 알려진 계열(`41p`, `y1bb`,
+`other`)만 남깁니다. 전체 URL·쿼리·로더 파일명은 내보내지 않습니다. `null`은 미측정, 빈 목록은
+표본 범위에서 일치 항목을 찾지 못했다는 뜻입니다. `truncated=true`면 일부만 읽었습니다. 두 목록은
+배포 상관 분석에 쓰는 단서이며, 로드 성공·실행 여부·검증된 버전을 뜻하지 않습니다. 새 페이지를 열지
+않는 인플레이스 시도에는 이 지문을 추가하지 않습니다.
 
 같은 줄에는 페이지 환경 수치 `env` 필드도 함께 남습니다(t_d4c8a242): `has_focus`·`visible` 불리언,
 가시 상태일 때만 측정한 2초간 rAF 콜백 수 `raf_count`와 간격 평균·최댓값(`raf_mean_ms`·`raf_max_ms`),

@@ -14,6 +14,7 @@ from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
 from ..browser_contracts import BrowserSourceUnavailable
+from .login_submission_emission import LoginEmissionEvidence
 
 type LoginSubmissionState = Literal[
     "missing", "posted", "in_flight", "completed", "failed", "ambiguous"
@@ -209,6 +210,7 @@ class _InitiatorDiagnostic:
     frame_count: int = 0
     source_scopes: tuple[LoginInitiatorSourceScope, ...] = ()
     handle_login: bool = False
+    verified_handle_login: bool = False
     complete: bool = False
     completion_reason: LoginInitiatorCompletionReason = "missing_stack"
     callsite: LoginPublicCallsite = "unresolved"
@@ -730,6 +732,7 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
     if stack is None:
         return _InitiatorDiagnostic(kind=kind)
     found = False
+    verified_handle_login = False
     bootstrap_call = False
     login_call = False
     integration_call = False
@@ -749,6 +752,7 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
             frame_count=frame_count,
             source_scopes=tuple(source_scopes),
             handle_login=found,
+            verified_handle_login=verified_handle_login,
             complete=completion_reason == "complete",
             completion_reason=completion_reason,
             callsite=callsite,
@@ -783,6 +787,7 @@ def _initiator_diagnostics(value: object) -> _InitiatorDiagnostic:
             if not complete:
                 return result("invalid_frame")
             if public_frame is not None:
+                verified_handle_login = verified_handle_login or name == "handleLogin"
                 if len(public_frames) < 8:
                     public_frames.append(public_frame)
                 else:
@@ -951,6 +956,7 @@ class PydollLoginSubmission:
         self._telemetry_dropped_host = 0
         self._telemetry_dropped_method = 0
         self._telemetry_excluded_other = 0
+        self._emission_evidence = LoginEmissionEvidence()
 
     @property
     def group_revision(self) -> int:
@@ -969,10 +975,15 @@ class PydollLoginSubmission:
             excluded_other=self._telemetry_excluded_other,
         )
 
+    def emission_evidence(self) -> LoginEmissionEvidence:
+        """Return bounded counters without touching the submission deadline."""
+        return self._emission_evidence
+
     def arm(self) -> None:
         if self._active:
             raise RuntimeError("login submission window is already armed")
         self._armed = True
+        self._emission_evidence = LoginEmissionEvidence()
         self._requests.clear()
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
@@ -1211,16 +1222,17 @@ class PydollLoginSubmission:
                 # The exact wire field set alone lets the completed-response classifier
                 # read this request's body, independently of transport or callsite pin.
                 self._confirmed_login_payload_sequences.add(len(self._diagnostics) + 1)
+            request_role = _request_role(
+                path_family,
+                initiator.callsite,
+                login_payload=payload_role == "login_submission",
+                handle_login=initiator.handle_login and initiator.complete,
+            )
             self._diagnostics.append(
                 LoginRequestDiagnostic(
                     sequence=len(self._diagnostics) + 1,
                     path_family=path_family,
-                    request_role=_request_role(
-                        path_family,
-                        initiator.callsite,
-                        login_payload=payload_role == "login_submission",
-                        handle_login=initiator.handle_login and initiator.complete,
-                    ),
+                    request_role=request_role,
                     payload_role=payload_role,
                     request_payload_shape=request_payload_shape,
                     initiator_handle_login=initiator.handle_login,
@@ -1244,6 +1256,22 @@ class PydollLoginSubmission:
             self._group_revision += 1
             self._refresh()
             self._telemetry_accepted += 1
+            previous = self._emission_evidence
+            self._emission_evidence = LoginEmissionEvidence(
+                verified_handler_requests=previous.verified_handler_requests
+                + (
+                    initiator.kind == "script"
+                    and initiator.complete
+                    and initiator.verified_handle_login
+                ),
+                pinned_callsite_requests=previous.pinned_callsite_requests
+                + (
+                    initiator.kind == "script"
+                    and initiator.callsite in {"login_bootstrap", "login_submit"}
+                ),
+                classified_submission_requests=previous.classified_submission_requests
+                + (request_role == "login_submission"),
+            )
         elif params.get("redirectResponse") is not None:
             index = self._diagnostic_index(params)
             self._diagnostics[index] = replace(self._diagnostics[index], evidence_complete=False)

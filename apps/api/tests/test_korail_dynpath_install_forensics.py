@@ -354,6 +354,7 @@ async def test_capture_install_probe_degrades_without_raising(
     )
     assert payload == {
         "env": None,
+        "site_fingerprint": None,
         "capture_errors": ["install_probe_unreadable", "env_probe_unreadable"],
     }
     (line,) = _lines(PROBE_MARKER, caplog)

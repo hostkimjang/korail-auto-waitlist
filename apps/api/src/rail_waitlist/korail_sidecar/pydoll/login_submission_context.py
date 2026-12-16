@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from ..browser_contracts import BrowserSourceUnavailable
 from .chromium_lifecycle import finish_owned_cleanup
 from .login_submission import PydollLoginSubmission
+from .login_submission_pacing import current_submission_purpose
 from .login_submission_raw_capture import (
     BUFFER_READ_TIMEOUT_SECONDS,
     MAX_CROSSCHECK_ROWS,
@@ -570,6 +571,36 @@ async def _close_instrumentation(
         pass
 
 
+def _log_emission_evidence(
+    owner: PydollLoginSubmission,
+    raw_close_box: _RawCaptureCloseBox | None,
+    event_logger: LoginSubmissionWarningLogger,
+) -> None:
+    try:
+        if not owner.observation_telemetry().armed:
+            return
+        evidence = owner.emission_evidence()
+        summary = (
+            raw_close_box.summary
+            if raw_close_box is not None and not raw_close_box.close_failed
+            else None
+        )
+        _log_info(
+            event_logger,
+            "KORAIL login submission emission evidence flow=%s handler=%s "
+            "verified_handler_requests=%d pinned_callsite_requests=%d "
+            "classified_submission_requests=%d capture_requests=%s",
+            current_submission_purpose(),
+            "observed_in_request_stack" if evidence.verified_handler_requests else "unknown",
+            evidence.verified_handler_requests,
+            evidence.pinned_callsite_requests,
+            evidence.classified_submission_requests,
+            summary.requests if summary is not None and summary.outcome == "armed" else "-",
+        )
+    except Exception:  # noqa: BLE001 -- a lost marker cannot mask the login outcome.
+        pass
+
+
 @asynccontextmanager
 async def observe_login_submission(
     tab: LoginSubmissionObservationTab,
@@ -696,3 +727,4 @@ async def observe_login_submission(
             event_logger,
             buffer_start_first=buffer_start_first,
         )
+        _log_emission_evidence(owner, raw_close_box, event_logger)

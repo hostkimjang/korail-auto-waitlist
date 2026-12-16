@@ -49,6 +49,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
 
+from .login_site_fingerprint import SITE_ASSETS_PROBE, parse_site_fingerprint
 from .login_submission_pacing import current_submission_purpose
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,9 @@ DYNAPATH_INSTALL_PROBE_SOURCE: Final[str] = (
     out.dynaKeys = keys;
     out.dynaKeysTruncated = truncated;
   } catch (e) {}
+  try { out.siteAssets = """
+    + SITE_ASSETS_PROBE
+    + """; } catch (e) {}
   return out;
 })()
 """
@@ -576,6 +580,7 @@ async def capture_dynpath_install_forensics(
     flow_label = flow_token(flow if flow is not None else current_submission_purpose())
     payload: dict[str, object] = {}
     capture_errors: list[str] = []
+    payload["site_fingerprint"] = None
     try:
         async with asyncio.timeout(max(0.1, timeout_seconds)):
             response = await execute_command(
@@ -588,6 +593,12 @@ async def capture_dynpath_install_forensics(
                 }
             )
         parsed = parse_install_probe(response)
+        if isinstance(response, Mapping) and "error" not in response:
+            envelope = response.get("result")
+            if isinstance(envelope, Mapping) and "exceptionDetails" not in envelope:
+                value = _probe_value(response)
+                if value is not None:
+                    payload["site_fingerprint"] = parse_site_fingerprint(value.get("siteAssets"))
     except Exception:  # noqa: BLE001 -- evidence never changes the login verdict.
         parsed = None
     if parsed:

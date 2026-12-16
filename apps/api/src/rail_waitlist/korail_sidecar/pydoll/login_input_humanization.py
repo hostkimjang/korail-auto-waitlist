@@ -35,8 +35,11 @@ metronomic path steps and the flat click hold becomes a clamped log-normal
 band around the human median — while B1-b shapes the input rhythm — a
 thinking-pause band disjoint from the normal jitter band and capped per
 field, a reading dwell between the ambient drift and the first keystroke, and
-an IME composition pipeline for Hangul text. Every synthesized event still
-travels the trusted CDP Input channel (``Input.dispatchKeyEvent``,
+an IME composition pipeline for Hangul text, whose two direct commands fail
+closed on CDP error envelopes and release the held Process key in ``finally``
+(review round 2), so a protocol failure surfaces through the driver's input
+step path instead of degrading the signature silently. Every synthesized event
+still travels the trusted CDP Input channel (``Input.dispatchKeyEvent``,
 ``Input.dispatchMouseEvent``, ``Input.imeSetComposition``,
 ``Input.insertText``): that is what keeps the vendor agent's click-rate
 ``script`` flag at 0 and the DynaPath field generators' ``trust`` reads true.
@@ -65,6 +68,7 @@ from .login_observation_cdp import await_with_caller_deadline, execute_observati
 
 __all__ = (
     "HumanizedCredentialLoginInput",
+    "HumanizedInputCommandError",
     "HumanizedLoginInputTiming",
 )
 
@@ -148,6 +152,34 @@ def _contains_hangul(text: str) -> bool:
     )
 
 
+class HumanizedInputCommandError(RuntimeError):
+    """A synthesized Input command came back with a CDP error envelope.
+
+    pydoll resolves CDP responses without promoting protocol errors to
+    exceptions (the connection handler resolves the full message — error
+    envelope included — into the command future), so the two direct
+    composition calls inspect their returned envelope and fail closed instead
+    of letting a protocol error read as success (review round 2, card
+    t_7a94fc76 B1).
+    """
+
+
+def _ensure_cdp_succeeded(method: str, response: object) -> None:
+    """Raise :class:`HumanizedInputCommandError` when a response carries ``error``.
+
+    Only dict responses can be inspected; other payload shapes pass through
+    unchanged. The exception carries the error code only — an envelope message
+    can echo command parameters, and the composition parameters carry the text
+    being typed into the credential field.
+    """
+
+    if isinstance(response, dict):
+        error = response.get("error")
+        if error is not None:
+            code = error.get("code") if isinstance(error, dict) else None
+            raise HumanizedInputCommandError(f"{method} failed: CDP error code={code!r}")
+
+
 @dataclass(frozen=True)
 class HumanizedLoginInputTiming:
     """Contract-pinned intervals for humanized login input dispatch.
@@ -160,8 +192,10 @@ class HumanizedLoginInputTiming:
     22~32-point curve per transition so the login stream's pointermove density
     matches the human pydoll baseline measured in t_0252daec, and
     ``path_step_jitter_*_ratio`` perturbs each step interval so the path is not
-    metronomic. They stay well inside the 25s default action timeout, so the
-    existing login timeout contract is untouched.
+    metronomic. They stay well inside the 25s default action timeout at
+    realistic credential lengths — the length-scoped bound lives in
+    ``worst_case_field_seconds`` — so the existing login timeout contract is
+    untouched.
 
     Card t_7a94fc76 adds three shape groups on top of the same envelope:
 
@@ -170,8 +204,9 @@ class HumanizedLoginInputTiming:
       not flat), and ``path_entry_speed_ratio``/``path_exit_speed_ratio`` give
       the pointer path a Fitts-style deceleration profile: it enters fast and
       slows into the landing point instead of moving at one segment rate. The
-      weighted steps still sum to the sampled path duration, so the timeout
-      contract is untouched.
+      paced steps sum to exactly the sampled path duration (round-2
+      renormalization over the slept intervals, card t_7a94fc76 N1), so the
+      timeout contract is untouched.
     * B1-b typing rhythm — ``typing_pause_*`` adds a thinking-pause band that
       sits strictly above the normal jitter band (so timestamps alone can tell
       the two rhythms apart) and is capped at ``typing_max_pauses_per_field``
@@ -268,6 +303,15 @@ class HumanizedLoginInputTiming:
         and the maximum allowed thinking pauses (a pause replaces one normal
         gap, so only the capped remainder is charged). Regression tests compare
         this against the login action timeout budget.
+
+        The ``< 25s`` comparison is regression-pinned only at realistic
+        short-credential lengths (tested up to 24 characters; review round 2
+        N2): the bound grows linearly with ``char_count`` and crosses 25s near
+        71 characters, reaching roughly 43.5s/85.1s at the contract maxima
+        (login_id 128 / password 256, ``contracts.py``). Pointer travel and
+        CDP latency are outside this bound entirely, so the long-length figures
+        are a documented limitation of the budget claim, not a stage-time
+        promise.
         """
 
         if char_count < 0:
@@ -747,6 +791,15 @@ class HumanizedCredentialLoginInput:
         driver's value attestation plus single-retype recovery remains the
         correctness backstop for a mis-committed value, and every command stays
         inside the trusted Input channel (no JS event dispatch).
+
+        Both direct commands are checked for a CDP error envelope and fail
+        closed (``HumanizedInputCommandError``): pydoll resolves protocol
+        errors into the response instead of raising, so an unchecked return
+        would read an error as success and let the synthesized signature
+        degrade silently (review round 2, card t_7a94fc76 B1). The raised
+        failure rides the driver's existing ``login_<field>_input`` step
+        failure path, and the Process key is released in ``finally`` so no
+        exit path strands vk 229 in the renderer.
         """
 
         timing = self._timing
@@ -754,26 +807,36 @@ class HumanizedCredentialLoginInput:
         await self._dispatch_key(
             "keyDown", _PROCESS_KEY_NAME, _PROCESS_KEY_CODE, _PROCESS_KEY_CODE_VALUE
         )
-        for char in text:
-            await self._execute_command(
-                {
-                    "method": IME_COMPOSITION_METHOD,
-                    "params": {
-                        "text": char,
-                        "selectionStart": 1,
-                        "selectionEnd": 1,
-                        "key": _PROCESS_KEY_NAME,
-                        "code": _PROCESS_KEY_CODE,
-                    },
-                }
+        try:
+            for char in text:
+                response = await self._execute_command(
+                    {
+                        "method": IME_COMPOSITION_METHOD,
+                        "params": {
+                            "text": char,
+                            "selectionStart": 1,
+                            "selectionEnd": 1,
+                            "key": _PROCESS_KEY_NAME,
+                            "code": _PROCESS_KEY_CODE,
+                        },
+                    }
+                )
+                _ensure_cdp_succeeded(IME_COMPOSITION_METHOD, response)
+                await self._sleep(
+                    self._rand.uniform(timing.char_gap_min_seconds, timing.char_gap_max_seconds)
+                )
+            insert_response = await self._execute_command(
+                {"method": INSERT_TEXT_METHOD, "params": {"text": text}}
             )
-            await self._sleep(
-                self._rand.uniform(timing.char_gap_min_seconds, timing.char_gap_max_seconds)
+            _ensure_cdp_succeeded(INSERT_TEXT_METHOD, insert_response)
+        finally:
+            # Review round 2 (card t_7a94fc76 B1): the Process key is released
+            # on every exit path — an error envelope or a promoted exception in
+            # the middle of the sequence must not leave the renderer holding
+            # vk 229 (a stuck key poisons every later field on the page).
+            await self._dispatch_key(
+                "keyUp", _PROCESS_KEY_NAME, _PROCESS_KEY_CODE, _PROCESS_KEY_CODE_VALUE
             )
-        await self._execute_command({"method": INSERT_TEXT_METHOD, "params": {"text": text}})
-        await self._dispatch_key(
-            "keyUp", _PROCESS_KEY_NAME, _PROCESS_KEY_CODE, _PROCESS_KEY_CODE_VALUE
-        )
         self._event_logger.info(
             "KORAIL login input humanized ime chars=%d mode=composition",
             len(text),
@@ -847,6 +910,16 @@ class HumanizedCredentialLoginInput:
                 )
             )
         weight_total = sum(raw_weights)
+        # Review round 2 (card t_7a94fc76 N1): exactly one interval is slept
+        # between each pair of dispatched points, so only the first
+        # ``point_count - 1`` weights ever gate a sleep. Normalizing by the
+        # slept weights makes the total sleep sum to exactly
+        # ``duration_seconds``; dividing by the full weight total instead left
+        # the path arriving 6~9% early (the unslept final weight sat in the
+        # denominator but never in a sleep). The final weight is still sampled
+        # so the seeded RNG stream stays unchanged.
+        slept_weight_total = sum(raw_weights[: point_count - 1])
+        pacing_denominator = slept_weight_total if slept_weight_total > 0.0 else weight_total
         last_rounded: tuple[int, int] | None = None
         for step in range(point_count):
             progress = step / step_denominator
@@ -866,7 +939,7 @@ class HumanizedCredentialLoginInput:
                 await self._dispatch_mouse("mouseMoved", curve_x, curve_y, buttons=0)
                 last_rounded = rounded
             if step < point_count - 1:
-                await self._sleep(duration_seconds * raw_weights[step] / weight_total)
+                await self._sleep(duration_seconds * raw_weights[step] / pacing_denominator)
         self._mouse_position = target
 
     async def _type_char(self, element: Any, char: str) -> float:

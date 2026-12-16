@@ -43,6 +43,7 @@ from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
     INSERT_TEXT_METHOD,
     MOUSE_EVENT_METHOD,
     HumanizedCredentialLoginInput,
+    HumanizedInputCommandError,
     HumanizedLoginInputTiming,
 )
 from rail_waitlist.korail_sidecar.pydoll.login_observation_cdp import execute_observation_command
@@ -122,6 +123,35 @@ class EventRecorder:
 
     def mouse(self) -> list[tuple[dict[str, object], float]]:
         return [(params, at) for method, params, at in self.events if method == MOUSE_EVENT_METHOD]
+
+
+class ScriptedResponseRecorder(EventRecorder):
+    """EventRecorder that can serve CDP error envelopes and promoted exceptions.
+
+    Review round 2 (card t_7a94fc76 B1): the unconditional ``{"result": {}}``
+    double cannot reach either failure contract of the composition commands,
+    so the error-path regressions script per-method responses on top of the
+    same recording surface. Default success answers carry full protocol
+    message shapes (``{"id": ..., "result": ...}``) like production
+    ``_execute_command`` does.
+    """
+
+    def __init__(self, clock: FakeClock) -> None:
+        super().__init__(clock)
+        self.responses: dict[str, object] = {}
+        self.raises: dict[str, type[BaseException]] = {}
+
+    async def execute(self, command: dict[str, object]) -> object:
+        params = command["params"]
+        assert isinstance(params, dict)
+        method = str(command["method"])
+        self.events.append((method, dict(params), self.clock.now))
+        if method in self.raises:
+            raise self.raises[method]("scripted CDP failure")
+        scripted = self.responses.get(method)
+        if scripted is not None:
+            return scripted
+        return {"id": len(self.events), "result": {}}
 
 
 def make_owner(
@@ -685,6 +715,157 @@ async def test_mixed_script_rides_a_single_composition_session() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_method", [IME_COMPOSITION_METHOD, INSERT_TEXT_METHOD])
+async def test_ime_error_envelope_fails_closed_and_releases_the_process_key(
+    failing_method: str,
+) -> None:
+    """Review round 2 (B1): a CDP error envelope must never read as success.
+
+    pydoll resolves protocol errors into the response instead of raising, so
+    the unchecked return let ``{"error": ...}`` flow through the whole
+    composition sequence as if it had succeeded (the reviewer's injection made
+    ``type_text("한")`` return normally). The repaired owner raises
+    ``HumanizedInputCommandError`` at the failing command, commits nothing
+    after the error, and releases the held Process key in ``finally``.
+    """
+
+    clock = FakeClock()
+    recorder = ScriptedResponseRecorder(clock)
+    recorder.responses[failing_method] = {
+        "id": 1,
+        "error": {"code": -32602, "message": "Invalid parameters"},
+    }
+    owner = HumanizedCredentialLoginInput(
+        execute_command=recorder.execute,
+        event_logger=logging.getLogger("test.korail.login_input_humanization"),
+        sleep=clock.sleep,
+        rand=random.Random(7),
+    )
+
+    with pytest.raises(HumanizedInputCommandError):
+        await owner.type_text(clickable(FIELD_BOUNDS), "한글")
+
+    methods = [method for method, _, _ in recorder.events]
+    keyed = [params for method, params, _ in recorder.events if method == DISPATCH_KEY_EVENT_METHOD]
+    assert keyed[-1]["type"] == "keyUp"
+    assert keyed[-1]["key"] == "Process"
+    if failing_method == IME_COMPOSITION_METHOD:
+        # The first composition update already failed: no further update and no
+        # commit may follow the error.
+        assert methods.count(IME_COMPOSITION_METHOD) == 1
+        assert INSERT_TEXT_METHOD not in methods
+    else:
+        # Both characters composed, then the single commit failed closed.
+        assert methods.count(IME_COMPOSITION_METHOD) == 2
+        assert methods.count(INSERT_TEXT_METHOD) == 1
+
+
+@pytest.mark.asyncio
+async def test_ime_promoted_exception_still_releases_the_process_key() -> None:
+    """Review round 2 (B1): an exception mid-sequence must not strand the key.
+
+    The reviewer's injection (a promoted exception at the first composition
+    update) used to skip both the commit and the Process keyUp and escape
+    through the owner; the ``finally`` guarantee now dispatches the keyUp on
+    the way out while the exception still propagates to the driver's
+    ``login_<field>_input`` step-failure path.
+    """
+
+    clock = FakeClock()
+    recorder = ScriptedResponseRecorder(clock)
+    recorder.raises[IME_COMPOSITION_METHOD] = RuntimeError
+    owner = HumanizedCredentialLoginInput(
+        execute_command=recorder.execute,
+        event_logger=logging.getLogger("test.korail.login_input_humanization"),
+        sleep=clock.sleep,
+        rand=random.Random(7),
+    )
+
+    with pytest.raises(RuntimeError):
+        await owner.type_text(clickable(FIELD_BOUNDS), "한글")
+
+    methods = [method for method, _, _ in recorder.events]
+    keyed = [params for method, params, _ in recorder.events if method == DISPATCH_KEY_EVENT_METHOD]
+    process_events = [params for params in keyed if params.get("key") == "Process"]
+    assert [str(params["type"]) for params in process_events] == ["keyDown", "keyUp"]
+    assert INSERT_TEXT_METHOD not in methods
+
+
+@pytest.mark.asyncio
+async def test_ime_happy_path_is_unchanged_with_full_protocol_responses() -> None:
+    """Review round 2 (B1): the envelope check must not misread valid answers.
+
+    Production ``_execute_command`` answers with full CDP messages
+    (``{"id": ..., "result": ...}``); with every response well-formed the
+    composition completes the exact signature the happy-path tests above pin —
+    Process keyDown, one update per character, one commit, Process keyUp —
+    and raises nothing.
+    """
+
+    clock = FakeClock()
+    recorder = ScriptedResponseRecorder(clock)  # default: full-message successes
+    owner = HumanizedCredentialLoginInput(
+        execute_command=recorder.execute,
+        event_logger=logging.getLogger("test.korail.login_input_humanization"),
+        sleep=clock.sleep,
+        rand=random.Random(13),
+    )
+
+    await owner.type_text(clickable(FIELD_BOUNDS), "한글")
+
+    sequence = [(method, params, at) for method, params, at in recorder.events]
+    ime = [params for method, params, _ in sequence if method == IME_COMPOSITION_METHOD]
+    inserts = [params for method, params, _ in sequence if method == INSERT_TEXT_METHOD]
+    process = [
+        (str(params["type"]), at)
+        for method, params, at in sequence
+        if method == DISPATCH_KEY_EVENT_METHOD and params.get("key") == "Process"
+    ]
+    assert [str(params["text"]) for params in ime] == ["한", "글"]
+    assert len(inserts) == 1
+    assert inserts[0]["text"] == "한글"
+    assert [kind for kind, _ in process] == ["keyDown", "keyUp"]
+    first_ime_at = next(at for method, _, at in sequence if method == IME_COMPOSITION_METHOD)
+    insert_at = next(at for method, _, at in sequence if method == INSERT_TEXT_METHOD)
+    assert process[0][1] <= first_ime_at < insert_at <= process[1][1]
+
+
+@pytest.mark.asyncio
+async def test_pointer_path_sleeps_sum_to_exactly_the_sampled_duration() -> None:
+    """Review round 2 (N1): path pacing normalizes over the slept intervals.
+
+    There is one sleep between each pair of dispatched points, so only the
+    first ``point_count - 1`` sampled weights ever gate time. Dividing by the
+    full weight total left the unslept final weight in the denominator and the
+    path arrived 6~9% early (reviewer simulation: seed 0, 22 points, 0.350s
+    duration — the sleeps summed to 0.322150s). The fake clock pins the
+    repaired contract: exactly ``point_count - 1`` sleeps summing to exactly
+    the sampled duration.
+    """
+
+    clock = FakeClock()
+    recorder = EventRecorder(clock)
+    slept: list[float] = []
+
+    async def recording_sleep(seconds: float) -> None:
+        slept.append(seconds)
+        await clock.sleep(seconds)
+
+    owner = HumanizedCredentialLoginInput(
+        execute_command=recorder.execute,
+        event_logger=logging.getLogger("test.korail.login_input_humanization"),
+        sleep=recording_sleep,
+        rand=random.Random(0),
+    )
+
+    await owner._pointer_path((0.0, 0.0), (100.0, 100.0), point_count=22, duration_seconds=0.350)
+
+    assert len(slept) == 21
+    assert all(seconds > 0.0 for seconds in slept)
+    assert sum(slept) == pytest.approx(0.350, abs=1e-9)
+
+
+@pytest.mark.asyncio
 async def test_click_path_continues_from_the_ambient_rest_position() -> None:
     owner, recorder, _ = make_owner(31)
     await owner.type_text(clickable(FIELD_BOUNDS), "ab")
@@ -745,13 +926,28 @@ def test_timing_ranges_must_be_ordered() -> None:
 
 
 def test_worst_case_field_budget_stays_inside_the_action_timeout() -> None:
-    """Card t_7a94fc76 (B1-b): dwell + pauses may not blow the 25s budget."""
+    """Card t_7a94fc76 (B1-b): dwell + pauses may not blow the 25s budget.
+
+    Review round 2 (N2) scopes the claim: the ``< 25s`` comparison holds at the
+    validated short-credential lengths (realistic fields, tested up to 24
+    characters). The bound is linear in ``char_count`` and crosses 25s near 71
+    characters, so the contract maxima (login_id 128 / password 256,
+    ``contracts.py``) are pinned below as the documented limitation of the
+    budget claim — not a stage-time promise. Pointer travel and CDP latency
+    are outside this bound entirely.
+    """
 
     timing = HumanizedLoginInputTiming()
     # An empty field still pays the reading dwell; growth is monotone.
     assert timing.worst_case_field_seconds(0) == pytest.approx(timing.pre_type_dwell_max_seconds)
     assert timing.worst_case_field_seconds(24) < 25.0
     assert timing.worst_case_field_seconds(25) > timing.worst_case_field_seconds(24)
+    # Documented limitation figures (review round 2 N2): 0.8s dwell + n*0.105s
+    # holds + 0.22s normal gaps + two capped 0.9s thinking pauses at those
+    # lengths; the 71-character row shows where the 25s budget is crossed.
+    assert timing.worst_case_field_seconds(71) == pytest.approx(25.015)
+    assert timing.worst_case_field_seconds(128) == pytest.approx(43.540)
+    assert timing.worst_case_field_seconds(256) == pytest.approx(85.140)
     with pytest.raises(ValueError):
         timing.worst_case_field_seconds(-1)
 

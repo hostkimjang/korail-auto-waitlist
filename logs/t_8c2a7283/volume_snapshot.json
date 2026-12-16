@@ -1,0 +1,616 @@
+{
+ "card": "t_8c2a7283",
+ "method": "B2_volume_snapshot_readonly",
+ "generated_utc": "2026-12-16T11:43:32+00:00",
+ "src": "/src",
+ "inventory_scope": {
+  "d_table_keys": [
+   "BM-clickRate",
+   "BM-clickRateSummary",
+   "BM-clickTimes",
+   "BM-lastClickTime",
+   "bm_scraping_nav_history",
+   "bm_scraping_prev_interaction",
+   "bm-captcha",
+   "bm_cap_ok",
+   "BM-session-id",
+   "bm_sid",
+   "spf_sid_key",
+   "BM-login-id",
+   "BM-pending-post",
+   "BM-sp-current",
+   "BM-screen-urls",
+   "nnbk_state"
+  ],
+  "bundle_extra_keys": [
+   "BM-agent-config",
+   "BM-devtools-whitelist",
+   "developer-tools",
+   "BM-cookie-initialized",
+   "x-botmanager-location",
+   "BM-browser-agent-1.9.1"
+  ],
+  "prefix_probes": [
+   "_dt",
+   "dp_",
+   "HOLIDAY"
+  ],
+  "validate_window_days_corrected": [
+   1825.0,
+   1.0
+  ],
+  "window_source": "botmanager-browser-agent.js @176384: n < a-15768e7 || n > a+864e5"
+ },
+ "cookies": {
+  "path_exists": true,
+  "size_bytes": 28672,
+  "mtime_age_days": 0.41,
+  "cookie_count": 12,
+  "korail_cookies": [
+   {
+    "host_key": ".korail.com",
+    "name": "BM-login-id",
+    "path": "/",
+    "is_secure": 1,
+    "is_httponly": 0,
+    "is_persistent": 1,
+    "source_scheme": 2,
+    "has_expires": 1,
+    "expires_utc_age_days": -364.59,
+    "last_access_utc_age_days": 0.41,
+    "creation_utc_age_days": 1.01
+   },
+   {
+    "host_key": ".korail.com",
+    "name": "BM-session-id",
+    "path": "/",
+    "is_secure": 1,
+    "is_httponly": 0,
+    "is_persistent": 1,
+    "source_scheme": 2,
+    "has_expires": 1,
+    "expires_utc_age_days": -363.99,
+    "last_access_utc_age_days": 0.41,
+    "creation_utc_age_days": 1.01
+   },
+   {
+    "host_key": "www.korail.com",
+    "name": "JSESSIONID",
+    "path": "/",
+    "is_secure": 0,
+    "is_httponly": 1,
+    "is_persistent": 0,
+    "source_scheme": 2,
+    "has_expires": 0,
+    "expires_utc_age_days": null,
+    "last_access_utc_age_days": 0.41,
+    "creation_utc_age_days": 0.41
+   },
+   {
+    "host_key": "www.korail.com",
+    "name": "WMONID",
+    "path": "/",
+    "is_secure": 0,
+    "is_httponly": 0,
+    "is_persistent": 1,
+    "source_scheme": 2,
+    "has_expires": 1,
+    "expires_utc_age_days": -349.3,
+    "last_access_utc_age_days": 0.41,
+    "creation_utc_age_days": 16.08
+   },
+   {
+    "host_key": "www.korail.com",
+    "name": "_dts",
+    "path": "/",
+    "is_secure": 0,
+    "is_httponly": 0,
+    "is_persistent": 0,
+    "source_scheme": 2,
+    "has_expires": 0,
+    "expires_utc_age_days": null,
+    "last_access_utc_age_days": 0.41,
+    "creation_utc_age_days": 15.13
+   }
+  ],
+  "other_hosts_summary": {
+   ".google.com": {
+    "count": 3,
+    "names": [
+     "AEC",
+     "NID",
+     "SEARCH_SAMESITE"
+    ],
+    "max_creation_age": 15.41,
+    "expired_count": 3
+   },
+   ".youtube.com": {
+    "count": 4,
+    "names": [
+     "VISITOR_INFO1_LIVE",
+     "VISITOR_PRIVACY_METADATA",
+     "__Secure-ROLLOUT_TOKEN",
+     "__Secure-YNID"
+    ],
+    "max_creation_age": 15.41,
+    "expired_count": 4
+   }
+  },
+  "inventory_key_cookie_hits": {
+   "BM-clickRate": false,
+   "BM-clickRateSummary": false,
+   "BM-clickTimes": false,
+   "BM-lastClickTime": false,
+   "bm_scraping_nav_history": false,
+   "bm_scraping_prev_interaction": false,
+   "bm-captcha": false,
+   "bm_cap_ok": false,
+   "BM-session-id": true,
+   "bm_sid": false,
+   "spf_sid_key": false,
+   "BM-login-id": true,
+   "BM-pending-post": false,
+   "BM-sp-current": false,
+   "BM-screen-urls": false,
+   "nnbk_state": false,
+   "BM-agent-config": false,
+   "BM-devtools-whitelist": false,
+   "developer-tools": false,
+   "BM-cookie-initialized": false,
+   "x-botmanager-location": false,
+   "BM-browser-agent-1.9.1": false
+  }
+ },
+ "local_storage": {
+  "store": "Default/Local Storage/leveldb",
+  "files": [
+   {
+    "name": "000005.ldb",
+    "bytes": 14768,
+    "mtime_age_days": 13.08
+   },
+   {
+    "name": "000027.ldb",
+    "bytes": 71050,
+    "mtime_age_days": 12.56
+   },
+   {
+    "name": "000028.log",
+    "bytes": 22976,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "000029.ldb",
+    "bytes": 73076,
+    "mtime_age_days": 12.48
+   },
+   {
+    "name": "CURRENT",
+    "bytes": 16,
+    "mtime_age_days": 16.08
+   },
+   {
+    "name": "LOCK",
+    "bytes": 0,
+    "mtime_age_days": 16.08
+   },
+   {
+    "name": "LOG",
+    "bytes": 310,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "LOG.old",
+    "bytes": 310,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "MANIFEST-000001",
+    "bytes": 1665,
+    "mtime_age_days": 12.48
+   }
+  ],
+  "exists": true,
+  "summary": {
+   "total_bytes": 184171,
+   "korail_origin_token_hits": 231,
+   "key_matrix": {
+    "BM-clickRate": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-clickRateSummary": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-clickTimes": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-lastClickTime": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_scraping_nav_history": {
+     "ascii_files": [
+      "000028.log"
+     ],
+     "utf16_files": [],
+     "present_in_raw_bytes": true
+    },
+    "bm_scraping_prev_interaction": {
+     "ascii_files": [
+      "000028.log"
+     ],
+     "utf16_files": [],
+     "present_in_raw_bytes": true
+    },
+    "bm-captcha": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_cap_ok": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-session-id": {
+     "ascii_files": [
+      "000028.log"
+     ],
+     "utf16_files": [],
+     "present_in_raw_bytes": true
+    },
+    "bm_sid": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "spf_sid_key": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-login-id": {
+     "ascii_files": [
+      "000028.log"
+     ],
+     "utf16_files": [],
+     "present_in_raw_bytes": true
+    },
+    "BM-pending-post": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-sp-current": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-screen-urls": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "nnbk_state": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-agent-config": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-devtools-whitelist": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "developer-tools": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-cookie-initialized": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "x-botmanager-location": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-browser-agent-1.9.1": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    }
+   },
+   "prefix_probe_counts": {
+    "_dt": 0,
+    "dp_": 0,
+    "HOLIDAY": 0
+   },
+   "prefix_probe_note": "접두 부분 문자열 카운트 — 키 경계가 없어 개체 수는 아님(2차 관찰)",
+   "sid_candidate_count": 0,
+   "sid_candidates": {
+    "age_days_min": null,
+    "age_days_max": null,
+    "within_validate_window_count": 0,
+    "validate_window_days_corrected": [
+     1825.0,
+     1.0
+    ],
+    "note": "원문 미보유 — base36 ms 해석 가능 토큰의 파생 나이일 분포만"
+   },
+   "blind_spot_note": "레벨디비 압축 블록은 원시 바이트 스캔에 안 뜰 수 있다 — 부재 단정은 브라우저 모드(스토리지 API 직접 열람) 결과로만 확정한다"
+  }
+ },
+ "session_storage": {
+  "store": "Default/Session Storage",
+  "files": [
+   {
+    "name": "000005.ldb",
+    "bytes": 22414,
+    "mtime_age_days": 13.09
+   },
+   {
+    "name": "000008.ldb",
+    "bytes": 21650,
+    "mtime_age_days": 12.97
+   },
+   {
+    "name": "000010.log",
+    "bytes": 49183,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "000011.ldb",
+    "bytes": 21866,
+    "mtime_age_days": 12.56
+   },
+   {
+    "name": "CURRENT",
+    "bytes": 16,
+    "mtime_age_days": 15.34
+   },
+   {
+    "name": "LOCK",
+    "bytes": 0,
+    "mtime_age_days": 15.34
+   },
+   {
+    "name": "LOG",
+    "bytes": 298,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "LOG.old",
+    "bytes": 298,
+    "mtime_age_days": 0.41
+   },
+   {
+    "name": "MANIFEST-000001",
+    "bytes": 402,
+    "mtime_age_days": 12.56
+   }
+  ],
+  "exists": true,
+  "summary": {
+   "total_bytes": 116127,
+   "korail_origin_token_hits": 86,
+   "key_matrix": {
+    "BM-clickRate": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-clickRateSummary": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-clickTimes": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-lastClickTime": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_scraping_nav_history": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_scraping_prev_interaction": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm-captcha": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_cap_ok": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-session-id": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "bm_sid": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "spf_sid_key": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-login-id": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-pending-post": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-sp-current": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-screen-urls": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "nnbk_state": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-agent-config": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-devtools-whitelist": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "developer-tools": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-cookie-initialized": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "x-botmanager-location": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    },
+    "BM-browser-agent-1.9.1": {
+     "ascii_files": [],
+     "utf16_files": [],
+     "present_in_raw_bytes": false
+    }
+   },
+   "prefix_probe_counts": {
+    "_dt": 1,
+    "dp_": 0,
+    "HOLIDAY": 0
+   },
+   "prefix_probe_note": "접두 부분 문자열 카운트 — 키 경계가 없어 개체 수는 아님(2차 관찰)",
+   "sid_candidate_count": 0,
+   "sid_candidates": {
+    "age_days_min": null,
+    "age_days_max": null,
+    "within_validate_window_count": 0,
+    "validate_window_days_corrected": [
+     1825.0,
+     1.0
+    ],
+    "note": "원문 미보유 — base36 ms 해석 가능 토큰의 파생 나이일 분포만"
+   },
+   "blind_spot_note": "레벨디비 압축 블록은 원시 바이트 스캔에 안 뜰 수 있다 — 부재 단정은 브라우저 모드(스토리지 API 직접 열람) 결과로만 확정한다"
+  }
+ },
+ "prefs_and_misc": {
+  "Default/Preferences": {
+   "path_exists": true,
+   "size_bytes": 87737,
+   "mtime_age_days": 0.41,
+   "root_key_count": 61,
+   "safe_flags": {
+    "browser_exit_type": null,
+    "browser_exited_cleanly": null,
+    "profile_exited_cleanly": null,
+    "session_restore_on_startup": null,
+    "session_startup_urls_count": 0,
+    "extensions_settings_count": 0
+   }
+  },
+  "Local State": {
+   "path_exists": true,
+   "size_bytes": 14782,
+   "mtime_age_days": 0.41,
+   "root_key_count": 43
+  },
+  "Default/Sessions": {
+   "child_count": 3,
+   "children_preview": [
+    "Session_13441227591765291",
+    "Tabs_13441859649667504",
+    "Tabs_13441859717660730"
+   ]
+  },
+  "Default/Sessions_Encrypted": {
+   "child_count": 3,
+   "children_preview": [
+    "Session_13441227591765801",
+    "Tabs_13441859649667845",
+    "Tabs_13441859717661097"
+   ]
+  },
+  "singleton_locks_present": {
+   "SingletonLock": false,
+   "SingletonCookie": false,
+   "SingletonSocket": false
+  },
+  "marker_file_exists": true
+ },
+ "dir_sizes": [
+  {
+   "path": "Default/Local Storage",
+   "exists": true,
+   "file_count": 9,
+   "total_bytes": 184171,
+   "newest_mtime_age_days": 0.41
+  },
+  {
+   "path": "Default/Session Storage",
+   "exists": true,
+   "file_count": 9,
+   "total_bytes": 116127,
+   "newest_mtime_age_days": 0.41
+  },
+  {
+   "path": "Default",
+   "exists": true,
+   "file_count": 7600,
+   "total_bytes": 419470137,
+   "newest_mtime_age_days": 0.41
+  },
+  {
+   "path": "",
+   "exists": true,
+   "file_count": 7821,
+   "total_bytes": 536980734,
+   "newest_mtime_age_days": 0.41
+  }
+ ]
+}

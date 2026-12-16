@@ -1,0 +1,10 @@
+phase removed_stale_lock name=SingletonLock
+phase removed_stale_lock name=SingletonCookie
+phase removed_stale_lock name=SingletonSocket
+phase server_started port=443 serve=/work/diag_serve
+phase browser_start port=35771 chrome=/ms-playwright/chromium-1187/chrome-linux/chrome
+Browser failed to start within timeout
+phase error FailedToStartBrowser: Failed to start the browser
+Stop called but browser is not running
+teardown browser_stop_error=BrowserNotRunning
+phase teardown_done

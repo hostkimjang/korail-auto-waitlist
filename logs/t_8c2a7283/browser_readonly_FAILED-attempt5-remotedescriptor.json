@@ -1,0 +1,13 @@
+{
+ "type": "object",
+ "className": "Object",
+ "description": "Object",
+ "objectId": "-2677319529031465896.1.1",
+ "_meta": {
+  "url_requested": "https://www.korail.com/__b2_diag.html",
+  "chrome_binary": "/ms-playwright/chromium-1187/chrome-linux/chrome",
+  "profile_dir": "/work/profile_minimal",
+  "profile_dir_basename": "profile_minimal",
+  "origin_mismatch": true
+ }
+}

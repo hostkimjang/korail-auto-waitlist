@@ -1,0 +1,4 @@
+phase server_started port=443 serve=/work/diag_serve
+phase browser_start port=40319 chrome=/ms-playwright/chromium-1187/chrome-linux/chrome
+phase error ArgumentAlreadyExistsInOptions: Argument already exists: --no-first-run
+phase teardown_done

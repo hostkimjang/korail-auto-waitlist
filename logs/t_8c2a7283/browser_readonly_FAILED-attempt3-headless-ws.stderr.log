@@ -1,0 +1,6 @@
+phase server_started port=443 serve=/work/diag_serve
+phase browser_start port=59925 chrome=/ms-playwright/chromium-1187/chrome-linux/chrome
+phase error WebSocketConnectionClosed: The WebSocket connection is closed
+Stop called but browser is not running
+teardown browser_stop_error=BrowserNotRunning
+phase teardown_done

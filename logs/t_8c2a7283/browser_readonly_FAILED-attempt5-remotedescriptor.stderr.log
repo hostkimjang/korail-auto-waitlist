@@ -1,0 +1,8 @@
+phase removed_stale_lock name=SingletonLock
+phase removed_stale_lock name=SingletonCookie
+phase removed_stale_lock name=SingletonSocket
+phase server_started port=443 serve=/work/diag_serve
+phase browser_start port=40109 chrome=/ms-playwright/chromium-1187/chrome-linux/chrome
+phase browser_started
+phase collect_done rc=2
+phase teardown_done

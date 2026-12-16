@@ -46,7 +46,7 @@ from .login_click_observability import (
     CLICK_TARGET_REAIM_BUDGET_SECONDS,
     parse_click_target_probe,
 )
-from .login_observation_cdp import execute_observation_command
+from .login_observation_cdp import await_with_caller_deadline, execute_observation_command
 
 __all__ = (
     "HumanizedCredentialLoginInput",
@@ -406,17 +406,25 @@ class HumanizedCredentialLoginInput:
         # dispatch are NEW observation calls — each is capped so a hung
         # renderer cannot hold the original click behind observation alone.
         # Expiry falls into the existing fail-open tokens below; the press
-        # keeps the original landing point either way.
+        # keeps the original landing point either way. Review round R1: the
+        # cap rides the observation boundary's caller-side deadline instead of
+        # a bare ``asyncio.timeout`` — while the vendor reconnects it tears the
+        # old socket down inside ``suppress(CancelledError)``, which absorbs
+        # the timeout's cancellation, so the bare form was silently void
+        # exactly when the connection was unhealthy mid-call.
         try:
-            async with asyncio.timeout(CLICK_TARGET_REAIM_BUDGET_SECONDS):
-                fresh_bounds = await element.get_bounds_using_js()
+            fresh_bounds = await await_with_caller_deadline(
+                element.get_bounds_using_js(), CLICK_TARGET_REAIM_BUDGET_SECONDS
+            )
             reaimed = self._landing_target(fresh_bounds)
         except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
             self._log_click_target_missed(first, reaim_outcome="bounds_error")
             return target
         try:
-            async with asyncio.timeout(CLICK_TARGET_REAIM_BUDGET_SECONDS):
-                await self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0)
+            await await_with_caller_deadline(
+                self._dispatch_mouse("mouseMoved", reaimed[0], reaimed[1], buttons=0),
+                CLICK_TARGET_REAIM_BUDGET_SECONDS,
+            )
         except Exception:  # noqa: BLE001 -- a lost re-aim must never fail the click.
             self._log_click_target_missed(first, reaim_outcome="dispatch_error")
             return target
@@ -447,23 +455,28 @@ class HumanizedCredentialLoginInput:
         own ~60s response timeout or connection teardown, so an
         ``asyncio.timeout`` cancellation left every timed-out probe registered
         (review round 3 reproduced pending growth 0→1→2→3 across three
-        non-responses).
+        non-responses). Review round R1: the probe also hands its budget to
+        the boundary itself — the deadline is enforced caller-side (the
+        command runs as its own task and the caller stops waiting at expiry),
+        so a reconnect that absorbs cancellations can no longer void the cap;
+        a route unhealthy at dispatch skips the issue and demotes through this
+        same ``None``.
         """
 
         try:
-            async with asyncio.timeout(CLICK_TARGET_PROBE_TIMEOUT_SECONDS):
-                result = await execute_observation_command(
-                    element,
-                    {
-                        "method": "Runtime.callFunctionOn",
-                        "params": {
-                            "functionDeclaration": CLICK_TARGET_PROBE_SCRIPT,
-                            "objectId": element._object_id,
-                            "arguments": [{"value": point[0]}, {"value": point[1]}],
-                            "returnByValue": True,
-                        },
+            result = await execute_observation_command(
+                element,
+                {
+                    "method": "Runtime.callFunctionOn",
+                    "params": {
+                        "functionDeclaration": CLICK_TARGET_PROBE_SCRIPT,
+                        "objectId": element._object_id,
+                        "arguments": [{"value": point[0]}, {"value": point[1]}],
+                        "returnByValue": True,
                     },
-                )
+                },
+                budget_seconds=CLICK_TARGET_PROBE_TIMEOUT_SECONDS,
+            )
         except Exception:  # noqa: BLE001 -- probe trouble is evidence, not a verdict.
             return None
         return parse_click_target_probe(result)

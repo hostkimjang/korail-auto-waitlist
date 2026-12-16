@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock, call
 import pytest
 from pydoll.connection.connection_handler import ConnectionHandler
 from pydoll.elements.web_element import WebElement
+from websockets.protocol import State
 
 import rail_waitlist.korail_pydoll_auth_actor as auth_actor_module
 import rail_waitlist.korail_pydoll_auth_contracts as auth_contracts_module
@@ -3988,4 +3990,216 @@ async def test_pre_click_attestation_budget_caps_hung_renderer_and_submits_once(
     # The cleanup boundary removed each timed-out read's own registration.
     assert manager._pending_commands == {}
     # Observation never refuses the submission: exactly one click dispatches.
+    submit.assert_awaited_once()
+
+
+# --- card t_e12aa556 (review rounds R1/R2): reconnect-window degradation and
+# exceptionDetails precedence ---------------------------------------------
+
+
+async def _stalling_reader_task(stall_seconds: float) -> None:
+    try:
+        await asyncio.sleep(3600)
+    except asyncio.CancelledError:
+        # Keep the teardown's ``await self._receive_task`` suspended inside the
+        # vendor's suppression window long enough for the budget to expire there.
+        await asyncio.sleep(stall_seconds)
+
+
+async def _reconnecting_world(
+    *,
+    stall_seconds: float,
+    reconnect_delay: float,
+    answer: Callable[[dict[str, object]], object],
+) -> SimpleNamespace:
+    """A real ConnectionHandler that is unhealthy at dispatch time.
+
+    Twin of the humanization suite's fixture: the closed-state socket plus a
+    live reader task send the vendor down its real reconnect path; the fake
+    connector then takes ``reconnect_delay`` seconds and answers every
+    command with ``answer``.
+    """
+    sent: list[dict[str, object]] = []
+    world = SimpleNamespace(sent=sent, reconnected=False)
+
+    async def fake_connector(address: str, **kwargs: object) -> Any:
+        await asyncio.sleep(reconnect_delay)
+        world.reconnected = True
+
+        class FakeSocket:
+            state = State.OPEN
+
+            async def send(self, message: str) -> None:
+                payload = json.loads(message)
+                sent.append(payload)
+                world.handler._command_manager.resolve_command(
+                    payload["id"], json.dumps(answer(payload))
+                )
+
+            async def recv(self) -> str:
+                await asyncio.sleep(3600)  # parks the fresh reader until teardown.
+                return ""
+
+            async def close(self) -> None:
+                return None
+
+        return FakeSocket()
+
+    world.handler = ConnectionHandler(ws_address="ws://fake-page", ws_connector=fake_connector)
+    world.manager = world.handler._command_manager
+    world.handler._ws_connection = SimpleNamespace(
+        state=State.CLOSED, close=AsyncMock(), send=AsyncMock()
+    )
+    world.reader = asyncio.create_task(_stalling_reader_task(stall_seconds))
+    world.handler._receive_task = world.reader
+    # Let the reader reach its own suspension point before any dispatch: a
+    # not-yet-started reader would be cancelled without ever opening the
+    # teardown window, and the repro geometry depends on that window being
+    # open when the budget expires inside it.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    return world
+
+
+@pytest.mark.asyncio
+async def test_pre_click_attestation_reconnect_window_degrades_inside_budget(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    world = await _reconnecting_world(
+        stall_seconds=0.3,
+        reconnect_delay=0.15,
+        answer=lambda _payload: _attestation_shell(False),
+    )
+    monkeypatch.setattr(
+        "rail_waitlist.korail_sidecar.pydoll.login_driver."
+        "PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS",
+        0.05,
+        raising=False,
+    )
+
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(return_value=_attestation_shell(True)),
+    )
+    control._object_id = "hung-field"
+    control._resolve_routing = lambda: (world.handler, None)
+    # The real vendor element route: registration + send + 60s response wait,
+    # with the reconnect suppression window the review reproduced inside it.
+    control._execute_command = lambda command: WebElement._execute_command(control, command)
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    async def bounded_submit() -> bool:
+        async with asyncio.timeout(5.0):  # safety net: unfixed code waits out the reconnect.
+            return await session._submit_login_form(_credential())
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        assert await bounded_submit() is True
+        elapsed = loop.time() - started
+    finally:
+        world.reader.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await world.reader
+        await asyncio.sleep(0.15)
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    assert "KORAIL login pre-click value attestation field=identity result=error" in attestations
+    assert "KORAIL login pre-click value attestation field=password result=error" in attestations
+    assert elapsed < 0.25, "the expired deadline waited out the reconnect window"
+    # The health gate stopped both issues: nothing reached the wire or registered.
+    assert world.sent == []
+    assert world.manager._pending_commands == {}
+    assert world.reconnected is False
+
+
+# Review round R2 (defect ② follow-up): V8 reports a thrown evaluation as
+# exceptionDetails PLUS the value it had produced when it threw — the review
+# probed the pinned protocol schema and reproduced ``thrown false`` arriving
+# as value=false beside the details. The passive reader must treat that
+# envelope as a protocol failure whatever boolean rides along; the rejecting
+# gate keeps its byte-identical reader and is untouched here.
+
+_R2_THROWN_FALSE = {
+    "id": 1,
+    "result": {
+        "result": {"type": "boolean", "value": False},
+        "exceptionDetails": {"text": "Uncaught", "line": 3, "executionContextId": 1},
+    },
+}
+_R2_THROWN_TRUE = {
+    "id": 1,
+    "result": {
+        "result": {"type": "boolean", "value": True},
+        "exceptionDetails": {"text": "Uncaught", "line": 3},
+    },
+}
+_R2_SUBTYPE_ERROR = {
+    "id": 1,
+    "result": {
+        "result": {"type": "object", "subtype": "error", "className": "Error"},
+        "exceptionDetails": {"text": "boom"},
+    },
+}
+_R2_TOP_LEVEL_EXCEPTION = {"id": 1, "exceptionDetails": {"text": "boom"}}
+_R2_NORMAL_FALSE = {"id": 1, "result": {"result": {"type": "boolean", "value": False}}}
+_R2_NORMAL_TRUE = {"id": 1, "result": {"result": {"type": "boolean", "value": True}}}
+
+
+@pytest.mark.parametrize(
+    ("envelope", "expected_token"),
+    [
+        pytest.param(_R2_THROWN_FALSE, "error", id="thrown-false-is-not-cleared"),
+        pytest.param(_R2_THROWN_TRUE, "error", id="thrown-true-is-not-preserved"),
+        pytest.param(_R2_SUBTYPE_ERROR, "error", id="error-subtype-carries-no-value"),
+        pytest.param(_R2_TOP_LEVEL_EXCEPTION, "error", id="top-level-details-fail-closed"),
+        pytest.param(_R2_NORMAL_FALSE, "cleared", id="normal-false-still-cleared"),
+        pytest.param(_R2_NORMAL_TRUE, "preserved", id="normal-true-still-preserved"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_pre_click_attestation_exception_details_beat_any_boolean_value(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    envelope: dict[str, object],
+    expected_token: str,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    control = SimpleNamespace(
+        clear=AsyncMock(),
+        type_text=AsyncMock(),
+        execute_script=AsyncMock(side_effect=[_attestation_shell(True)] * 4),
+    )
+    control._object_id = "fixture-field"
+    control._resolve_routing = lambda: (None, None)
+    control._execute_command = AsyncMock(side_effect=[envelope, _attestation_shell(True)])
+    monkeypatch.setattr(
+        session,
+        "_wait_for_login_controls",
+        AsyncMock(
+            return_value=(control, control, SimpleNamespace(click=lambda **_kwargs: submit()))
+        ),
+    )
+    caplog.set_level("INFO")
+
+    assert await session._submit_login_form(_credential()) is True
+
+    attestations = marker_messages(caplog, "pre-click value attestation")
+    assert (
+        f"KORAIL login pre-click value attestation field=identity result={expected_token}"
+        in attestations
+    )
+    # One degraded field never skips the other: the password still reads preserved.
+    assert (
+        "KORAIL login pre-click value attestation field=password result=preserved" in attestations
+    )
     submit.assert_awaited_once()

@@ -1159,6 +1159,10 @@ class PydollLoginDomDriver:
             # Expiry lands as TimeoutError in the handler below — the
             # observation boundary has already removed this read's own
             # registration by then — and the field demotes to ``error``.
+            # Review round R1: the read passes the same cap to the observation
+            # boundary, which enforces it caller-side even while the vendor's
+            # reconnect path absorbs cancellations; the ``asyncio.timeout``
+            # below stays as the second layer.
             try:
                 async with asyncio.timeout(
                     min(PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS, self._timeout_seconds)
@@ -1190,7 +1194,11 @@ class PydollLoginDomDriver:
         The command rides the cancellation-safe observation boundary (same
         cleanup contract as the click probe), so a capped or externally
         cancelled read removes its own CDP registration and leaves siblings
-        and late replies alone.
+        and late replies alone. Review round R1: the read also carries its
+        per-field budget to the boundary, which enforces it caller-side even
+        while a vendor reconnect absorbs cancellations. Review round R2:
+        ``exceptionDetails`` outranks any co-arriving boolean — a thrown
+        evaluation never produces H-C evidence whatever value it carries.
         """
 
         object_id = getattr(control, "_object_id", None)
@@ -1210,11 +1218,28 @@ class PydollLoginDomDriver:
                     "returnByValue": True,
                 },
             },
+            budget_seconds=min(PRE_CLICK_VALUE_ATTESTATION_BUDGET_SECONDS, self._timeout_seconds),
         )
         if isinstance(result, Mapping) and "error" in result:
             return "error"
         outer = result.get("result") if isinstance(result, Mapping) else None
+        # Card t_e12aa556 (review round R2): ``exceptionDetails`` outranks the
+        # value. V8 reports a thrown evaluation as exceptionDetails PLUS
+        # whatever value the script had produced when it threw (verified
+        # against the protocol schema: a thrown ``false`` arrives with
+        # ``value=false`` beside the details) — that comparison never ran, so
+        # the envelope is a protocol failure regardless of the boolean riding
+        # along. Fail toward ``error`` before any value reading, at both
+        # envelope levels.
+        if isinstance(result, Mapping) and "exceptionDetails" in result:
+            return "error"
+        if isinstance(outer, Mapping) and "exceptionDetails" in outer:
+            return "error"
         inner = outer.get("result", outer) if isinstance(outer, Mapping) else None
+        # An error-subtype object carries no comparable value either; every
+        # other non-boolean shape falls through to the same verdict below.
+        if isinstance(inner, Mapping) and inner.get("subtype") == "error":
+            return "error"
         value = inner.get("value") if isinstance(inner, Mapping) else None
         if value is True:
             return "preserved"

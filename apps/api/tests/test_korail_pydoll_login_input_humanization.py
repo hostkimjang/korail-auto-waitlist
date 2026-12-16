@@ -20,7 +20,7 @@ import logging
 import math
 import random
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydoll.connection.connection_handler import ConnectionHandler
 from pydoll.elements.web_element import WebElement
+from websockets.protocol import State
 
 from rail_waitlist.korail_pydoll_browser import KorailCredentialInput, _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
@@ -38,6 +39,7 @@ from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
     HumanizedCredentialLoginInput,
     HumanizedLoginInputTiming,
 )
+from rail_waitlist.korail_sidecar.pydoll.login_observation_cdp import execute_observation_command
 
 BUTTON_BOUNDS = {"x": 400.0, "y": 300.0, "width": 160.0, "height": 48.0}
 FIELD_BOUNDS = {"x": 300.0, "y": 210.0, "width": 280.0, "height": 44.0}
@@ -1348,3 +1350,212 @@ async def test_click_target_reaim_dispatch_timeout_fails_open_at_original_point(
     assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
     assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
     assert (release_params["x"], release_params["y"]) == (press_params["x"], press_params["y"])
+
+
+# --- card t_e12aa556 (review round R1): the budget caps must survive the
+# vendor's reconnect suppression -----------------------------------------
+# The review reproduced the nullification with the pinned vendor + fake
+# socket: ``ConnectionHandler._teardown_connection`` awaits the cancelled
+# receive task inside ``suppress(asyncio.CancelledError, Exception)``, and
+# CPython's ``asyncio.timeout`` converts only a cancellation that propagates
+# out of its body (timeouts ``__aexit__``). A deadline riding the bare form
+# is therefore absorbed exactly while the connection is unhealthy mid-call,
+# and the observation command runs on through reconnect, send and response
+# past the caller's budget. These regressions rebuild that world with the
+# real handler: the probe site gates the issue, the re-aim bounds read
+# demotes inside the cap, and the boundary itself returns control at the
+# budget even against a straggler that absorbs every cancellation.
+
+
+async def _stalling_reader(stall_seconds: float) -> None:
+    try:
+        await asyncio.sleep(3600)
+    except asyncio.CancelledError:
+        # Keep the teardown's ``await self._receive_task`` suspended inside the
+        # vendor's suppression window long enough for the budget to expire there.
+        await asyncio.sleep(stall_seconds)
+
+
+async def _reconnecting_world(
+    *, stall_seconds: float, reconnect_delay: float, answer: Callable[[dict[str, object]], object]
+) -> SimpleNamespace:
+    """A real ConnectionHandler that is unhealthy at dispatch time.
+
+    The closed-state socket plus a live reader task send the vendor down its
+    real reconnect path; the fake connector then takes ``reconnect_delay``
+    seconds and answers every command with ``answer``.
+    """
+    sent: list[dict[str, object]] = []
+    world = SimpleNamespace(sent=sent, reconnected=False)
+
+    async def fake_connector(address: str, **kwargs: object) -> Any:
+        await asyncio.sleep(reconnect_delay)
+        world.reconnected = True
+
+        class FakeSocket:
+            state = State.OPEN
+
+            async def send(self, message: str) -> None:
+                payload = json.loads(message)
+                sent.append(payload)
+                world.handler._command_manager.resolve_command(
+                    payload["id"], json.dumps(answer(payload))
+                )
+
+            async def recv(self) -> str:
+                await asyncio.sleep(3600)  # parks the fresh reader until teardown.
+                return ""
+
+            async def close(self) -> None:
+                return None
+
+        return FakeSocket()
+
+    world.handler = ConnectionHandler(ws_address="ws://fake-page", ws_connector=fake_connector)
+    world.manager = world.handler._command_manager
+    world.handler._ws_connection = SimpleNamespace(
+        state=State.CLOSED, close=AsyncMock(), send=AsyncMock()
+    )
+    world.reader = asyncio.create_task(_stalling_reader(stall_seconds))
+    world.handler._receive_task = world.reader
+    # Let the reader reach its own suspension point before any dispatch: a
+    # not-yet-started reader would be cancelled without ever opening the
+    # teardown window, and the repro geometry depends on that window being
+    # open when the budget expires inside it.
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    return world
+
+
+async def _drain_reconnecting_world(world: SimpleNamespace) -> None:
+    world.reader.cancel()
+    with suppress(asyncio.CancelledError, Exception):
+        await world.reader
+    await asyncio.sleep(0.15)  # let any detached straggler finish its kill schedule.
+
+
+@pytest.mark.asyncio
+async def test_click_probe_reconnect_window_caps_and_never_issues(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, _, _ = make_owner(7)
+    world = await _reconnecting_world(
+        stall_seconds=0.3, reconnect_delay=0.15, answer=lambda _payload: _hit_shell()
+    )
+    element = WebElement("login-button-object", world.handler)
+    monkeypatch.setattr(humanization_module, "CLICK_TARGET_PROBE_TIMEOUT_SECONDS", 0.05)
+
+    loop = asyncio.get_running_loop()
+    with caplog.at_level(logging.INFO):
+        started = loop.time()
+        try:
+            async with asyncio.timeout(
+                5.0
+            ):  # safety net: unfixed code waits out the reconnect here.
+                result = await owner._confirm_click_target(element, (CENTER_X, CENTER_Y))
+            elapsed = loop.time() - started
+        finally:
+            await _drain_reconnecting_world(world)
+
+    assert result == (CENTER_X, CENTER_Y)
+    assert elapsed < 0.15, "the expired deadline waited out the reconnect window"
+    assert click_target_markers(caplog) == [
+        "KORAIL login click target probe skipped reason=evaluation_error"
+    ]
+    # The health gate stopped the issue: nothing reached the wire, nothing registered.
+    assert world.sent == []
+    assert world.manager._pending_commands == {}
+    assert world.reconnected is False
+
+
+@pytest.mark.asyncio
+async def test_click_reaim_bounds_reconnect_window_caps_at_original_point(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, recorder, _ = make_owner(7)
+    world = await _reconnecting_world(
+        stall_seconds=0.3, reconnect_delay=0.15, answer=lambda _payload: _hit_shell()
+    )
+    element = scriptable([_blocked_shell("div", "ov1"), _hit_shell()], [BUTTON_BOUNDS])
+    reads = 0
+
+    async def bounds_over_real_route() -> dict[str, float]:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            # The initial target read is uncapped and must stay off the handler:
+            # letting it reconnect would hand the capped reaim read a healthy
+            # connection and hide the very window under test.
+            return dict(BUTTON_BOUNDS)
+        # The transport under test: the real vendor chain, reconnect included.
+        await world.handler.execute_command(
+            {"method": "Runtime.evaluate", "params": {"expression": "0"}}, timeout=60
+        )
+        return dict(BUTTON_BOUNDS)
+
+    element.get_bounds_using_js = bounds_over_real_route
+    monkeypatch.setattr(
+        humanization_module, "CLICK_TARGET_REAIM_BUDGET_SECONDS", 0.05, raising=False
+    )
+
+    loop = asyncio.get_running_loop()
+    with caplog.at_level(logging.INFO):
+        started = loop.time()
+        try:
+            async with asyncio.timeout(
+                5.0
+            ):  # safety net: unfixed code waits out the reconnect here.
+                await owner.move_and_click(element)
+            elapsed = loop.time() - started
+        finally:
+            await _drain_reconnecting_world(world)
+
+    missed = [message for message in click_target_markers(caplog) if "missed" in message]
+    assert len(missed) == 1
+    assert "reaim_outcome=bounds_error" in missed[0]
+    assert "dispatched_at_reaimed_point=false" in missed[0]
+    assert elapsed < 0.15, "the expired deadline waited out the reconnect window"
+    (press_params,) = mouse_events(recorder, "mousePressed")
+    assert abs(float(press_params["x"]) - CENTER_X) <= 3.5
+    assert abs(float(press_params["y"]) - CENTER_Y) <= 3.5
+    # The detach schedule kills the straggler before it can register or send.
+    assert world.sent == []
+    assert world.manager._pending_commands == {}
+
+
+@pytest.mark.asyncio
+async def test_observation_boundary_deadline_detaches_a_refusing_straggler() -> None:
+    released = asyncio.Event()
+    absorbed = {"count": 0}
+
+    async def refuses_cancellation(_command: dict[str, object]) -> str:
+        while not released.is_set():
+            try:
+                await asyncio.sleep(0.005)
+            except asyncio.CancelledError:
+                # The vendor suppression analogue: absorb every request. Bare
+                # sleep on purpose — ``asyncio.wait_for`` would convert the
+                # injected cancellation into TimeoutError before any handler
+                # could observe it.
+                absorbed["count"] += 1
+        return "late"
+
+    tab = SimpleNamespace(
+        _resolve_routing=lambda: (None, None), _execute_command=refuses_cancellation
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    try:
+        with pytest.raises(TimeoutError):
+            await execute_observation_command(
+                tab, {"method": "Runtime.evaluate"}, budget_seconds=0.02
+            )
+        elapsed = loop.time() - started
+        assert elapsed < 0.5, "the caller waited for the straggler instead of detaching"
+        # The asserts above run without yielding to the loop; give the detach
+        # schedule room to deliver its re-cancel requests to the straggler.
+        await asyncio.sleep(0.1)
+        assert absorbed["count"] >= 1, "no cancellation request ever reached the straggler"
+    finally:
+        released.set()
+        await asyncio.sleep(0.05)  # let the reaped straggler finish quietly.

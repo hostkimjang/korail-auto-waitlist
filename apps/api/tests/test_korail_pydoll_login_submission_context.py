@@ -675,7 +675,10 @@ async def test_buffer_reads_stay_within_the_evidence_budget(
     # Review round 1 D3: BUFFER_READ_TIMEOUT_SECONDS must actually bound the
     # vendor buffer wait. A hung getter degrades the window-start snapshot to
     # "skip" instead of stalling the observation flow; the test-side bound
-    # keeps this RED-safe on code without the wiring.
+    # keeps this RED-safe on code without the wiring. Review round 2
+    # non-blocking: the outer bound sits strictly between the patched budget
+    # (0.05s) and the module default (1.0s), so the test proves the call-time
+    # binding — an unpatched default would trip the outer bound first.
     class HangingBufferTab(Tab):
         async def get_network_logs(self) -> list[dict[str, Any]]:
             await asyncio.sleep(30)
@@ -683,7 +686,7 @@ async def test_buffer_reads_stay_within_the_evidence_budget(
 
     monkeypatch.setattr(context_module, "BUFFER_READ_TIMEOUT_SECONDS", 0.05, raising=False)
     result = await asyncio.wait_for(
-        context_module._read_network_buffer_start(HangingBufferTab()), timeout=2.0
+        context_module._network_buffer_baseline(HangingBufferTab()), timeout=0.5
     )
     assert result is None
 
@@ -749,3 +752,283 @@ async def test_raw_capture_handle_tokens_flow_into_marker_and_close_lines(
     assert "latency_max_ms=250" in raw_lines[0]
     assert "buckets_truncated=false" in raw_lines[0]
     assert '"host":"www.korail.com"' in raw_lines[0]
+
+
+# --- card t_f53ba897 review round 2: F1~F3 + non-blocking dispositions -------
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancellation_releases_raw_handle_inside_guaranteed_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 F1 (+ the mandatory cancellation-injection regression):
+    # a client abort landing mid-cleanup makes finish_owned_cleanup re-raise
+    # the pending cancellation, and the old placement of capture.close()
+    # inside _close_instrumentation was skipped wholesale — one private CDP
+    # socket and receive task leaked per cancellation. The handle release now
+    # lives inside the guaranteed coroutine; the evidence lines stay skippable
+    # (guarantees win over lines).
+    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
+
+    class ReleaseRecordingHandle:
+        def __init__(self) -> None:
+            self.opened = False
+            self.close_calls = 0
+
+        async def open(self) -> str:
+            self.opened = True
+            return "armed"
+
+        async def close(self) -> RawCaptureSummary:
+            self.close_calls += 1
+            return RawCaptureSummary(outcome="armed")
+
+    handle = ReleaseRecordingHandle()
+    monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: handle)
+    tab = Tab()
+    tab.remove_started = asyncio.Event()
+    tab.remove_continue = asyncio.Event()
+    entered = asyncio.Event()
+    owners: list[Any] = []
+    caplog.set_level("INFO")
+
+    async def operation() -> None:
+        async with observe_login_submission(tab, 10) as owner:
+            owners.append(owner)
+            owner.arm()
+            entered.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(operation())
+    await entered.wait()
+    task.cancel()  # client abort #1 lands in the window body
+    await tab.remove_started.wait()  # guaranteed cleanup runs, gated at removal
+    task.cancel()  # client abort #2 lands on the shield await
+    await asyncio.sleep(0)
+    task.cancel()  # repeated cancellations must not cut the cleanup short
+    tab.remove_continue.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # Both sides of the guarantee complete under repeated cancellation.
+    assert handle.opened is True
+    assert handle.close_calls == 1  # RED before the fix: 0 (release skipped)
+    assert tab.callbacks == {}
+    assert tab.network_events_enabled is False
+    assert owners[0].snapshot().state == "failed"
+    # The evidence-line skip design is preserved: guarantees win over lines.
+    assert not _observation_lines(caplog, "raw capture")
+    assert not _observation_lines(caplog, "buffer crosscheck")
+
+
+@pytest.mark.asyncio
+async def test_child_cancelled_buffer_read_demotes_to_read_failed_and_cleanup_completes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 F2: a child-only CancelledError from the vendor getter
+    # (a BaseException) punched through the fail-open ``except Exception``
+    # boundary, aborted the guaranteed cleanup (callbacks remained, network
+    # stayed enabled) and delivered a cancellation nobody had requested to
+    # the caller. It must demote to read_failed and let cleanup continue.
+    class ChildCancelBufferTab(_BufferedTab):
+        def __init__(self) -> None:
+            super().__init__()
+            self.reads = 0
+
+        async def get_network_logs(self) -> list[dict[str, Any]]:
+            self.reads += 1
+            if self.reads > 1:
+                raise asyncio.CancelledError
+            return self.buffer
+
+    tab = ChildCancelBufferTab()
+    caplog.set_level("INFO")
+    async with observe_login_submission(tab, 10) as owner:  # RED: CancelledError here
+        owner.arm()
+        await asyncio.sleep(0)
+    assert tab.reads == 2
+    assert tab.callbacks == {}  # RED: 4 remain (cleanup aborted)
+    assert tab.network_events_enabled is False  # RED: still enabled
+    assert any(
+        "outcome=read_failed" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+
+
+@pytest.mark.asyncio
+async def test_child_cancelled_raw_close_stays_inside_the_cleanup_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 F2 (close side): a child-originated CancelledError from
+    # capture.close() must not propagate into the login flow — the raw summary
+    # line degrades to a skip while every other cleanup step completes.
+    from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import RawCaptureSummary
+
+    class ChildCancelClosingHandle:
+        def __init__(self) -> None:
+            self.close_calls = 0
+
+        async def open(self) -> str:
+            return "armed"
+
+        async def close(self) -> RawCaptureSummary:
+            self.close_calls += 1
+            raise asyncio.CancelledError
+
+    handle = ChildCancelClosingHandle()
+    monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: handle)
+    tab = Tab()
+    caplog.set_level("INFO")
+    async with observe_login_submission(tab, 10):  # RED: CancelledError here
+        pass
+    assert handle.close_calls == 1
+    assert tab.callbacks == {}
+    assert tab.network_events_enabled is False
+    assert not _observation_lines(caplog, "raw capture")  # degraded: line skipped
+    assert any(
+        "outcome=unavailable" in line for line in _observation_lines(caplog, "buffer crosscheck")
+    )
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_saturated_buffer_rollover_is_not_recorded_as_false_match(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 F3: a bounded deque(maxlen=10000) saturated at window
+    # start keeps its length while shifting under new events, so the old
+    # start/end length comparison read the slice as empty and recorded
+    # ``outcome=compared ... discrepancy=false`` exactly when the wire
+    # carried requests the observer missed. Length-invariant at the cap: the
+    # demotion must fire with no shrinkage to lean on.
+    from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
+
+    owner = PydollLoginSubmission(10.0)
+    box = context_module._BufferSnapshotBox()
+    box.logs = [{"placeholder": index} for index in range(10_000)]
+    caplog.set_level("INFO")
+    await context_module._close_instrumentation(owner, None, 10_000, box, context_module.logger)
+    assert len(box.logs) == 10_000  # invariant: no shrinkage to lean on
+    lines = _observation_lines(caplog, "buffer crosscheck")
+    assert len(lines) == 1
+    assert "outcome=evicted" in lines[0]  # RED: outcome=compared
+    assert "discrepancy=-" in lines[0]  # RED: discrepancy=false
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_detects_deque_shift_via_non_log_baseline_point(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 F3 (production-grade guard): the first buffered entry
+    # object taken at window start is the non-log baseline point — replacing
+    # it proves an eviction/shift happened even when both lengths look sane.
+    from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
+
+    caplog.set_level("INFO")
+    first = {"baseline": "start"}
+    owner = PydollLoginSubmission(10.0)
+    box = context_module._BufferSnapshotBox()
+    box.logs = [{"rolled": "over"}, _request_entry("r1", "https://www.korail.com/opaque")]
+    await context_module._close_instrumentation(
+        owner,
+        None,
+        1,
+        box,
+        context_module.logger,
+        buffer_start_first=first,
+    )
+    lines = _observation_lines(caplog, "buffer crosscheck")
+    assert len(lines) == 1
+    assert "outcome=evicted" in lines[0]
+    assert "discrepancy=-" in lines[0]
+
+    # Control: an intact head keeps the comparison alive (the slice sees the
+    # one new entry and the frozen observer count agrees).
+    caplog.clear()
+    intact_owner = PydollLoginSubmission(10.0)
+    intact_owner.on_request_will_be_sent(
+        {
+            "params": {
+                "requestId": "r1",
+                "type": "XHR",
+                "request": {"method": "POST", "url": "https://www.korail.com/opaque"},
+            }
+        }
+    )
+    intact_box = context_module._BufferSnapshotBox()
+    intact_box.logs = [first, _request_entry("r1", "https://www.korail.com/opaque")]
+    await context_module._close_instrumentation(
+        intact_owner,
+        None,
+        1,
+        intact_box,
+        context_module.logger,
+        buffer_start_first=first,
+    )
+    control = _observation_lines(caplog, "buffer crosscheck")
+    assert len(control) == 1
+    assert "outcome=compared" in control[0]
+    assert "observer_raw=1" in control[0]
+    assert "buffer_requests=1" in control[0]
+    assert "discrepancy=false" in control[0]
+
+
+@pytest.mark.asyncio
+async def test_crosscheck_freezes_observer_count_at_the_snapshot_point(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Review round 2 non-blocking disposition: a late dispatch landing
+    # between the buffer snapshot and callback removal used to inflate the
+    # live observer count and fabricate ``discrepancy=true``. The comparison
+    # now consumes an observer count frozen at the same synchronous point as
+    # the buffer read.
+    tab = _BufferedTab()
+    tab.remove_started = asyncio.Event()
+    tab.remove_continue = asyncio.Event()
+    entered = asyncio.Event()
+    closing = asyncio.Event()
+    owners: list[Any] = []
+    caplog.set_level("INFO")
+
+    async def operation() -> None:
+        async with observe_login_submission(tab, 10) as owner:
+            owners.append(owner)
+            owner.arm()
+            entered.set()
+            await closing.wait()
+
+    task = asyncio.create_task(operation())
+    await entered.wait()
+    # One consistent wire pair observed during the window.
+    await invoke(
+        tab.callbacks[1],
+        {
+            "params": {
+                "requestId": "r1",
+                "type": "XHR",
+                "request": {"method": "POST", "url": "https://www.korail.com/opaque"},
+            }
+        },
+    )
+    tab.buffer.append(_request_entry("r1", "https://www.korail.com/opaque"))
+    closing.set()  # normal close — cleanup starts
+    await tab.remove_started.wait()
+    # Late dispatch while the removal is gated: the live counter moves after
+    # the slice froze; the crosscheck line must not see it.
+    await invoke(
+        tab.callbacks[1],
+        {
+            "params": {
+                "requestId": "late",
+                "type": "XHR",
+                "request": {"method": "POST", "url": "https://www.korail.com/late"},
+            }
+        },
+    )
+    tab.remove_continue.set()
+    await task
+    lines = _observation_lines(caplog, "buffer crosscheck")
+    assert len(lines) == 1
+    assert "outcome=compared" in lines[0]
+    assert "observer_raw=1" in lines[0]  # RED: observer_raw=2 (live count)
+    assert "buffer_requests=1" in lines[0]
+    assert "discrepancy=false" in lines[0]  # RED: discrepancy=true (false alarm)

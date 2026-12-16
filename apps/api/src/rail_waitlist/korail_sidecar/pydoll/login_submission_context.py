@@ -19,6 +19,7 @@ from .login_submission_raw_capture import (
     BUFFER_READ_TIMEOUT_SECONDS,
     MAX_CROSSCHECK_ROWS,
     PydollRawNetworkCapture,
+    RawCaptureSummary,
     aggregate_endpoint_buckets,
     log_safe_token,
     open_raw_capture,
@@ -64,6 +65,21 @@ def _submission_events() -> tuple[object, object, object, object]:
 
 def _command_succeeded(response: object) -> bool:
     return isinstance(response, Mapping) and isinstance(response.get("result"), Mapping)
+
+
+def _task_is_cancelling() -> bool:
+    """True when the running task itself was handed a cancellation request.
+
+    Review round 2 F2: ``asyncio.CancelledError`` is a ``BaseException``, so
+    the fail-open ``except Exception`` boundaries cannot see it. The Python
+    3.12 cancellation counter separates a genuine cancellation of this task
+    (which must keep propagating to its caller) from a child-only
+    cancellation raised inside an awaited call (which must demote and never
+    abort the guaranteed cleanup).
+    """
+
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
 
 
 async def _require_command(
@@ -228,6 +244,8 @@ async def _cleanup_observation(
     debugger_owned: bool,
     event_logger: LoginSubmissionWarningLogger,
     buffer_snapshot: _BufferSnapshotBox | None = None,
+    capture: PydollRawNetworkCapture | None = None,
+    raw_close_box: _RawCaptureCloseBox | None = None,
 ) -> None:
     owner.close()
     if buffer_snapshot is not None:
@@ -235,6 +253,27 @@ async def _cleanup_observation(
         # counters froze but before any teardown step can flip the vendor
         # gate — and the bounded read keeps the cleanup guarantee intact.
         await _snapshot_network_buffer(tab, buffer_snapshot)
+        # Review round 2 non-blocking: the observer side freezes at the same
+        # synchronous point; a dispatch landing between this read and the
+        # callback removal below can still move the live counter, and the
+        # cross-check line consumes this frozen value instead.
+        buffer_snapshot.observer_raw = owner.observation_telemetry().raw_requests
+    if capture is not None and raw_close_box is not None:
+        # Review round 2 F1: the ONLY release point of the private CDP
+        # handler. It lives inside this guaranteed coroutine so the
+        # re-raised cancellation of finish_owned_cleanup can no longer skip
+        # it (one leaked socket and receive task per cancellation); the
+        # summary is parked for the evidence line that runs afterwards. A
+        # child-only cancellation demotes like every other step here, while
+        # a genuine cancellation of this task still propagates.
+        try:
+            raw_close_box.summary = await capture.close()
+        except asyncio.CancelledError:
+            if _task_is_cancelling():
+                raise
+            raw_close_box.close_failed = True
+        except Exception:  # noqa: BLE001 -- never expose browser error details.
+            raw_close_box.close_failed = True
     # The original tab remains the resource owner even if the browser rotates.
     for callback_id in callback_ids:
         try:
@@ -302,7 +341,7 @@ def _log_info(event_logger: object, message: str, *args: object) -> None:
 
 
 class _BufferSnapshotBox:
-    """Three-state slot for the closing cross-check: untouched/read/failed.
+    """State slot for the closing cross-check: untouched/read/failed.
 
     Created only when the window-start length is known. The guaranteed
     cleanup coroutine fills it before any teardown step can flip the vendor
@@ -311,11 +350,36 @@ class _BufferSnapshotBox:
     evidence line consumes it after the cleanup guarantees returned.
     """
 
-    __slots__ = ("logs", "read_failed")
+    __slots__ = ("first", "logs", "observer_raw", "read_failed")
 
     def __init__(self) -> None:
         self.logs: list[object] | None = None
         self.read_failed = False
+        # Review round 2 F3: the first buffered entry object is the non-log
+        # baseline point — a bounded-deque rollover replaces it even when
+        # the start/end length comparison cannot see the shift.
+        self.first: object | None = None
+        # Review round 2 non-blocking: the observer counter frozen at the
+        # same synchronous point as the buffer read (filled by
+        # _cleanup_observation, consumed by _close_instrumentation).
+        self.observer_raw: int | None = None
+
+
+class _RawCaptureCloseBox:
+    """Two-state slot for the raw capture close result (review round 2 F1).
+
+    The private handler is released inside the guaranteed cleanup coroutine
+    and the summary is parked here for the evidence line that runs after the
+    guarantees — so a re-raised cancellation costs the line, never the
+    socket. ``close_failed`` skips the raw line exactly like the old in-line
+    failure path did.
+    """
+
+    __slots__ = ("close_failed", "summary")
+
+    def __init__(self) -> None:
+        self.summary: RawCaptureSummary | None = None
+        self.close_failed = False
 
 
 async def _snapshot_network_buffer(
@@ -328,7 +392,10 @@ async def _snapshot_network_buffer(
     observation flow: a missing getter or a non-list payload leaves the box
     untouched (outcome=unavailable), while an exception or a budget timeout
     marks ``read_failed``. The list is copied because the vendor buffer keeps
-    mutating after the read returns.
+    mutating after the read returns. Review round 2 F2 extends the boundary:
+    a child-only ``CancelledError`` (a ``BaseException``) from the getter
+    demotes to ``read_failed`` so the guaranteed cleanup continues, while a
+    genuine cancellation of this task still propagates.
     """
 
     getter = getattr(tab, "get_network_logs", None)
@@ -336,42 +403,105 @@ async def _snapshot_network_buffer(
         return
     try:
         logs = await asyncio.wait_for(getter(), timeout=BUFFER_READ_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        if _task_is_cancelling():
+            raise
+        box.read_failed = True
+        return
     except Exception:  # noqa: BLE001 -- an unreadable buffer is a token too.
         box.read_failed = True
         return
     if isinstance(logs, list):
         box.logs = list(logs)
+        box.first = logs[0] if logs else None
 
 
-async def _read_network_buffer_start(tab: LoginSubmissionObservationTab) -> int | None:
-    """Snapshot the pydoll request-buffer length at window start; None skips it."""
+async def _network_buffer_baseline(
+    tab: LoginSubmissionObservationTab,
+) -> _BufferSnapshotBox | None:
+    """Snapshot the vendor buffer at window start; None skips the cross-check.
+
+    The returned box also carries the non-log baseline point (``first``)
+    that review round 2 F3 needs to detect a bounded-deque rollover.
+    """
 
     box = _BufferSnapshotBox()
     await _snapshot_network_buffer(tab, box)
     if box.read_failed or box.logs is None:
         return None
-    return len(box.logs)
+    return box
+
+
+def _vendor_network_log_cap() -> int | None:
+    """Resolve the locked vendor deque cap; None disables the saturation guard.
+
+    The import stays function-local so importing this module never requires
+    pydoll (review round 2 F3; the no-pydoll import contract is pinned by the
+    test-suite).
+    """
+
+    try:
+        from pydoll.connection.managers.events_manager import MAX_NETWORK_LOGS
+
+        if (
+            isinstance(MAX_NETWORK_LOGS, int)
+            and not isinstance(MAX_NETWORK_LOGS, bool)
+            and MAX_NETWORK_LOGS > 0
+        ):
+            return MAX_NETWORK_LOGS
+    except Exception:  # noqa: BLE001 -- an unknown cap simply disables the guard.
+        pass
+    return None
+
+
+def _buffer_boundary_unreliable(
+    buffer_start: int,
+    logs: list[object],
+    buffer_start_first: object | None,
+) -> bool:
+    """True when deque rollover makes the length-slice comparison unsound.
+
+    Review round 2 F3: a bounded ``deque(maxlen=N)`` that starts saturated
+    keeps its length while shifting under new events, so
+    ``len(end) >= len(start)`` proves nothing — the slice can read empty
+    and record a false match exactly when the wire carried requests the
+    observer missed. Two independent guards demote the comparison instead:
+
+    * the non-log baseline point — the first buffered entry object from the
+      window-start snapshot; a deque shift replaces it even when lengths lie;
+    * start saturation against the vendor cap — any window traffic then
+      evicts, and the boundary is unknowable from lengths alone.
+    """
+
+    if buffer_start_first is not None and (not logs or logs[0] is not buffer_start_first):
+        return True
+    cap = _vendor_network_log_cap()
+    return cap is not None and buffer_start >= cap
 
 
 async def _close_instrumentation(
     owner: PydollLoginSubmission,
-    capture: PydollRawNetworkCapture | None,
+    raw_close_box: _RawCaptureCloseBox | None,
     buffer_start: int | None,
     buffer_snapshot: _BufferSnapshotBox | None,
     event_logger: LoginSubmissionWarningLogger,
+    *,
+    buffer_start_first: object | None = None,
 ) -> None:
     """Log the two closing evidence lines after guaranteed cleanup; never raises.
 
-    Runs only after ``finish_owned_cleanup`` returned, so listener removal and
-    ``owner.close()`` already froze the counters. The buffer side is the
-    snapshot taken inside the cleanup before the vendor gate could close;
-    every failure degrades to a token on the line itself (fail-open).
+    Runs only after ``finish_owned_cleanup`` returned, so listener removal,
+    ``owner.close()`` and the raw handle release (review round 2 F1 — the
+    release itself lives inside the guaranteed coroutine) already happened.
+    The buffer side is the snapshot taken inside the cleanup before the
+    vendor gate could close; every failure degrades to a token on the line
+    itself (fail-open).
     """
 
     try:
-        if capture is not None:
-            try:
-                summary = await capture.close()
+        if raw_close_box is not None and not raw_close_box.close_failed:
+            summary = raw_close_box.summary
+            if summary is not None:
                 _log_info(
                     event_logger,
                     "KORAIL login observation raw capture outcome=%s requests=%d "
@@ -389,9 +519,13 @@ async def _close_instrumentation(
                     ),
                     str(summary.truncated).lower(),
                 )
-            except Exception:  # noqa: BLE001 -- the raw summary is optional evidence.
-                pass
         telemetry = owner.observation_telemetry()
+        observer_raw = telemetry.raw_requests
+        if buffer_snapshot is not None and buffer_snapshot.observer_raw is not None:
+            # Review round 2 non-blocking: the cross-check consumes the
+            # observer count frozen at the snapshot point, not the live
+            # counter that late dispatches can still move.
+            observer_raw = buffer_snapshot.observer_raw
         outcome = "unavailable"
         buffer_requests = 0
         top_rows = "[]"
@@ -403,6 +537,11 @@ async def _close_instrumentation(
                 logs = buffer_snapshot.logs
                 if len(logs) < buffer_start:
                     # The bounded vendor deque evicted older entries.
+                    outcome = "evicted"
+                elif _buffer_boundary_unreliable(buffer_start, logs, buffer_start_first):
+                    # Review round 2 F3: rollover or start saturation makes
+                    # the slice unsound — demote instead of recording a
+                    # false match.
                     outcome = "evicted"
                 else:
                     outcome = "compared"
@@ -420,13 +559,13 @@ async def _close_instrumentation(
                     # appends before callbacks run and the snapshot precedes
                     # the teardown); the signal is dispatch death, i.e.
                     # buffer>0 vs observer==0.
-                    discrepancy = str(total != telemetry.raw_requests).lower()
+                    discrepancy = str(total != observer_raw).lower()
         _log_info(
             event_logger,
             "KORAIL login observation buffer crosscheck outcome=%s observer_raw=%d "
             "buffer_requests=%d discrepancy=%s top=%s",
             outcome,
-            telemetry.raw_requests,
+            observer_raw,
             buffer_requests,
             discrepancy,
             top_rows,
@@ -452,6 +591,7 @@ async def observe_login_submission(
     async_stack_owned = False
     capture: PydollRawNetworkCapture | None = None
     buffer_start: int | None = None
+    buffer_start_first: object | None = None
     try:
         try:
             events = _submission_events()
@@ -506,7 +646,10 @@ async def observe_login_submission(
                     profile_token,
                     raw_capture_token,
                 )
-                buffer_start = await _read_network_buffer_start(tab)
+                baseline = await _network_buffer_baseline(tab)
+                if baseline is not None and baseline.logs is not None:
+                    buffer_start = len(baseline.logs)
+                    buffer_start_first = baseline.first
             except Exception:  # noqa: BLE001 -- a lost marker must not break the observer.
                 pass
         except Exception:
@@ -515,8 +658,11 @@ async def observe_login_submission(
     finally:
         # The cross-check box exists only when the window-start length is
         # known; the guaranteed cleanup fills it before the vendor gate can
-        # close, and the evidence lines consume it afterwards.
+        # close, and the evidence lines consume it afterwards. The raw close
+        # box exists only when a capture handle did — its release runs
+        # inside the guaranteed cleanup below (review round 2 F1).
         buffer_snapshot = _BufferSnapshotBox() if buffer_start is not None else None
+        raw_close_box = _RawCaptureCloseBox() if capture is not None else None
         await finish_owned_cleanup(
             _cleanup_observation(
                 tab,
@@ -527,8 +673,19 @@ async def observe_login_submission(
                 debugger_owned,
                 event_logger,
                 buffer_snapshot=buffer_snapshot,
+                capture=capture,
+                raw_close_box=raw_close_box,
             )
         )
         # Evidence lines run only after the cleanup guarantees returned; a
-        # re-raised cancellation skips them on purpose (guarantees win).
-        await _close_instrumentation(owner, capture, buffer_start, buffer_snapshot, event_logger)
+        # re-raised cancellation skips them on purpose (guarantees win). The
+        # skip now costs evidence lines only — the private handler was
+        # already released inside the guaranteed coroutine (review round 2 F1).
+        await _close_instrumentation(
+            owner,
+            raw_close_box,
+            buffer_start,
+            buffer_snapshot,
+            event_logger,
+            buffer_start_first=buffer_start_first,
+        )

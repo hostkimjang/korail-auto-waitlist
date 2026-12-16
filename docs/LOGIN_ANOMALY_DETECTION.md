@@ -1,61 +1,53 @@
-# 로그인 동결·이상 즉시 감지 기준안 (t_787986bb)
+# 로그인 동결과 이상 징후 감지 기준 (t_787986bb)
 
-이 문서는 12/15 로그인 동결 사건 사후 보강으로 만든 **신규 즉시 감지 기준안**이다.
-상태: 기준안 — 감시 크론에 아직 연결하지 않았다. 적용(크론 확장)과 운전은 리드
-(@maint-korail)가 owns하며, 저장소 안의 구현 산출물은 독립 실행형 스크립트
-`scripts/login_anomaly_scan.py`와 계약 테스트
-`apps/api/tests/test_login_anomaly_scan.py`다. 제품 코드(앱 런타임)는 변경하지
-않았다 — 기존 정체 감시 기준(행 24시간 경과)은 그대로 두고 별개 감지로 추가한다.
+운영 환경에서는 5분마다 `scripts/login_anomaly_scan.py`를 실행해 제출 실패가 반복되는지,
+세션 예열에 실패했는지, 로그아웃 상태가 계속되는지 확인한다. 2026년 12월 15일 로그인 동결 직후에
+제안한 감시 작업으로, 지금은 운영에 적용됐다([점검표](../CHECKLIST.md), [운영 가이드](OPERATIONS.md) 참고).
+기존 계정 상태 점검과 별개로 실행하며, 감시 자체는 로그인을 시도하지 않는다.
+계약 테스트는 `apps/api/tests/test_login_anomaly_scan.py`에 있다.
 
 ## 배경
 
-12/15 로그인 동결 사건은 발생 20:22(KST)부터 사용자 신고 23:26까지 약 3시간
-미감지였다. 일일 점검(09:00)과 매시 정체 감시 크론(435a48e9c4ee)은 DB 계정 행의
-`not_checked` 정체(행 24시간 경과)·신선도 위주로 판정하므로, 밤사이 발생한
-로그인 이상(제출 실패 반복, 세션 소실 후 미복구)을 잡지 못한다. 이 기준안은 운영
-로그 마커를 분 단위로 스캔해 이상 발생 즉시 조사 개시를 유도한다.
+12월 15일 20시 22분부터 로그인이 멈췄지만, 23시 26분에 사용자 신고가 들어올 때까지
+약 3시간 동안 감지하지 못했다(한국 시각). 기존 점검은 계정 상태가 `not_checked`로 24시간 이상
+남아 있는지, 마지막 확인이 언제였는지를 본다. 별도 감시 작업은 24시간을 기다리지 않고
+로그에서 실패와 복구 기록을 찾는다.
 
 ## 마커 카탈로그
 
-프로덕션 소스의 리터럴과 동일하게 고정한다(줄 번호는 2026-12-17 메인 `9a387ad` 계보로 재고정 —
-이전 고지는 v1.5.14 기준이라 그 사이 커밋에서 두 행이 밀렸다).
+아래 여덟 마커는 감시 스크립트가 읽는 로그의 첫 부분이다. 줄 번호는 커밋 `9a387ad`에서
+각 문구가 실제로 나오는 위치다. 경로는 `apps/api/src/rail_waitlist/` 아래를 기준으로 한다.
 
 | 마커 | 발생 지점 | 의미 |
 | --- | --- | --- |
-| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:568` | 로그인 제출 실패 관찰(`failure_layer` 토큰 포함) |
-| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:2005` | 세션 프로브 판정(`authenticated`/`logged_out`/...) |
-| `KORAIL login prewarm completed outcome=` | `korail_sidecar/http.py:1123` | 사이드카 프리워밍 판정(`authenticated`/`auth_required`) |
-| `KORAIL login prewarm unavailable at stage=` | `korail_sidecar/http.py:1105` | 프리워밍 불가(stage 토큰) |
-| `KORAIL login prewarm failed with a redacted backend error` | `korail_sidecar/http.py:1115` | 프리워밍 백엔드 오류 |
-| `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:786` | 프로바이더 런타임 프리워밍 판정(outcome enum) |
-| `Provider runtime prewarm failed provider=` | `provider_account_management/runtime.py:726` | 프로바이더 런타임 프리워밍 예외 |
-| `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:781` | 프리워밍 결과 영속화 실패 |
+| `KORAIL login submission failure observation` | `korail_sidecar/pydoll/login_driver.py:568` | 제출 실패 시점과 실패 유형(`failure_layer`) |
+| `KORAIL login session probe completed outcome=` | `korail_sidecar/pydoll/login_driver.py:2005` | 공식 조회로 확인한 세션 상태 |
+| `KORAIL login prewarm completed outcome=` | `korail_sidecar/http.py:1123` | 브라우저 어댑터의 예열 결과(`authenticated` 또는 `auth_required`) |
+| `KORAIL login prewarm unavailable at stage=` | `korail_sidecar/http.py:1105` | 예열을 진행할 수 없었던 단계(`stage`) |
+| `KORAIL login prewarm failed with a redacted backend error` | `korail_sidecar/http.py:1115` | 예열 중 발생한 내부 오류 |
+| `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:786` | 계정 관리 서비스의 예열 결과(`outcome`) |
+| `Provider runtime prewarm failed provider=` | `provider_account_management/runtime.py:726` | 예열을 처리하다가 발생한 예외 |
+| `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:781` | 예열 결과 저장 실패 |
 
-카드 본문이 인용한 `prewarm completed failed` 리터럴은 코드에 존재하지 않는다 —
-위 프리워밍 계열 마커가 그 의도(프리워밍 실패 신호)에 대응한다.
-`KORAIL login session probe response`(errCode 경고 라인)는 같은 프로브의 중복
-관측이라 세지 않고, 판정 라운드인 `completed` 라인만 권위 있는 관측으로 쓴다.
+세션 조회에서 오류 코드가 나오면 `KORAIL login session probe response` 경고가 함께 남을 수 있다.
+같은 조회를 두 번 세지 않도록 감시 스크립트는 `session probe completed`만 읽는다.
 
-## 룰 (기본값 — 전부 CLI 조정 가능)
+## 경보와 복구 기준
 
-평가 시계는 UTC이며, 활동 윈도우 기본 15분이다.
+시각은 UTC로 비교한다. 각 규칙은 해당 기간 안에서 **마지막 복구 이후**의 기록만 센다.
+아래 시간과 제출 실패 횟수는 기본값이다.
 
-1. **SUBMISSION_FAILURE_REPEATED**: 활동 윈도우 내 `submission failure
-   observation`이 임계(기본 2회) 이상이고, 마지막 복구(`authenticated`) 이후
-   관측에만 해당 → 발동. 단일 실패는 재시도 성공으로 소멸할 수 있어 무음이다.
-2. **PREWARM_ANOMALY**: 활동 윈도우 내 나쁜 프리워밍 결과(`auth_required`,
-   `failed`, `provider_blocked`, `invalid_identifier`, 백엔드 오류, 불가) 1건
-   이상, 복구 이후 관측만 → 발동. `auth_required`는 첫 로그인 전 상태에도
-   나온다 — 1회 경고 후 쿨다운이 중복을 막는다.
-3. **SESSION_LOST_PERSISTENT**: `logged_out` 프로브가 미복구로 지속(기본 10분)
-   → 발동. 관찰 범위는 윈도우+지속(기본 25분)까지 거슬러 본다. `rate_limited`,
-   `protected`, `source_unavailable`은 기존 쿨다운·보호 정지 경로가 다룬다 —
-   이 룰의 대상이 아니다.
+1. **제출 실패 반복**(`SUBMISSION_FAILURE_REPEATED`): 최근 15분 안에 `submission failure observation`이
+   두 번 이상 남으면 알린다. 한 번만 실패하면 알리지 않는다.
+2. **예열 이상**(`PREWARM_ANOMALY`): 최근 15분 안에 예열 결과가 `authenticated`가 아니거나
+   예열 불가, 내부 오류, 예열 실패, 결과 저장 실패가 한 번이라도 기록되면 알린다.
+   `auth_required`는 첫 로그인 전에도 나올 수 있다.
+3. **세션 소실**(`SESSION_LOST_PERSISTENT`): 최근 25분 안에 세션 프로브가 `logged_out`을 기록했고
+   그 뒤 복구 기록 없이 10분 이상 지났으면 알린다. 판독 실패나 보호 조치는 `logged_out`으로 세지 않는다.
 
-**복구 신호**: 세션 프로브·사이드카 프리워밍·프로바이더 런타임 프리워밍 세 종의
-`outcome=authenticated`. 복구 시그널이 늦은 관측 뒤에 있으면 해당 룰 무음
-(자가 회복), 관측 범위 안에서 복구가 확인되면 에피소드가 끝난 것으로 보고 상태를
-비운다(재발 시 새 에피소드로 즉시 발동).
+**복구로 세는 것은 세션 프로브, 브라우저 어댑터 예열, 계정 관리 서비스 예열의 완료 마커에 남은
+`outcome=authenticated`뿐이다.** 제출 종료나 계정 저장 전 검증에서 같은 값이 나와도 이 세 가지에
+해당하지 않는다(`scripts/login_anomaly_scan.py:206~238`).
 
 ## 중복 방지 (상태 파일)
 
@@ -87,14 +79,11 @@
 `--log-file`(호스트 바인드 `logs/<service>/current.log`, JSON 라인) 또는
 `--docker-container`(`docker logs --since <분>m`, 기본값=윈도우+지속+5분)다.
 
-## 크론 통합 제안 (리드 소유)
+## 감시 작업과 실행 예시
 
-기존 매시 정체 감시 크론(435a48e9c4ee)의 프롬프트를 확장하거나, 분 단위 감지
-요구를 따로 만족시키려면 별도 고주기(예: 매 5분) 읽기 전용 감시를 추가한다.
-예시 명령(컨테이너 이름은 설치별 해시를 포함하므로 `docker ps`로 확인해 주입. 스크립트는
-Python ≥3.11이 필요한다(`datetime.UTC`) — 호스트 맨 `python3`는 3.9(Xcode CLT)라 그대로
-실행하면 `ImportError: cannot import name 'UTC'`가 나므로, 앱 venv 경로 또는
-`uv run --python 3.12` 같은 명시적 3.12+ 인터프리터를 앞에 붙인다):
+운영에서는 별도 작업이 5분마다 스크립트를 실행한다. 아래는 로그를 읽을 두 컨테이너를 지정하는
+예시다. `<hash>`는 해당 설치의 컨테이너 이름에 맞춘다. `datetime.UTC`를 쓰므로 Python 3.11 이상이
+필요하다. 예를 들어 `<인터프리터>` 자리에 `uv run --python 3.12`를 쓴다.
 
 ```
 <인터프리터> scripts/login_anomaly_scan.py \
@@ -103,39 +92,33 @@ Python ≥3.11이 필요한다(`datetime.UTC`) — 호스트 맨 `python3`는 3.
     --state-file logs/login-anomaly-scan/state.json
 ```
 
-발동(exit 10) 시에만 조사 개시(로그인 동결 재발 보고 형식 준용), OK/SUPPRESSED는
-[SILENT]. 상태 파일 경로는 gitIgnore되는 `logs/` 아래를 권장한다.
+이상이 감지되면(종료 코드 `10`) 조사를 시작한다. 정상 또는 중복 경보 억제 시에는 알림을 보내지
+않는다. 상태 파일은 Git에서 제외하는 `logs/` 아래에 둔다.
 
-## 사건 기간 관측 자산 지도 (2026-12-15~17)
+## 경보가 울렸을 때 확인할 로그
 
-로그인 사건 대응(12-15 사이트 교체 후 봇 판정 차단 → 우회 1단계로 해결, 12-17 실계정
-통과) 기간에 이 문서의 스캔 룰 밖으로 관측 자산이 여러 갈래 더 늘었다. **스캔 스크립트와
-룰은 그대로다** — 아래는 추가 자산이 감지·조사에서 어디에 쓰이는지 짚어 둔 것이다.
+12월 15~17일에 보강한 관측 기록은 **원인을 조사할 때** 쓴다. 감시 스크립트가 세는 마커와
+경보 기준은 바뀌지 않았다. 필드별 뜻은 [관측 마커 카탈로그](OBSERVABILITY_MARKERS.md)에 정리했다.
 
-- 제출 관측 창 필드(`payload_role`·`request_payload_shape`·응답 결과 닫힌 어휘·`err_codes`·
-  `dynaPathResultCode`): `SUBMISSION_FAILURE_REPEATED` 발동 뒤 조사가 원시 관측 한 줄이
-  아닌 판별 자료로 내려가게 한다 — 서버 거절(`challenge`/`protection`)과 무음(와이어
-  무음)을 조사 중에 가를 수 있다. 필드 의미는 `docs/OBSERVABILITY_MARKERS.md`에 등록.
-- 오류 봉투 포착과 α/β 판별(B3 모달 마커): 실패 조사에서 '모달 경로 거절'과 '와이어
-  무음'을 가르는 증거 축 — 같은 문서에 등재.
-- 휴머나즈 입력·클릭 실측 로그(`chars`/`duration_ms`, `points`/`move_ms`): 시도에서
-  B1 동급 행동 경로가 실제로 탔는지 확인하는 흔적으로, 성공·실패 판독에 쓰인다.
-- 공식 리드 신원 확인(`KORAIL session attested by official read source=`): 세션 신원의
-  수동 확인 보강 증거다. 스캔 룰의 복구 신호는 기존 세 종(세션 프로브·사이드카
-  프리워밍·프로바이더 런타임 프리워밍의 `authenticated`)이 그대로다 — 룰 변경 없음.
-
-추가분의 상세 마커·필드는 `docs/OBSERVABILITY_MARKERS.md`의 '제출 관측 창 필드·오류 봉투·
-공식 리드 확인' 절이 단일 창고다 — 이 문서는 지도만 유지한다.
+- **제출 실패가 반복되면** 같은 시도의 실패·종료 로그에서 `requests`를 본다. 요청이 있다면
+  `status`에서 HTTP 상태 코드(`null`이면 미관측)를, `response_auth_outcome`에서 인증 결과를 확인한다.
+  보호 조치(`protection`)와 추가 확인(`challenge`)을 구분한다. 보호 응답이면
+  `response_err_codes`와 `response_dyna_path_result_code`를 확인한다. 브라우저 입력 명령 오류는
+  서버 응답이 아니다. 입력·클릭 기록은 어느 단계까지 진행됐는지만 알려 준다.
+- **`requests`가 비어 있으면** 요청이 전혀 없었다고 단정하지 않는다. 별도로 집계한 요청 수와
+  실패 직후의 안내창을 함께 보면 요청이 관측되지 않은 경우(α)와 요청 후 거절된 경우(β)를
+  구분하는 데 도움이 된다. 기록이 어긋나면 판단을 보류한다.
+- **예열이나 세션 소실 경보가 울리면** 서비스 기동 시 저장된 계정을 예열한 기록과 계정 저장 전에
+  새로 입력한 정보로 로그인을 검증한 기록을 구분한다. 복원 단계에서 상태를 읽지 못한 경우와 공식
+  조회에서 `logged_out`을 확인한 경우는 다르다. 공식 예매 목록 조회로 기존 세션의 확인 시각을
+  갱신한 기록(`source=korail-reservation-list`)도 참고하되, 별도 복구 신호로 세지 않는다.
 
 ## 한계
 
-- 관측 기반이다: 마커가 남아 있지 않은 시간대(프로브 미실행, 컨테이너 재시작으로
-  로그 소실)는 감지할 수 없다.
-- `logged_out` 후 새로운 프로브 관측이 없이 관찰 창(기본 25분)을 넘기면 보이지
-  않는다 — 지속 판정은 계속 관측을 전제로 한다.
-- 크론 주기 한 구간 안에 복구+재동결이 일어나면 같은 에피소드로 접혀 재경고
-  없이 넘어갈 수 있다(쿨다운 내).
-- 감지 지연은 크론 주기의 하한이다(스크립트 자체는 분 단위 인자 지원).
+- 프로브를 실행하지 않았거나 로그가 사라진 시간대는 판단할 수 없다.
+- 새 관측 없이 25분이 지나면 기존 `logged_out` 기록은 감지 범위에서 벗어난다.
+- 경보 조건을 충족해도 다음 점검 때까지 기다려야 한다. 한 주기 안에 복구됐다가 다시 멈추면
+  중복 경보로 처리돼 새 알림이 오지 않을 수 있다.
 
 ## 검증 기록 (2026-12-16)
 
@@ -165,6 +148,6 @@ Python ≥3.11이 필요한다(`datetime.UTC`) — 호스트 맨 `python3`는 3.
   파일도 apps/api 설정으로 `ruff format` 적용 → 포맷 레칫 게이트 **exit 0**
   ("legacy 미포맷 파일 0개 격리").
 - 인터프리터 요구: 호스트 맨 `python3`(3.9)에서 `ImportError: cannot import name
-  'UTC'` 실측 — 위 크론 통합 제안 절에 명시.
+  'UTC'` 실측 — 위 실행 예시에 필요한 Python 버전을 명시했다.
 
 세부 근거는 카드 t_787986bb 코멘트에 있다.

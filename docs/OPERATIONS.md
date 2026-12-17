@@ -1868,8 +1868,12 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
 증거 라인 4종이 추가됩니다:
 
 - `KORAIL login observation armed callbacks=... network_owned=... debugger_owned=... async_stack_owned=... window_seconds=... tz=... profile_mode=... raw_capture=...`
-  — 관찰자 등록이 성공한 시점에 한 줄 남습니다. 클릭 시점 기준 관찰이 열려 있었는지(소유권 축 3종과
-  함께), 실행 환경 모순축(`tz` 호스트 시간대 토큰, `profile_mode` 브라우저 프로파일 유형 토큰 —
+  — 관찰자 등록이 끝나면 한 줄을 남깁니다. `window_seconds`는 제출 응답을 관찰할 수 있는 시간입니다.
+  제출 기록 전후에 공통 보호 대기를 확인하고, 마지막 확인을 통과한 뒤 클릭 직전에 관찰을 시작합니다.
+  따라서 저장소 응답을 기다려도 관찰 시간이 줄지 않습니다. 이 단계에서 보류되면 등록 로그가 있어도
+  종료 로그에는 `armed=false`가 남고 버튼을 누르지 않습니다.
+  등록 로그에는 이벤트·디버거·비동기 스택의 소유 여부와 실행 환경(`tz` 호스트 시간대 토큰,
+  `profile_mode` 브라우저 프로파일 유형 토큰 —
   `dedicated_auto`·`dedicated_manual`·`ephemeral`·`other`)를 남기고, 소유자 관찰자와 별개인 무필터
   와이어 캡처(`raw_capture`)의 오픈 결과를 토큰으로 기록합니다(`armed`·`unavailable`·`connect_failed`·
   `enable_failed`·`register_failed` 등). 원시 캡처는 같은 페이지 타깃에 대한 두 번째 CDP 연결로
@@ -1886,8 +1890,8 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
   취소도 가능하므로 탭이 종료됐다고 단정하지 않습니다. `last_poll_failure=missing`은 제출 요청을 관찰하지
   못했다는 뜻이며, `none`은 마지막으로 읽은 실패 사유가 없다는 뜻입니다. `probes`는 공식 세션 확인 시도 수입니다.
   요청 카운터는 관찰자가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
-  (타입→공식 오리진→메서드) 처리 결과입니다. `raw_requests`는 필터 게이트 이전 총계라 지각·만료 이벤트
-  차이도 드러납니다. 드롭 카운터가 양수이면 필터에서 제외한 이벤트가 있습니다. `raw_requests=0`이면
+  (타입→공식 오리진→메서드) 처리 결과입니다. `raw_requests`에는 관찰을 시작하기 전이나 기한이 지난 뒤에
+  처리한 이벤트도 포함될 수 있습니다. 드롭 카운터가 양수이면 필터에서 제외한 이벤트가 있습니다. `raw_requests=0`이면
   이 관찰자가 받은 요청 이벤트가 없습니다. 실제 전송 여부는 이 수치만으로 판단하지 않습니다.
   `result`는 첫 토큰 우선이며 `deadline_reached`·`authenticated`·`auth_required`·
   `aborted:<예외종류>` 값을 가집니다. 이 줄도 판정 기준을 대신하지 않는 채증입니다.

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -36,6 +37,7 @@ from rail_waitlist.korail_sidecar.browser_service_availability import BrowserPro
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
+    RedisProviderCooldown,
 )
 from rail_waitlist.korail_sidecar.pydoll import dynpath_install_forensics as dynpath_forensics
 from rail_waitlist.korail_sidecar.pydoll import login_page_forensics as page_forensics
@@ -53,6 +55,7 @@ from rail_waitlist.korail_sidecar.pydoll.login_driver import login_step
 from rail_waitlist.korail_sidecar.pydoll.login_submission import (
     LoginRequestDiagnostic,
     PydollLoginResponseUnavailable,
+    PydollLoginSubmission,
 )
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
     LoginSubmissionPurpose,
@@ -1220,6 +1223,121 @@ async def test_dynapath_evidence_failure_keeps_the_protection_verdict(
         "login_err_codes=('macro_err1',)"
     ) in caplog.text
     assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+@pytest.mark.parametrize("status", [200, 403, 429])
+@pytest.mark.parametrize("response_delay", [0.0, 4.9])
+async def test_slow_pacing_preserves_the_submission_window(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    purpose: LoginSubmissionPurpose,
+    status: int,
+    response_delay: float,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch, timeout_ms=5000)
+    driver = session._login_driver
+    now = 0.0
+    monkeypatch.setattr(
+        session,
+        "_observe_login_submission_context",
+        partial(session._observe_login_submission_context, monotonic=lambda: now),
+    )
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    operations: list[tuple[str, int]] = []
+
+    async def command(
+        _eval: str, _script: str, _count: int, _key: str, operation: str, *_args: str
+    ) -> int | list[object]:
+        nonlocal now
+        # Each call succeeds within its own 3s timeout, but together they
+        # outlast the shortest supported submission window.
+        operations.append((operation, len(tab.callbacks)))
+        now += 2.0
+        return 0 if operation == "record" else ["provider_unavailable", 0, 0]
+
+    redis = AsyncMock()
+    redis.execute_command.side_effect = command
+    pacer = RedisProviderCooldown(redis, login_submission_min_interval_seconds=0)
+
+    async def submitted() -> None:
+        nonlocal now
+        tab.request()
+        now += response_delay
+        tab.response(status)
+        if status == 200:
+            tab.finish()
+
+    submit.side_effect = submitted
+    with (
+        caplog.at_level("INFO"),
+        login_submission_pacing(pacer, purpose),
+        pacing_module.observe_login_submission() as attempt,
+    ):
+        if status == 200:
+            assert await session.ensure_authenticated(_credential()) is True
+            probe.assert_awaited_once()
+        else:
+            expected = BrowserProtectionDetected if status == 403 else BrowserRateLimited
+            with pytest.raises(expected):
+                await session.ensure_authenticated(_credential())
+            probe.assert_not_awaited()
+
+    assert operations == [("read", 4), ("record", 4), ("read", 4)]
+    assert attempt.submission_dispatched
+    submit.assert_awaited_once()
+    (line,) = _window_lines(caplog)
+    assert "armed=true raw_requests=1 accepted=1 " in line
+    assert tab.callbacks == {}
+    assert driver._submission is None
+    assert driver._submission_context is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+@pytest.mark.parametrize("failure", ["attach", "arm"])
+async def test_observer_setup_failure_never_dispatches(
+    monkeypatch: pytest.MonkeyPatch,
+    purpose: LoginSubmissionPurpose,
+    failure: str,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    pacer = MemoryProviderCooldown(clock=lambda: 100.0, login_submission_min_interval_seconds=300)
+    if failure == "attach":
+        original_on = tab.on
+
+        async def attach(event: object, callback: Callable[[dict[str, object]], object]) -> int:
+            if event == "finished":
+                raise RuntimeError("fixture attachment failure")
+            return await original_on(event, callback)
+
+        monkeypatch.setattr(tab, "on", attach)
+    else:
+
+        def fail_arm(_owner: PydollLoginSubmission) -> None:
+            raise BrowserSourceUnavailable("login_response")
+
+        monkeypatch.setattr(PydollLoginSubmission, "arm", fail_arm)
+
+    with (
+        login_submission_pacing(pacer, purpose),
+        pacing_module.observe_login_submission() as attempt,
+        pytest.raises(BrowserSourceUnavailable) as caught,
+    ):
+        await session._submit_login_form(_credential())
+
+    assert caught.value.stage == "login_response"
+    assert not attempt.submission_dispatched
+    assert not attempt.background_submission_started
+    submit.assert_not_awaited()
+    assert tab.removed == ([1, 2] if failure == "attach" else [1, 2, 3, 4])
+    assert tab.callbacks == {}
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
+    # Only a failure after the ledger write retains the conservative timestamp.
+    assert (pacer.login_submission_remaining() > 0) is (failure == "arm")
 
 
 @pytest.mark.asyncio

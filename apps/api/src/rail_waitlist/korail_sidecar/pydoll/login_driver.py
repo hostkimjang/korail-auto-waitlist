@@ -1096,8 +1096,10 @@ class PydollLoginDomDriver:
         self._submission_context = context
         self._submission = submission
         try:
-            submission.arm()
+            # Keep listeners attached, but don't spend the response window on
+            # the ledger write and shared hold checks: even a 403/429 could expire.
             await _pacing.record_login_submission()
+            submission.arm()
             _pacing.note_login_dispatch()
             if credential_input is None:
                 await self._port._login_step("login_submit", submit.click(humanize=True))

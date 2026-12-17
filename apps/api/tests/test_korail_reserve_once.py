@@ -8,12 +8,13 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
 import rail_waitlist.korail_pydoll_browser as pydoll_module
+from rail_waitlist.domain import ReservationOutcome
 from rail_waitlist.korail_browser_adapter_service import create_adapter_app
 from rail_waitlist.korail_browser_automation import (
     BrowserProtectionDetected,
@@ -21,6 +22,7 @@ from rail_waitlist.korail_browser_automation import (
     BrowserSeatSearchRequest,
     BrowserSeatSearchResult,
     BrowserSourceUnavailable,
+    KorailBrowserAutomation,
 )
 from rail_waitlist.korail_pydoll_browser import (
     KorailCredentialInput,
@@ -39,12 +41,16 @@ from rail_waitlist.korail_pydoll_browser import (
     _ReservationAttemptState,
 )
 from rail_waitlist.korail_search_bootstrap import KorailStationIdentity
-from rail_waitlist.korail_sidecar.contracts import KorailReserveOnceRequest
+from rail_waitlist.korail_sidecar.contracts import KorailReserveOnceRequest, KorailReserveOnceResult
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
 from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
+from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import current_submission_purpose
+from rail_waitlist.provider_adapters.korail_browser_reservation_policy import (
+    project_reservation_result,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -4722,6 +4728,138 @@ def test_internal_reserve_endpoint_is_bearer_protected_and_returns_no_credential
     assert reservation_client.request is not None
     assert reservation_client.request.credential.login_method is KorailLoginMethod.MEMBERSHIP_NUMBER
     assert reservation_client.request.credential.version == "credential-v1"
+
+
+@pytest.mark.parametrize("boundary", ["seat_selected", "reservation_requested", "uncertain_click"])
+def test_in_place_login_hold_preserves_reservation_progress_and_retires_session(
+    monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_ENGINE", "pydoll")
+    hold = MemoryProviderCooldown(clock=lambda: 100.0, login_submission_min_interval_seconds=300)
+    session = _PydollSession(
+        "https://www.korail.com/ticket/search/general", 1_000, True, humanized_login_input=False
+    )
+    session._tab = SimpleNamespace(bring_to_front=AsyncMock(return_value=None))
+    row = booking_row()
+    seat = FakeElement("특실\n33,200원")
+    reserve = FakeElement("예매")
+    submit = FakeElement("로그인")
+    controls = (
+        FakeLoginInput(KorailLoginMethod.MEMBERSHIP_NUMBER.identity_selector),
+        FakeLoginInput("input#password[name='password'][type='password']"),
+        submit,
+    )
+
+    async def visible(selector: str, *, scope: object = None) -> list[FakeElement]:
+        if selector == "li.tckList":
+            return [row]
+        if selector == "a" and scope is row:
+            return [seat]
+        if selector == "button.reservbtn":
+            return [reserve]
+        return []
+
+    if boundary == "uncertain_click":
+
+        async def uncertain() -> None:
+            reserve.clicks += 1
+            raise RuntimeError("dispatch unconfirmed")
+
+        monkeypatch.setattr(reserve, "click", uncertain)
+    snapshots = [PydollPageSnapshot("로그인", (), url="https://www.korail.com/ticket/login")]
+    if boundary != "seat_selected":
+        snapshots.insert(0, PydollPageSnapshot("열차 목록", ()))
+    monkeypatch.setattr(session, "_visible_elements", visible)
+    monkeypatch.setattr(session, "_snapshot", AsyncMock(side_effect=snapshots))
+    monkeypatch.setattr(
+        session, "_probe_official_authenticated_session", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(session, "_has_authenticated_header", AsyncMock(return_value=False))
+    monkeypatch.setattr(session, "_wait_for_unique_login_method_tab", AsyncMock(return_value=row))
+    monkeypatch.setattr(session, "_wait_for_login_controls", AsyncMock(return_value=controls))
+    monkeypatch.setattr(
+        session._login_driver, "_find_login_controls", AsyncMock(return_value=controls)
+    )
+    purposes = []
+
+    @asynccontextmanager
+    async def observe() -> AsyncIterator[PydollLoginSubmission]:
+        purposes.append(current_submission_purpose())
+        await hold.protection_detected(60)
+        owner = PydollLoginSubmission(session._timeout_seconds)
+        try:
+            yield owner
+        finally:
+            owner.close()
+
+    monkeypatch.setattr(session._login_driver, "_observe_submission", observe)
+    reused = ReservationFixtureSession()
+    attempt = AsyncMock(wraps=session.reserve_once)
+    monkeypatch.setattr(reused, "reserve_once", attempt)
+    correlation = AsyncMock(return_value=())
+    monkeypatch.setattr(
+        reused, "confirmation_correlation_seats_from_fresh_state", correlation, raising=False
+    )
+    factory = Mock(return_value=ReservationFixtureContext(reused))
+    browser = PydollKorailBrowserClient(
+        session_factory=factory,
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        provider_cooldown=hold,
+    )
+    app = create_adapter_app(
+        automation=KorailBrowserAutomation(browser, provider_cooldown=hold),
+        token="t" * 32,
+        readiness_probe=AsyncMock(return_value=None),
+    )
+    headers = {"Authorization": f"Bearer {'t' * 32}"}
+    with TestClient(app) as client:
+        verified = client.post(
+            "/v1/verify-login",
+            json={"credential": internal_payload()["credential"]},
+            headers=headers,
+        )
+        assert verified.json() == {"outcome": "authenticated"}
+        assert browser.session_snapshot().locally_reusable
+        response = client.post("/v1/reserve-once/stream", json=internal_payload(), headers=headers)
+        assert response.status_code == 200
+        frames = [json.loads(line) for line in response.text.splitlines()]
+        expected = ["authenticated_session_ready", "target_rechecked", "seat_selected"]
+        requested = boundary == "reservation_requested"
+        if requested:
+            expected.append("reservation_requested")
+        assert [frame["stage"] for frame in frames[:-1]] == expected
+        assert frames[-1]["type"] == "result"
+        assert purposes == ["required"]
+        assert hold.remaining() == 21_600
+        assert hold.login_submission_remaining() == 0
+        assert seat.clicks == 1 and submit.clicks == 0
+        assert reserve.clicks == int(boundary != "seat_selected")
+        attempt.assert_awaited_once()
+        factory.assert_called_once()
+        assert reused.auth_calls == reused.auth_probe_calls == 1
+        terminal = KorailReserveOnceResult.model_validate(frames[-1]["result"])
+        assert terminal.failure_kind is None
+        assert terminal.seat_clicked and terminal.reservation_clicked is requested
+        assert (terminal.reservation_requested_at is not None) is requested
+        assert terminal.outcome == "failed"
+        assert terminal.reason == (
+            "reservation_result_unknown:reservation_click_error"
+            if boundary == "uncertain_click"
+            else "source_unavailable:provider_cooldown"
+        )
+        projected = project_reservation_result(terminal, observed_at=datetime.now(UTC))
+        assert projected.outcome is (
+            ReservationOutcome.FAILED if boundary == "seat_selected" else ReservationOutcome.UNKNOWN
+        )
+        assert [(p.stage, p.occurred_at) for p in projected.progress_stages] == [
+            (frame["stage"], datetime.fromisoformat(frame["occurred_at"])) for frame in frames[:-1]
+        ]
+        assert correlation.await_count == int(requested)
+        assert reused.closed == 1
+        assert browser._active_session is None
+        assert browser.session_snapshot().state is KorailSessionActorState.STALE
+        assert not browser.session_snapshot().locally_reusable
 
 
 def test_internal_reserve_stream_emits_ordered_progress_then_one_terminal_result(

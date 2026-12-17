@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavaila
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
+    RedisProviderCooldown,
 )
 from rail_waitlist.korail_sidecar.pydoll.auth_contracts import KorailLoginMethod
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
@@ -262,6 +264,60 @@ async def test_shared_protection_during_form_preparation_stops_dispatch(monkeypa
     assert session._login_driver._submission_context is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+@pytest.mark.parametrize(
+    ("reason", "seconds"),
+    [("provider_access_restricted", 21_600), ("cooldown_store_unavailable", 60)],
+)
+async def test_hold_during_submission_record_stops_dispatch(monkeypatch, purpose, reason, seconds):
+    session, _, controls = prepare(
+        monkeypatch, selected=True, identity=[True, True], password=[True, True]
+    )
+    recording = asyncio.Event()
+    release = asyncio.Event()
+    operations = []
+    admission = ["provider_unavailable", 0, 0]
+
+    async def command(_eval, _script, _count, _key, operation, *_args):
+        operations.append(operation)
+        if operation == "record":
+            recording.set()
+            await release.wait()
+            return 0
+        if admission[0] == "cooldown_store_unavailable":
+            raise ConnectionError("fixture unavailable")
+        return admission.copy()
+
+    redis = AsyncMock()
+    redis.execute_command.side_effect = command
+    hold = RedisProviderCooldown(redis, login_submission_min_interval_seconds=300)
+    with login_submission_pacing(hold, purpose), observe_login_submission() as observation:
+        async with asyncio.timeout(5):
+            task = asyncio.create_task(
+                session._submit_login_form(
+                    KorailCredentialInput("fixture-id", "fixture-password", "v4")
+                )
+            )
+            try:
+                await recording.wait()
+                # A second owner publishes a hold (or the shared store goes down)
+                # while this process is still awaiting the pacing write.
+                admission[:] = [reason, seconds, 0]
+            finally:
+                release.set()
+            with pytest.raises(ProviderCooldownDeferred) as deferred:
+                await task
+    assert (deferred.value.reason, deferred.value.retry_after_seconds) == (reason, seconds)
+    assert operations == ["read", "record", "read"]
+    assert hold._fallback.login_submission_remaining() > 0
+    assert not observation.submission_dispatched
+    assert not observation.background_submission_started
+    controls[2].click.assert_not_awaited()
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
+
+
 class _RecordingPacer:
     def __init__(self, events: list[str]) -> None:
         self.events = events
@@ -292,7 +348,7 @@ async def test_every_official_submission_is_recorded_before_the_click(monkeypatc
     finally:
         await session._login_driver.close_submission_observer()
     # The interval admission belongs to the caller before navigation, not to the form.
-    assert events == ["check", "record", "click"]
+    assert events == ["check", "record", "check", "click"]
 
 
 @pytest.mark.asyncio

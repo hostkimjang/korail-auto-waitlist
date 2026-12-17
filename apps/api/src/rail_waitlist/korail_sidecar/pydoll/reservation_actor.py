@@ -466,7 +466,10 @@ class PydollReservationActor[Session: PydollReservationSession]:
                     confirmation_correlation_seats=correlation_seats,
                 )
             except _ProviderCooldownDeferred:
-                if not reservation_clicked:
+                # Only a hold before the first progress event can release the claim.
+                # An in-place login may be deferred after seat selection, while the
+                # persistent lease still carries its earlier READY evidence.
+                if session_ready_at is None:
                     raise
                 correlation_seats = await correlate_then_discard(KorailSessionActorState.STALE)
                 return KorailReservationResult(

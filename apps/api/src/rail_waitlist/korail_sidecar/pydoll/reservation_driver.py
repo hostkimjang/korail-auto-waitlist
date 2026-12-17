@@ -18,6 +18,7 @@ from ..browser_protection import (
     protection_trigger_from_http_response,
     protection_trigger_from_text,
 )
+from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
 from . import reservation_dialog_policy as _dialog_policy
 from .auth_contracts import KorailCredentialInput
 from .page_contracts import (
@@ -540,7 +541,21 @@ class PydollReservationDomDriver:
                             confirmation_correlation_seats=auth_correlation_seats,
                         )
                     attempt.login_attempted = True
-                    if not await self._port._authenticate_in_place(request.credential, attempt):
+                    try:
+                        authenticated = await self._port._authenticate_in_place(
+                            request.credential, attempt
+                        )
+                    except _ProviderCooldownDeferred:
+                        # Only this driver knows whether an unconfirmed click set the
+                        # one-shot latch without emitting reservation_requested.
+                        if attempt.reservation_clicked and reservation_requested_at is None:
+                            return result(
+                                KorailReservationOutcome.FAILED,
+                                "reservation_result_unknown:reservation_click_error",
+                                seat_clicked=True,
+                            )
+                        raise
+                    if not authenticated:
                         auth_correlation_seats = (
                             await self.confirmation_correlation_seats_from_fresh_state(request)
                             if attempt.reservation_clicked

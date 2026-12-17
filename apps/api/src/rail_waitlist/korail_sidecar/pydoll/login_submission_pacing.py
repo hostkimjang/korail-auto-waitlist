@@ -110,6 +110,9 @@ async def record_login_submission() -> None:
         # prepared. Stop before recording or dispatching, even for REQUIRED logins.
         await scope.pacer.check()
         await scope.pacer.record_login_submission()
+        # The ledger write can await storage while a shared hold takes effect.
+        # Keep the pacing timestamp, but never mark dispatch or click on deferral.
+        await scope.pacer.check()
 
 
 def note_login_dispatch() -> None:

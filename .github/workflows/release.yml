@@ -510,6 +510,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           name: release-assets
@@ -529,8 +533,21 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           COMPATIBLE_FROM: ${{ inputs.compatible_from }}
         run: |
+          # Build the body from the changelog's top entry. The compare link follows the previous
+          # public release, which is the base --generate-notes used to resolve automatically.
+          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          notes_args=(--version "$RELEASE_VERSION" --source-revision "$GITHUB_SHA" \
+            --compatible-from "$COMPATIBLE_FROM" --repository "$GITHUB_REPOSITORY" \
+            --output release-notes.md)
+          if [ -n "$previous_tag" ]; then
+            notes_args+=(--previous-tag "$previous_tag")
+          else
+            echo "::warning::No previous public release found; publishing without a compare link"
+          fi
+          python scripts/releases/build_release_notes.py "${notes_args[@]}"
           tag="v${RELEASE_VERSION}"
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --draft --title "$tag" --generate-notes
+            --draft --title "$tag" --notes-file release-notes.md
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" artifacts/release-assets/* cli-artifacts/* installer-assets/*
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

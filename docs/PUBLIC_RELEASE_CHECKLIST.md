@@ -49,7 +49,7 @@
 
 ## 첫 공식 서명 릴리스
 
-공식 릴리스는 `main`에서 `Signed release publication` 워크플로를 수동 실행해 게시합니다. 워크플로가 `v<버전>` 태그와 GitHub Release를 직접 만듭니다. 설치 CLI는 최신 Release에서 서명된 `release-manifest.json`을 찾으므로, 서명 자산이 없는 Release를 손으로 만들면 설치와 업데이트 확인이 그 Release에서 멈춥니다. 태그나 Release를 손으로 만들지 않습니다.
+공식 릴리스는 `main`에서 `Signed release publication` 워크플로를 수동 실행해 게시합니다. 워크플로가 `v<버전>` 태그와 GitHub Release를 직접 만들고, 릴리스 본문은 `CHANGELOG.md` 최상단 항목 기준으로 자동 구성됩니다. 설치 CLI는 최신 Release에서 서명된 `release-manifest.json`을 찾으므로, 서명 자산이 없는 Release를 손으로 만들면 설치와 업데이트 확인이 그 Release에서 멈춥니다. 태그나 Release를 손으로 만들지 않습니다.
 
 새 자산이나 새 기능에 기대는 설치 안내는 게시 뒤 `releases/latest/download/<자산>`이 200으로 받아지는지 확인하고 나서 별도 커밋으로 공개합니다. 코드와 `CHANGELOG.md`는 워크플로 조건 때문에 먼저 `main`에 있어야 합니다. 순서와 확인 명령은 [기여 가이드](../CONTRIBUTING.md#릴리스-버전-올리기) 6단계에 있습니다. 1.4.4에서는 README가 게시보다 39분 먼저 공개돼 그 사이 Windows 한 줄 설치가 404로 실패했습니다.
 

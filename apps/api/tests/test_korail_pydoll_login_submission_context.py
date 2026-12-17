@@ -513,6 +513,40 @@ def socketless_vendor_tab(monkeypatch: pytest.MonkeyPatch) -> _SocketlessVendorT
     return tab
 
 
+@pytest.mark.parametrize("status", [200, 403, 429, None])
+async def test_vendor_burst_keeps_each_terminal_event(
+    socketless_vendor_tab: _SocketlessVendorTab, status: int | None
+) -> None:
+    tab = socketless_vendor_tab
+    url = "https://www.korail.com/opaque-login"
+    async with observe_login_submission(tab.observation_tab(), 10) as owner:
+        owner.arm()
+        await tab.emit(_request_entry("r1", url), let_callback_run=False)
+        if status is not None:
+            await tab.emit(
+                {
+                    "method": "Network.responseReceived",
+                    "params": {
+                        "requestId": "r1",
+                        "type": "XHR",
+                        "response": {"status": status, "url": url},
+                    },
+                },
+                let_callback_run=False,
+            )
+        terminal = "Network.loadingFailed" if status is None else "Network.loadingFinished"
+        await tab.emit({"method": terminal, "params": {"requestId": "r1"}}, let_callback_run=False)
+        await asyncio.sleep(0)
+        assert owner.observation_telemetry().accepted == 1
+        result = owner.snapshot()
+        assert result.status == status
+        assert result.safe_to_probe is (status == 200)
+        if status is None:
+            assert result.failure == "network_error"
+        elif status != 200:
+            assert result.failure == "http_error"
+
+
 @pytest.mark.parametrize("include_request", [True, False], ids=["paired", "orphan"])
 async def test_crosscheck_vendor_extra_info_is_not_a_request(
     socketless_vendor_tab: _SocketlessVendorTab,
@@ -583,7 +617,7 @@ async def test_crosscheck_vendor_extra_info_can_hide_rollover_from_empty_baselin
 @pytest.mark.parametrize(
     ("let_callback_run", "window_requests"),
     [(True, 0), (True, 1), (False, 1)],
-    ids=["setup-only", "with-window-request", "setup-callback-starts-late"],
+    ids=["setup-only", "with-window-request", "setup-without-yield"],
 )
 async def test_crosscheck_excludes_requests_during_raw_capture_open(
     socketless_vendor_tab: _SocketlessVendorTab,
@@ -608,9 +642,10 @@ async def test_crosscheck_excludes_requests_during_raw_capture_open(
     monkeypatch.setattr(context_module, "open_raw_capture", lambda _tab: Capture())
     caplog.set_level("INFO", logger=context_module.__name__)
     async with observe_login_submission(tab.observation_tab(), 10) as owner:
-        # With the vendor's scheduled callback, the buffer can already contain
-        # the setup request while the window's raw counter has yet to see it.
-        assert owner.observation_telemetry().raw_requests == int(let_callback_run)
+        # Setup is counted inline regardless of whether the event loop yielded.
+        # It belongs neither to this submission nor to the later buffer slice.
+        assert owner.observation_telemetry().raw_requests == 1
+        assert owner.observation_telemetry().accepted == 0
         await asyncio.sleep(0)
         assert owner.observation_telemetry().raw_requests == 1
         owner.arm()

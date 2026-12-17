@@ -157,8 +157,8 @@ class HumanizedInputCommandError(RuntimeError):
 
     pydoll resolves CDP responses without promoting protocol errors to
     exceptions (the connection handler resolves the full message — error
-    envelope included — into the command future), so the two direct
-    composition calls inspect their returned envelope and fail closed instead
+    envelope included — into the command future), so composition and submit
+    button commands inspect their returned envelope and fail closed instead
     of letting a protocol error read as success (review round 2, card
     t_7a94fc76 B1).
     """
@@ -1028,4 +1028,7 @@ class HumanizedCredentialLoginInput:
             params["button"] = button
         if click_count is not None:
             params["clickCount"] = click_count
-        await self._execute_command({"method": MOUSE_EVENT_METHOD, "params": params})
+        response = await self._execute_command({"method": MOUSE_EVENT_METHOD, "params": params})
+        # A hit test is not a dispatch receipt. Never replay a rejected click.
+        if event_type in {"mousePressed", "mouseReleased"}:
+            _ensure_cdp_succeeded(MOUSE_EVENT_METHOD, response)

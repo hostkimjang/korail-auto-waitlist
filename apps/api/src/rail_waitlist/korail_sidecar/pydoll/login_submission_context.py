@@ -216,24 +216,28 @@ async def _resolve_async_initiator(
     stack = _official_request_stack(event)
     if stack is None:
         return event
+    params = event["params"]
+    initiator = params["initiator"]
+    resolved = await _resolve_stack(tab, initiator, stack, event_logger)
+    if resolved is initiator:
+        return event
+    return {**event, "params": {**params, "initiator": resolved}}
+
+
+async def _resolve_stack(
+    tab: LoginSubmissionObservationTab,
+    initiator: Mapping[str, object],
+    stack: Mapping[str, object],
+    event_logger: LoginSubmissionWarningLogger,
+) -> Mapping[str, object]:
     try:
         materialized = await _materialize_async_stack(tab, stack)
     except Exception:  # noqa: BLE001 -- diagnostic enrichment remains fail-closed.
         materialized = None
     if materialized is None:
         event_logger.warning("KORAIL login observation async stack resolution unavailable")
-        return event
-    params = event.get("params")
-    assert isinstance(params, Mapping)
-    initiator = params.get("initiator")
-    assert isinstance(initiator, Mapping)
-    resolved_initiator = dict(initiator)
-    resolved_initiator["stack"] = materialized
-    resolved_params = dict(params)
-    resolved_params["initiator"] = resolved_initiator
-    resolved_event = dict(event)
-    resolved_event["params"] = resolved_params
-    return resolved_event
+        return initiator
+    return {"type": initiator.get("type"), "stack": materialized}
 
 
 async def _cleanup_observation(
@@ -248,8 +252,13 @@ async def _cleanup_observation(
     crosscheck_count: Callable[[], int] | None = None,
     capture: PydollRawNetworkCapture | None = None,
     raw_close_box: _RawCaptureCloseBox | None = None,
+    resolutions: set[asyncio.Task[None]] | None = None,
 ) -> None:
     owner.close()
+    if resolutions:
+        for task in resolutions:
+            task.cancel()
+        await asyncio.gather(*resolutions, return_exceptions=True)
     if buffer_snapshot is not None:
         # Snapshot before teardown flips the vendor gate. Freeze the callback
         # count at this same boundary, not after the awaits for cleanup.
@@ -627,6 +636,7 @@ async def observe_login_submission(
     buffer_start: int | None = None
     buffer_start_first: object | None = None
     baseline_entry_ids: set[int] = set()
+    resolutions: set[asyncio.Task[None]] = set()
     crosscheck_requests = 0
     try:
         try:
@@ -647,17 +657,35 @@ async def observe_login_submission(
                 {"maxDepth": 16},
             )
 
-            async def request_callback(event: dict[str, Any]) -> None:
+            async def resolve(
+                pending: tuple[int, int],
+                initiator: Mapping[str, object],
+                stack: Mapping[str, object],
+                emission_epoch: int | None,
+            ) -> None:
+                resolved = await _resolve_stack(tab, initiator, stack, event_logger)
+                owner.resolve_initiator(pending, resolved, emission_epoch)
+
+            def request_callback(event: dict[str, Any]) -> asyncio.Task[None] | None:
                 nonlocal crosscheck_requests
                 if buffer_start is not None and id(event) not in baseline_entry_ids:
                     crosscheck_requests += 1
-                # Prove occurrence before resolving the stack, which can
-                # suspend across an arm(). Keep diagnostics on the old gate.
+                # Tab.on schedules coroutine callbacks but runs sync callbacks inline.
+                # Register before the next message can deliver a response or 403/429.
                 emission_epoch = owner.emission_window_for_request(event)
-                owner.on_request_will_be_sent(
-                    await _resolve_async_initiator(tab, event, event_logger),
-                    armed_window_epoch=emission_epoch,
+                stack = _official_request_stack(event)
+                pending = owner.on_request_will_be_sent(
+                    event, armed_window_epoch=emission_epoch, defer_initiator=stack is not None
                 )
+                if pending is None or stack is None:
+                    return None
+                # Never send a debugger command on the socket reader task. No request
+                # body or headers are needed to classify the initiator.
+                task = asyncio.create_task(
+                    resolve(pending, event["params"]["initiator"], stack, emission_epoch)
+                )
+                resolutions.add(task)
+                return task
 
             callbacks = (
                 request_callback,
@@ -689,7 +717,7 @@ async def observe_login_submission(
                 )
                 baseline = await _network_buffer_baseline(tab)
                 if baseline is not None and baseline.logs is not None:
-                    # pydoll buffers the dict before scheduling the callback.
+                    # Pydoll buffers the dict before delivering the callback.
                     # A pre-baseline dict can reach the callback later; don't
                     # count it against the post-baseline slice. The deque keeps
                     # the entries alive as long as the rollover guard allows a
@@ -724,6 +752,7 @@ async def observe_login_submission(
                 crosscheck_count=lambda: crosscheck_requests,
                 capture=capture,
                 raw_close_box=raw_close_box,
+                resolutions=resolutions,
             )
         )
         # Evidence lines run only after the cleanup guarantees returned; a

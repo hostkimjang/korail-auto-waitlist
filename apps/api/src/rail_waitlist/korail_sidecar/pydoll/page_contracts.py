@@ -34,6 +34,10 @@ class PydollTrainRow:
     full_text: str = ""
 
 
+class PageContextLost(RuntimeError):
+    """Chromium discarded the execution context while reading this document."""
+
+
 @dataclass(frozen=True)
 class PydollPageSnapshot:
     body_text: str

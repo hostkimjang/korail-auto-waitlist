@@ -15,6 +15,7 @@ from ..browser_protection import protection_trigger_from_text
 from ..browser_service_availability import provider_unavailable_trigger_from_page
 from ..search_progress import publish_search_progress
 from .page_contracts import (
+    PageContextLost,
     PydollIssuedTicketListSnapshot,
     PydollIssuedTicketSummary,
     PydollPageSnapshot,
@@ -886,6 +887,21 @@ class PydollSearchDomDriver:
         response = await self._execute_script(script, return_by_value=True)
         if not isinstance(response, Mapping):
             raise TypeError("script response is not a mapping")
+        # Tab.execute_script can return an error envelope instead of raising.
+        # Do not retain the CDP message or treat arbitrary failures as navigation.
+        error = response.get("error")
+        if (
+            isinstance(error, Mapping)
+            and error.get("code") == -32000
+            and error.get("message")
+            in (
+                "Execution context was destroyed.",
+                "Cannot find context with specified id",
+            )
+        ):
+            raise PageContextLost()
+        if "error" in response:
+            raise ValueError("snapshot evaluation failed")
         value = response["result"]["result"]["value"]
         return PydollPageSnapshot(
             body_text=str(value["body"]),

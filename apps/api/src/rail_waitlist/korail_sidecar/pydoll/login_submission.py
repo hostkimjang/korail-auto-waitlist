@@ -956,6 +956,7 @@ class PydollLoginSubmission:
         self._response_sizes: dict[str, int | None] = {}
         self._body_read_attempted_sequences: set[int] = set()
         self._diagnostics: list[LoginRequestDiagnostic] = []
+        self._pending_initiators: set[int] = set()
         self._confirmed_login_payload_sequences: set[int] = set()
         self._diagnostic_evidence_complete = True
         self._transport_failed_sequences: set[int] = set()
@@ -979,6 +980,18 @@ class PydollLoginSubmission:
     def group_revision(self) -> int:
         """Internal membership token; never include it in snapshots or diagnostics."""
         return self._group_revision
+
+    @property
+    def window_epoch(self) -> int | None:
+        """Expiry keeps evidence collected on time; explicit close revokes it."""
+        return self._armed_window_epoch if self._deadline is not None else None
+
+    @property
+    def active_group(self) -> tuple[int, int] | None:
+        """A completed snapshot outlives the window for accepting new evidence."""
+        if not self._accepting_events():
+            return None
+        return self._armed_window_epoch, self._group_revision
 
     def observation_telemetry(self) -> LoginObservationTelemetry:
         """Return the bounded counter snapshot for one observation line."""
@@ -1026,6 +1039,7 @@ class PydollLoginSubmission:
         self._requests.clear()
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
+        self._pending_initiators.clear()
         self._diagnostics.clear()
         self._confirmed_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
@@ -1037,6 +1051,7 @@ class PydollLoginSubmission:
 
     def close(self) -> None:
         self._expire_if_due()
+        self._deadline = None
         if self._snapshot.state in {"missing", "posted", "in_flight"}:
             failure: LoginSubmissionFailure = (
                 "missing" if self._snapshot.state == "missing" else "timeout"
@@ -1046,6 +1061,7 @@ class PydollLoginSubmission:
         self._requests.clear()
         self._response_sizes.clear()
         self._body_read_attempted_sequences.clear()
+        self._pending_initiators.clear()
         self._diagnostics.clear()
         self._confirmed_login_payload_sequences.clear()
         self._transport_failed_sequences.clear()
@@ -1071,7 +1087,7 @@ class PydollLoginSubmission:
 
         self._expire_if_due()
         request_ids = self._policy_request_ids()
-        if not self._active or len(request_ids) != 1:
+        if not self._active or self._pending_initiators or len(request_ids) != 1:
             return "unavailable"
         request_id = request_ids[0]
         snapshot = self._requests[request_id]
@@ -1151,12 +1167,15 @@ class PydollLoginSubmission:
         """
 
         self._expire_if_due()
+        if self._snapshot.status in {403, 429} or self._snapshot.state == "ambiguous":
+            return "blocked"
+        if self._pending_initiators:
+            return "pending" if self._active else "blocked"
         if self._snapshot.safe_to_probe:
             return "standard"
         rows = tuple(self._diagnostics)
         if (
             not rows
-            or self._snapshot.state == "ambiguous"
             or not self._diagnostic_evidence_complete
             or any(not row.evidence_complete for row in rows)
             or any(row.request_role == "conflicting" for row in rows)
@@ -1225,27 +1244,28 @@ class PydollLoginSubmission:
         event: object,
         *,
         armed_window_epoch: int | None = None,
-    ) -> None:
+        defer_initiator: bool = False,
+    ) -> tuple[int, int] | None:
         # Telemetry first: the raw counter proves the observation window was
         # listening even when every later filter stage refuses the event.
         self._telemetry_raw_requests += 1
         if not self._accepting_events():
-            return
+            return None
         params = _event_params(event)
         if params is None or params.get("type") not in ("XHR", "Fetch"):
             self._telemetry_dropped_type += 1
-            return
+            return None
         request = params.get("request")
         if not isinstance(request, Mapping) or not _official_origin(request.get("url")):
             self._telemetry_dropped_host += 1
-            return
+            return None
         url = request.get("url")
         assert isinstance(url, str)
         path_family = _path_family(url)
         method = request.get("method")
         if method != "POST" and not (method == "GET" and path_family == "public_key"):
             self._telemetry_dropped_method += 1
-            return
+            return None
         request_id = _request_id(params)
         if request_id is None:
             self._mark_diagnostics_incomplete()
@@ -1256,8 +1276,7 @@ class PydollLoginSubmission:
                 self._mark_diagnostics_incomplete()
                 self._fail("ambiguous")
                 self._telemetry_excluded_other += 1
-                return
-            initiator = _initiator_diagnostics(params.get("initiator"))
+                return None
             payload_role, request_payload_shape = (
                 _request_payload_diagnostics(request.get("postData"))
                 if method == "POST"
@@ -1267,31 +1286,18 @@ class PydollLoginSubmission:
                 # The exact wire field set alone lets the completed-response classifier
                 # read this request's body, independently of transport or callsite pin.
                 self._confirmed_login_payload_sequences.add(len(self._diagnostics) + 1)
-            request_role = _request_role(
-                path_family,
-                initiator.callsite,
-                login_payload=payload_role == "login_submission",
-                handle_login=initiator.handle_login and initiator.complete,
-            )
+            index = len(self._diagnostics)
             self._diagnostics.append(
                 LoginRequestDiagnostic(
-                    sequence=len(self._diagnostics) + 1,
+                    sequence=index + 1,
                     path_family=path_family,
-                    request_role=request_role,
+                    request_role="unresolved",
                     payload_role=payload_role,
                     request_payload_shape=request_payload_shape,
-                    initiator_handle_login=initiator.handle_login,
-                    initiator_complete=initiator.complete,
-                    initiator_kind=initiator.kind,
-                    initiator_frame_count=initiator.frame_count,
-                    initiator_source_scopes=initiator.source_scopes,
-                    initiator_completion_reason=initiator.completion_reason,
-                    public_callsite=initiator.callsite,
-                    initiator_public_frames=initiator.public_frames,
-                    initiator_public_frames_truncated=initiator.public_frames_truncated,
+                    initiator_handle_login=False,
+                    initiator_complete=False,
                     request_security_header_names=_security_header_names(request.get("headers")),
                     request_dynapath_deferred=_deferred_header_evidence(request.get("headers")),
-                    public_bundle_pin_drift=initiator.bundle_pin_drift,
                     evidence_complete=self._diagnostic_evidence_complete
                     and params.get("redirectResponse") is None,
                 )
@@ -1299,32 +1305,79 @@ class PydollLoginSubmission:
             self._requests[request_id] = LoginSubmissionSnapshot("posted")
             self._response_sizes[request_id] = None
             self._group_revision += 1
-            self._refresh()
             self._telemetry_accepted += 1
-            # Require occurrence proof from callback entry for this very
-            # window. Async stack resolution may have crossed into a new one.
-            # Only emission counters use the proof, not classification.
-            if armed_window_epoch == self._armed_window_epoch:
-                previous = self._emission_evidence
-                self._emission_evidence = LoginEmissionEvidence(
-                    verified_handler_requests=previous.verified_handler_requests
-                    + (
-                        initiator.kind == "script"
-                        and initiator.complete
-                        and initiator.verified_handle_login
-                    ),
-                    pinned_callsite_requests=previous.pinned_callsite_requests
-                    + (
-                        initiator.kind == "script"
-                        and initiator.callsite in {"login_bootstrap", "login_submit"}
-                    ),
-                    classified_submission_requests=previous.classified_submission_requests
-                    + (request_role == "login_submission"),
-                )
+            if defer_initiator:
+                self._pending_initiators.add(index)
+                self._refresh()
+                return self._armed_window_epoch, index
+            self._classify_initiator(index, params.get("initiator"), armed_window_epoch)
         elif params.get("redirectResponse") is not None:
             index = self._diagnostic_index(params)
             self._diagnostics[index] = replace(self._diagnostics[index], evidence_complete=False)
             self._telemetry_excluded_other += 1
+        return None
+
+    def resolve_initiator(
+        self,
+        pending: tuple[int, int],
+        initiator: object,
+        armed_window_epoch: int | None,
+    ) -> None:
+        """Merge into the current row, not the pre-await copy of its response facts."""
+        epoch, index = pending
+        if (
+            not self._accepting_events()
+            or epoch != self._armed_window_epoch
+            or index not in self._pending_initiators
+        ):
+            return
+        self._pending_initiators.remove(index)
+        self._classify_initiator(index, initiator, armed_window_epoch)
+
+    def _classify_initiator(
+        self, index: int, value: object, armed_window_epoch: int | None
+    ) -> None:
+        initiator = _initiator_diagnostics(value)
+        row = self._diagnostics[index]
+        request_role = _request_role(
+            row.path_family,
+            initiator.callsite,
+            login_payload=row.payload_role == "login_submission",
+            handle_login=initiator.handle_login and initiator.complete,
+        )
+        self._diagnostics[index] = replace(
+            row,
+            request_role=request_role,
+            initiator_handle_login=initiator.handle_login,
+            initiator_complete=initiator.complete,
+            initiator_kind=initiator.kind,
+            initiator_frame_count=initiator.frame_count,
+            initiator_source_scopes=initiator.source_scopes,
+            initiator_completion_reason=initiator.completion_reason,
+            public_callsite=initiator.callsite,
+            initiator_public_frames=initiator.public_frames,
+            initiator_public_frames_truncated=initiator.public_frames_truncated,
+            public_bundle_pin_drift=initiator.bundle_pin_drift,
+        )
+        self._refresh()
+        # Only occurrence evidence uses both event clocks, never authentication.
+        if armed_window_epoch == self._armed_window_epoch:
+            previous = self._emission_evidence
+            self._emission_evidence = LoginEmissionEvidence(
+                verified_handler_requests=previous.verified_handler_requests
+                + (
+                    initiator.kind == "script"
+                    and initiator.complete
+                    and initiator.verified_handle_login
+                ),
+                pinned_callsite_requests=previous.pinned_callsite_requests
+                + (
+                    initiator.kind == "script"
+                    and initiator.callsite in {"login_bootstrap", "login_submit"}
+                ),
+                classified_submission_requests=previous.classified_submission_requests
+                + (request_role == "login_submission"),
+            )
 
     def on_response_received(self, event: object) -> None:
         params = self._matching_event(event)
@@ -1432,6 +1485,9 @@ class PydollLoginSubmission:
 
     def _refresh(self) -> None:
         if self._snapshot.state in {"failed", "ambiguous"}:
+            return
+        if self._pending_initiators:
+            self._snapshot = LoginSubmissionSnapshot("posted")
             return
         policy_ids = self._policy_request_ids()
         if not policy_ids:

@@ -47,6 +47,7 @@ from rail_waitlist.korail_sidecar.pydoll.login_input_humanization import (
     HumanizedLoginInputTiming,
 )
 from rail_waitlist.korail_sidecar.pydoll.login_observation_cdp import execute_observation_command
+from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
 
 BUTTON_BOUNDS = {"x": 400.0, "y": 300.0, "width": 160.0, "height": 48.0}
 FIELD_BOUNDS = {"x": 300.0, "y": 210.0, "width": 280.0, "height": 44.0}
@@ -1045,11 +1046,14 @@ def prepared_session(
         "_find_login_controls",
         AsyncMock(return_value=controls),
     )
-    submission = SimpleNamespace(arm=lambda: None)
 
     @asynccontextmanager
     async def observe():
-        yield submission
+        submission = PydollLoginSubmission(timeout_seconds=25)
+        try:
+            yield submission
+        finally:
+            submission.close()
 
     monkeypatch.setattr(session._login_driver, "_observe_submission", observe)
     # Card t_6af54778 (P0-3): pin the evidence-only sleep seam so the
@@ -1167,6 +1171,40 @@ async def test_humanized_signature_differs_from_the_batched_signature(
     assert after_events > 2 * typed_characters
     assert sum(1 for c in key_downs if "text" in c["params"]) == typed_characters
     assert len(key_ups) >= len(key_downs) // 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", ["mousePressed", "mouseReleased"])
+async def test_click_protocol_error_cannot_start_a_submission_wait(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, rejected: str
+) -> None:
+    session, tab, _ = prepared_session(monkeypatch, humanized_login_input=True)
+    assert session._credential_input is not None
+    monkeypatch.setattr(session._credential_input, "_sleep", AsyncMock())
+    original = tab._execute_command
+    sent: list[str] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, dict[str, object]]:
+        params = command.get("params")
+        if command["method"] == MOUSE_EVENT_METHOD and isinstance(params, dict):
+            action = str(params["type"])
+            if action in {"mousePressed", "mouseReleased"}:
+                sent.append(action)
+            if action == rejected:
+                return {"error": {"code": -32000, "message": "fixture-private"}}
+        return await original(command)
+
+    monkeypatch.setattr(tab, "_execute_command", execute)
+    credential = KorailCredentialInput("0" * 10, "fixture-only", "v4")
+    with caplog.at_level(logging.INFO), pytest.raises(BrowserSourceUnavailable) as error:
+        await session._submit_login_form(credential)
+    assert error.value.stage == "login_submit"
+    assert isinstance(error.value.__cause__, HumanizedInputCommandError)
+    assert sent == (["mousePressed"] if rejected == "mousePressed" else ["mousePressed", rejected])
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
+    assert "fixture-private" not in str(error.value.__cause__)
+    assert "fixture-private" not in caplog.text
 
 
 @pytest.mark.asyncio

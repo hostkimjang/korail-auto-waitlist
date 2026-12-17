@@ -61,7 +61,7 @@ from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
     LoginSubmissionPurpose,
     login_submission_pacing,
 )
-from rail_waitlist.korail_sidecar.pydoll.page_contracts import PydollPageSnapshot
+from rail_waitlist.korail_sidecar.pydoll.page_contracts import PageContextLost, PydollPageSnapshot
 
 
 @pytest.mark.parametrize(
@@ -1338,6 +1338,264 @@ async def test_observer_setup_failure_never_dispatches(
     assert session._login_driver._submission_context is None
     # Only a failure after the ledger write retains the conservative timestamp.
     assert (pacer.login_submission_remaining() > 0) is (failure == "arm")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("boundary", ["click_error", "retry_deadline"])
+async def test_protection_survives_submission_boundary(
+    monkeypatch: pytest.MonkeyPatch, status: int, boundary: str
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+
+    async def submitted() -> None:
+        tab.request()
+        if boundary == "click_error":
+            tab.response(status)
+            raise BrowserSourceUnavailable("login_submit")
+
+    async def advance(delay: float) -> None:
+        assert delay == 0.1
+        tab.response(status)
+        driver._monotonic = lambda: 2.0
+
+    submit.side_effect = submitted
+    if boundary == "retry_deadline":
+        lost = {"error": {"code": -32000, "message": "Cannot find context with specified id"}}
+        read = AsyncMock(return_value=lost)
+        monkeypatch.setattr(session._search_driver, "_execute_script", read)
+        monkeypatch.setattr(driver, "_snapshot", session._search_driver.snapshot)
+        driver._monotonic = lambda: 0.0
+        driver._sleep = advance
+    expected = BrowserProtectionDetected if status == 403 else BrowserRateLimited
+    with pytest.raises(expected):
+        await session.ensure_authenticated(_credential())
+    submit.assert_awaited_once()
+    probe.assert_not_awaited()
+    if boundary == "retry_deadline":
+        read.assert_awaited_once()
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "boundary",
+    ["rearm_read", "rearm_header", "expired_probe", "expired_after_probe", "expired_next_tick"],
+)
+async def test_wait_cannot_cross_the_original_submission_window(
+    monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    owner_time = 0.0
+    replaced = False
+    valid_negative = boundary in {"expired_after_probe", "expired_next_tick"}
+    monkeypatch.setattr(
+        session,
+        "_observe_login_submission_context",
+        partial(session._observe_login_submission_context, monotonic=lambda: owner_time),
+    )
+
+    def complete(key: str) -> None:
+        tab.request(key)
+        tab.response(request_id=key)
+        tab.finish(key)
+
+    def replace_window() -> None:
+        assert driver._submission is not None
+        driver._submission.close()
+        driver._submission.arm()
+        complete("replacement")
+
+    async def snapshot() -> PydollPageSnapshot:
+        if boundary == "rearm_read":
+            replace_window()
+        return PydollPageSnapshot("", (), url="https://www.korail.com/ticket/login")
+
+    async def header() -> bool:
+        nonlocal replaced
+        if boundary == "rearm_header" and driver._submission is not None:
+            if not replaced:
+                replace_window()
+                replaced = True
+            return True
+        return False
+
+    async def check() -> bool:
+        nonlocal owner_time
+        if boundary == "expired_probe":
+            owner_time = 60.0
+        return not valid_negative
+
+    async def advance(_: float) -> None:
+        nonlocal owner_time
+        if valid_negative:
+            owner_time = 60.0
+
+    submit.side_effect = lambda: complete("first")
+    probe = AsyncMock(side_effect=check)
+    monkeypatch.setattr(driver, "_snapshot", snapshot)
+    monkeypatch.setattr(session, "_has_authenticated_header", header)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    extra_tick = boundary in {"rearm_header", "expired_next_tick"}
+    ticks = iter((0.0, 0.0, 0.0, 2.0) if extra_tick else (0.0, 0.0, 2.0))
+    driver._monotonic = lambda: next(ticks, 2.0)
+    driver._sleep = advance
+    if valid_negative:
+        assert await session.ensure_authenticated(_credential()) is False
+    else:
+        with pytest.raises(PydollLoginResponseUnavailable) as error:
+            await session.ensure_authenticated(_credential())
+        assert error.value.stage == "login_response"
+    assert probe.await_count == int(boundary.startswith("expired"))
+    submit.assert_awaited_once()
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["header", "probe", "negative_probe"])
+async def test_closed_window_cannot_confirm_late_evidence(
+    monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+
+    def close_window() -> None:
+        assert driver._submission is not None
+        driver._submission.close()
+
+    async def submitted() -> None:
+        tab.request()
+        tab.response()
+        tab.finish()
+
+    async def header() -> bool:
+        if boundary == "header" and driver._submission is not None:
+            close_window()
+            return True
+        return False
+
+    async def check() -> bool:
+        close_window()
+        return boundary == "probe"
+
+    submit.side_effect = submitted
+    probe = AsyncMock(side_effect=check)
+    monkeypatch.setattr(session, "_has_authenticated_header", header)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    ticks = iter((0.0, 0.0, 2.0))
+    driver._monotonic = lambda: next(ticks, 2.0)
+    driver._sleep = AsyncMock()
+    with pytest.raises(PydollLoginResponseUnavailable) as error:
+        await session.ensure_authenticated(_credential())
+    assert error.value.stage == "login_response"
+    assert probe.await_count == (0 if boundary == "header" else 1)
+    submit.assert_awaited_once()
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["closed", "rearmed", "new_member", "during_read"])
+async def test_context_retry_cannot_adopt_a_new_submission_group(
+    monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+
+    def complete(key: str) -> None:
+        tab.request(key)
+        tab.response(request_id=key)
+        tab.finish(key)
+
+    async def advance(_: float) -> None:
+        owner = driver._submission
+        assert owner is not None
+        if boundary in {"closed", "rearmed"}:
+            owner.close()
+        if boundary == "rearmed":
+            owner.arm()
+        if boundary in {"new_member", "rearmed"}:
+            complete("later")
+
+    reads = 0
+
+    async def snapshot() -> PydollPageSnapshot:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise PageContextLost()
+        if boundary == "during_read":
+            complete("later")
+        return PydollPageSnapshot("", (), url="https://www.korail.com/ticket/search/general")
+
+    submit.side_effect = lambda: complete("first")
+    driver._sleep = advance
+    monkeypatch.setattr(driver, "_snapshot", snapshot)
+    with pytest.raises(PydollLoginResponseUnavailable) as error:
+        await session.ensure_authenticated(_credential())
+    assert error.value.stage == "login_response"
+    assert reads == (2 if boundary == "during_read" else 1)
+    probe.assert_not_awaited()
+    submit.assert_awaited_once()
+    assert tab.callbacks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost_reads", [1, 2])
+async def test_navigation_context_loss_keeps_one_submission_window(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, lost_reads: int
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    driver = session._login_driver
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    # Use the real snapshot decoder: the vendor returns a CDP error, not an exception.
+    lost = {"error": {"code": -32000, "message": "Execution context was destroyed."}}
+    page = {
+        "url": "https://www.korail.com/ticket/search/general",
+        "body": "",
+        "title": "",
+        "rows": [],
+        "reservationRows": [],
+        "protectionTexts": [],
+    }
+    read = AsyncMock(side_effect=[lost] * lost_reads + [{"result": {"result": {"value": page}}}])
+    monkeypatch.setattr(session._search_driver, "_execute_script", read)
+    monkeypatch.setattr(driver, "_snapshot", session._search_driver.snapshot)
+    submit.side_effect = tab.request
+
+    async def advance(delay: float) -> None:
+        assert delay == 0.1
+        probe.assert_not_awaited()
+        tab.response()
+        tab.finish()
+
+    driver._sleep = advance
+    with caplog.at_level("INFO"):
+        if lost_reads == 1:
+            assert await session.ensure_authenticated(_credential()) is True
+            probe.assert_awaited_once()
+        else:
+            with pytest.raises(PydollLoginResponseUnavailable) as error:
+                await session.ensure_authenticated(_credential())
+            assert error.value.retry_after_seconds == 300
+            probe.assert_not_awaited()
+    submit.assert_awaited_once()
+    assert read.await_count == 2
+    assert tab.callbacks == {}
+    (line,) = _window_lines(caplog)
+    assert "ticks=2 " in line
+    assert "raw_requests=1 accepted=1 " in line
+    if lost_reads == 1:
+        assert "result=authenticated " in line and "snapshot_reads=1 " in line
+    else:
+        assert "snapshot_reads=0 " in line
+    assert "Execution context was destroyed" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -180,22 +180,23 @@ def _marker_line(caplog: pytest.LogCaptureFixture) -> str:
     return line
 
 
-async def test_pre_arm_callback_straddling_arm_is_not_positive_evidence(
+async def test_pre_arm_callback_is_not_positive_evidence(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
 ) -> None:
-    # Review round 1 F1: the callback starts while unarmed, suspends on the
-    # async-stack resolution, and only resumes after ``arm()`` opened a new
-    # window. The request predates that window, so it must not become positive
-    # emission evidence for it (diagnostics keep their existing scope).
+    # The callback now rejects pre-arm requests before any stack lookup.
     tab, entered, release = _straddle_tab(monkeypatch)
     caplog.set_level(logging.INFO)
     async with context.observe_login_submission(tab, 10) as owner:
-        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(-2.0)))
-        await asyncio.wait_for(entered.wait(), timeout=5)  # suspended pre-arm
+        assert tab.callbacks[1](_straddle_event(-2.0)) is None
         assert not owner.observation_telemetry().armed
-        owner.arm()  # arm lands DURING the suspension
+        owner.arm()
         release.set()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+        assert owner.observation_telemetry().raw_requests == 1
+        assert owner.observation_telemetry().accepted == 0
+        assert owner.diagnostics() == ()
+        assert owner.snapshot().state == "missing"
     line = _marker_line(caplog)
     # handler=unknown is classification-absent, not proof of non-invocation or of
     # protection intervention (OPERATIONS.md emission-evidence paragraph).
@@ -204,6 +205,89 @@ async def test_pre_arm_callback_straddling_arm_is_not_positive_evidence(
     assert "pinned_callsite_requests=0 " in line, line
     assert "classified_submission_requests=0 " in line, line
     assert "fixture-private" not in line
+
+
+async def test_stack_resolution_cannot_cross_into_another_arm(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
+) -> None:
+    tab, entered, release = _straddle_tab(monkeypatch)
+    caplog.set_level(logging.INFO)
+    async with context.observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        emission_clock.return_value = 2.0
+        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(1.0)))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        owner.close()
+        owner.arm()
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert owner.diagnostics() == ()
+        assert owner.snapshot().state == "missing"
+    line = _marker_line(caplog)
+    assert "handler=unknown " in line
+    assert "verified_handler_requests=0 " in line
+    assert "pinned_callsite_requests=0 " in line
+    assert "classified_submission_requests=0 " in line
+
+
+@pytest.mark.parametrize("status", [403, 429])
+async def test_protection_blocks_while_stack_lookup_pending(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    tab, entered, release = _straddle_tab(monkeypatch)
+    async with context.observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        task = tab.callbacks[1](_straddle_event(1.0))
+        assert isinstance(task, asyncio.Task)
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        tab.callbacks[2](
+            {
+                "params": {
+                    "requestId": "fixture-pre-arm",
+                    "type": "XHR",
+                    "response": {"status": status, "url": "https://www.korail.com/fixture"},
+                }
+            }
+        )
+        assert owner.snapshot().status == status
+        assert owner.authentication_verification_mode() == "blocked"
+    assert task.cancelled()
+    assert tab.callbacks == {}
+    assert not release.is_set()
+
+
+async def test_stack_lookup_cannot_hide_early_response(
+    monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
+) -> None:
+    tab, entered, release = _straddle_tab(monkeypatch)
+    async with context.observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        emission_clock.return_value = 2.0
+        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(1.0)))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            tab.callbacks[2](
+                {
+                    "params": {
+                        "requestId": "fixture-pre-arm",
+                        "type": "XHR",
+                        "response": {
+                            "status": 200,
+                            "url": "https://www.korail.com/fixture-private",
+                        },
+                    }
+                }
+            )
+            tab.callbacks[3]({"params": {"requestId": "fixture-pre-arm"}})
+            assert not owner.snapshot().safe_to_probe
+        finally:
+            release.set()
+            await asyncio.wait_for(task, timeout=5)
+        assert owner.snapshot().safe_to_probe
+        (row,) = owner.diagnostics()
+        assert row.request_role == "login_submission"
+        assert row.terminal == "completed" and row.status == 200
+        assert owner.group_revision == 1
 
 
 async def test_control_post_arm_callback_counts_as_positive_evidence(
@@ -264,10 +348,11 @@ async def test_vendor_request_occurrence_controls_emission_evidence(
     async with context.observe_login_submission(tab.observation_tab(), 10) as owner:
         if case == "pre-arm":
             event["params"].update(_request_times(-1.0))
-            # No suspension between buffering + scheduling and arm().
+            # No suspension between buffering, registration and arm().
             await tab.emit(event, let_callback_run=False)
             assert (await tab.get_network_logs())[-1] is event
-            assert owner.observation_telemetry().raw_requests == 0
+            assert owner.observation_telemetry().raw_requests == 1
+            assert owner.observation_telemetry().accepted == 0
         owner.arm()
         emission_clock.return_value = 2.0
         if case != "pre-arm":
@@ -276,12 +361,17 @@ async def test_vendor_request_occurrence_controls_emission_evidence(
             if case == "clock-disagrees":
                 event["params"]["timestamp"] = _request_times(-1.0)["timestamp"]
             await tab.emit(event, let_callback_run=False)
-        await asyncio.sleep(0)  # Run the real vendor callback after arm().
+        await asyncio.sleep(0)
         assert len(await tab.get_network_logs()) == 1  # no replacement or replay
         assert owner.observation_telemetry().raw_requests == 1
-        assert owner.observation_telemetry().accepted == 1
-        (row,) = owner.diagnostics()
-        assert row.request_role == "login_submission"
+        if case == "pre-arm":
+            assert owner.observation_telemetry().accepted == 0
+            assert owner.diagnostics() == ()
+            assert owner.snapshot().state == "missing"
+        else:
+            assert owner.observation_telemetry().accepted == 1
+            (row,) = owner.diagnostics()
+            assert row.request_role == "login_submission"
     line = _marker_line(caplog)
     handler = "observed_in_request_stack" if expected else "unknown"
     assert f"handler={handler} " in line, line

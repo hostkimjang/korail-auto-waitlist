@@ -92,6 +92,10 @@ async def test_reservation_auth_lock_rechecks_hold_without_click_or_generation_c
 def install_completed_login_submission(session: _PydollSession) -> None:
     """Give DOM-only/loginCheck fixtures an explicit completed UI submission."""
 
+    # This fixture has a one-second window. Don't spend it on the 1.5s
+    # evidence-only delay; the driver suite tests that delay and expiry.
+    session._login_driver._evidence_sleep = AsyncMock()
+
     class CompletedSubmission(PydollLoginSubmission):
         def arm(self) -> None:
             super().arm()

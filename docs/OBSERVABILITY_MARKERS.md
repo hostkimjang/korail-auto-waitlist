@@ -273,6 +273,9 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 `KORAIL login verification unavailable at stage=login_response`는 수동 검증 결과를 확정하지 못했다는 신호다.
 
 `ticks`는 인증 대기 루프에 진입한 횟수이고 `snapshot_reads`는 그중 페이지 스냅샷을 반환받은 횟수다.
+제출 요청을 관찰한 뒤 문서의 실행 컨텍스트가 사라지면 같은 탭에서 한 번만 더 읽는다. 첫 읽기에 실패하고 다음 읽기에
+성공하면 `ticks=2`, `snapshot_reads=1`일 수 있다. `raw_requests`에는 제출 창이 열리기 전에 받은 요청도 포함되지만
+`accepted`에는 포함되지 않는다. `accepted`는 요청을 등록한 횟수이지 전송 완료나 인증 성공 횟수가 아니다.
 `last_poll_state`와 `last_poll_failure`는 마지막으로 읽은 제출 상태와 실패 사유다. `last_poll_failure=missing`은
 기한까지 제출 요청을 확인하지 못했다는 뜻이다. `probes`에는 클릭 전 복원 확인이 포함되지 않는다.
 `KORAIL login observation armed`는 관찰자 등록을 알리는 로그다. 제출 관찰 기한은 등록 시점이 아니라

@@ -49,7 +49,7 @@ from .login_screenshot_observability import (
     capture_login_observation_screenshot,
 )
 from .login_transport_unwrap import unwrap_vendor_transport
-from .page_contracts import PydollPageSnapshot
+from .page_contracts import PageContextLost, PydollPageSnapshot
 
 __all__ = [
     "Any",
@@ -1101,12 +1101,17 @@ class PydollLoginDomDriver:
             await _pacing.record_login_submission()
             submission.arm()
             _pacing.note_login_dispatch()
-            if credential_input is None:
-                await self._port._login_step("login_submit", submit.click(humanize=True))
-            else:
-                await self._port._login_step(
-                    "login_submit", credential_input.move_and_click(submit)
+            try:
+                click = (
+                    submit.click(humanize=True)
+                    if credential_input is None
+                    else credential_input.move_and_click(submit)
                 )
+                await self._port._login_step("login_submit", click)
+            except BrowserSourceUnavailable:
+                # The site can reply before the click command reports an error.
+                self._raise_if_submission_protected(submission.snapshot())
+                raise
             # Card t_6af54778 (P0-3) + review round 1 item 1: the post-click
             # snapshot rides INSIDE the BaseException cleanup boundary, so a
             # cancellation while observing closes the submission observer the
@@ -1660,6 +1665,33 @@ class PydollLoginDomDriver:
         except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
             pass
 
+    def _require_retry_group(
+        self,
+        owner: _submission_owner.PydollLoginSubmission,
+        group: tuple[int, int],
+    ) -> None:
+        submission = owner.snapshot()
+        self._raise_if_submission_protected(submission)
+        if self._submission is not owner or owner.active_group != group:
+            raise self._login_response_failure(submission)
+
+    async def _read_login_snapshot(self, *, allow_retry: bool) -> PydollPageSnapshot | None:
+        owner = self._submission
+        try:
+            snapshot = await self._snapshot()
+        except PageContextLost:
+            if (
+                allow_retry
+                and owner is not None
+                and self._submission is owner
+                and owner.snapshot().state in ("posted", "in_flight", "completed")
+            ):
+                return None
+            raise
+        if not allow_retry and not snapshot.url.startswith(LOGIN_ENTRY_MAIN_URL):
+            raise BrowserSourceUnavailable("login_result_snapshot")
+        return snapshot
+
     async def _wait_for_login_authentication_attempt(
         self,
         attempt: LoginAttemptState,
@@ -1670,11 +1702,30 @@ class PydollLoginDomDriver:
         official_session_unavailable = False
         probe_owner: _submission_owner.PydollLoginSubmission | None = None
         probe_revision: int | None = None
+        retry_group: tuple[int, int] | None = None
+        observed_submission = self._submission
+        epoch = observed_submission.window_epoch if observed_submission is not None else None
         while self._monotonic() < deadline:
+            # The observer starts before the click, so it can expire first. Only
+            # the final checks below can use an already received negative result.
+            if probe_owner is not None and probe_owner.active_group is None:
+                break
+            if retry_group is not None and observed_submission is not None:
+                self._require_retry_group(observed_submission, retry_group)
             window.record_tick()
-            snapshot = await self._observed_login_step("login_result_snapshot", self._snapshot())
+            snapshot = await self._observed_login_step(
+                "login_result_snapshot", self._read_login_snapshot(allow_retry=retry_group is None)
+            )
+            if snapshot is None:
+                # Only the original window may supply the replacement document.
+                if observed_submission is None or self._submission is not observed_submission:
+                    raise BrowserSourceUnavailable("login_response")
+                retry_group = observed_submission.active_group
+                if retry_group is None or retry_group[0] != epoch:
+                    raise self._login_response_failure(observed_submission.snapshot())
+                await self._sleep(0.1)
+                continue
             window.snapshot_reads += 1
-            observed_submission = self._submission
             submission = observed_submission.snapshot() if observed_submission is not None else None
             verification_mode = (
                 observed_submission.authentication_verification_mode()
@@ -1703,10 +1754,9 @@ class PydollLoginDomDriver:
                     raise
             if submission is None:
                 raise BrowserSourceUnavailable("login_response")
-            if submission.status == 429:
-                raise BrowserRateLimited()
-            if submission.status == 403:
-                raise BrowserProtectionDetected(stage="login_response")
+            self._raise_if_submission_protected(submission)
+            if retry_group is not None and observed_submission is not None:
+                self._require_retry_group(observed_submission, retry_group)
             if submission.state in {"failed", "ambiguous"}:
                 if verification_mode == "pending":
                     await self._sleep(0.1)
@@ -1718,16 +1768,18 @@ class PydollLoginDomDriver:
                 continue
             if observed_submission is None:
                 raise BrowserSourceUnavailable("login_response")
-            group_revision = observed_submission.group_revision
+            group = observed_submission.active_group
+            if group is None:
+                break
+            if self._submission is not observed_submission or group[0] != epoch:
+                raise self._login_response_failure(submission)
             authenticated_header = await self._observed_login_step(
                 "login_result_header",
                 self._port._has_authenticated_header(),
             )
             # A further UI request may arrive while the header read yields control.
             # Its completion is required before any session probe or success return.
-            if not self._same_submission_group(
-                observed_submission, group_revision, verification_mode
-            ):
+            if not self._same_submission_group(observed_submission, group, verification_mode):
                 await self._sleep(0.1)
                 continue
             if verification_mode == "independent":
@@ -1748,14 +1800,12 @@ class PydollLoginDomDriver:
                     )
                 except BrowserSourceUnavailable:
                     raise self._login_response_failure(submission) from None
-                if not self._same_submission_group(
-                    observed_submission, group_revision, verification_mode
-                ):
+                if not self._same_submission_group(observed_submission, group, verification_mode):
                     official_session_unavailable = True
                     await self._sleep(0.1)
                     continue
                 attempt.post_submit_authenticated = probe_authenticated
-                probe_owner, probe_revision = observed_submission, group_revision
+                probe_owner, probe_revision = observed_submission, group[1]
                 self._event_logger.info(
                     "KORAIL login session marker stage=integration_failure_confirmation "
                     "header=true official_session=%s",
@@ -1777,11 +1827,9 @@ class PydollLoginDomDriver:
                             self._port._probe_official_authenticated_session(),
                         )
                     )
-                    if self._same_submission_group(
-                        observed_submission, group_revision, verification_mode
-                    ):
+                    if self._same_submission_group(observed_submission, group, verification_mode):
                         attempt.post_submit_authenticated = probe_authenticated
-                        probe_owner, probe_revision = observed_submission, group_revision
+                        probe_owner, probe_revision = observed_submission, group[1]
                         if not probe_authenticated:
                             body_outcome = await observed_submission.classify_completed_response(
                                 self._execute_command
@@ -1791,7 +1839,7 @@ class PydollLoginDomDriver:
                                     "marker_macro_err1", "login_response"
                                 )
                             if not self._same_submission_group(
-                                observed_submission, group_revision, verification_mode
+                                observed_submission, group, verification_mode
                             ):
                                 official_session_unavailable = True
                     else:
@@ -1815,17 +1863,19 @@ class PydollLoginDomDriver:
                     str(attempt.post_submit_authenticated).lower(),
                 )
                 if attempt.post_submit_authenticated and self._same_submission_group(
-                    observed_submission, group_revision, verification_mode
+                    observed_submission, group, verification_mode
                 ):
                     return True
             await self._sleep(0.1)
+        submission = self._submission.snapshot() if self._submission is not None else None
+        self._raise_if_submission_protected(submission)
         window.record_deadline_reached()
         self._event_logger.info("KORAIL login session marker stage=login_page present=false")
-        submission = self._submission.snapshot() if self._submission is not None else None
         if (
             submission is None
             or not submission.safe_to_probe
             or not attempt.post_submit_check_attempted
+            or attempt.post_submit_authenticated
         ):
             raise self._login_response_failure(submission)
         # Only this submission group's explicit negative probe can reject a credential.
@@ -1834,21 +1884,33 @@ class PydollLoginDomDriver:
             official_session_unavailable
             or probe_owner is None
             or probe_revision is None
-            or not self._same_submission_group(probe_owner, probe_revision, "standard")
+            or self._submission is not probe_owner
+            or probe_owner.window_epoch != epoch
+            or probe_owner.group_revision != probe_revision
+            or probe_owner.authentication_verification_mode() != "standard"
         ):
             raise self._login_response_failure(submission)
         return False
 
+    @staticmethod
+    def _raise_if_submission_protected(
+        submission: _submission_owner.LoginSubmissionSnapshot | None,
+    ) -> None:
+        if submission is not None and submission.status == 429:
+            raise BrowserRateLimited() from None
+        if submission is not None and submission.status == 403:
+            raise BrowserProtectionDetected(stage="login_response") from None
+
     def _same_submission_group(
         self,
         owner: _submission_owner.PydollLoginSubmission,
-        revision: int,
+        group: tuple[int, int],
         verification_mode: _submission_owner.LoginAuthenticationVerificationMode,
     ) -> bool:
         return (
             self._submission is owner
-            and owner.group_revision == revision
             and owner.authentication_verification_mode() == verification_mode
+            and owner.active_group == group
         )
 
     # Card t_6af54778 (P1-2) — DOCUMENTED BYPASS, decided deliberately: when the
@@ -1886,10 +1948,7 @@ class PydollLoginDomDriver:
                 or submission.failure == "missing"
             ):
                 raise
-            if submission.status == 429:
-                raise BrowserRateLimited() from None
-            if submission.status == 403:
-                raise BrowserProtectionDetected(stage="login_response") from None
+            self._raise_if_submission_protected(submission)
             # A failed DOM read after dispatch cannot authorize a fresh credential POST.
             raise self._login_response_failure(submission) from None
 

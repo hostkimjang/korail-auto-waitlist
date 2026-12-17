@@ -1225,6 +1225,7 @@ async def test_dynapath_evidence_failure_keeps_the_protection_verdict(
 @pytest.mark.asyncio
 async def test_normal_login_never_probes_until_submission_loading_finished(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     session, tab, submit = prepare_observed_login(monkeypatch)
     probe = AsyncMock(return_value=True)
@@ -1242,8 +1243,20 @@ async def test_normal_login_never_probes_until_submission_loading_finished(
             tab.finish()
 
     session._login_driver._sleep = advance
-    assert await session.ensure_authenticated(_credential()) is True
+    with (
+        caplog.at_level("INFO"),
+        login_submission_pacing(MemoryProviderCooldown(), LoginSubmissionPurpose.REQUIRED),
+    ):
+        assert await session.ensure_authenticated(_credential()) is True
     assert stages == ["posted", "in_flight"]
+    (line,) = _window_lines(caplog)
+    fields = dict(field.split("=", 1) for field in line.split()[4:])
+    assert fields["flow"] == "required"
+    assert fields["result"] == "authenticated"
+    assert fields["ticks"] == fields["snapshot_reads"] == "3"
+    assert fields["probes"] == fields["accepted"] == "1"
+    assert fields["last_poll_state"] == "completed"
+    assert fields["last_poll_failure"] == "none"
     submit.assert_awaited_once()
     probe.assert_awaited_once()
     assert tab.callbacks == {}
@@ -3207,12 +3220,67 @@ async def test_window_line_keeps_filter_drops_when_click_aborts(
     fields = dict(field.split("=", 1) for field in lines[0].split()[4:])
     assert fields["result"] == f"aborted:{type(original_error).__name__}"
     assert fields["ticks"] == fields["probes"] == fields["duration_ms"] == "0"
+    assert fields["snapshot_reads"] == "0"
+    assert fields["last_poll_failure"] == "none"
     assert fields["last_poll_state"] == "unpolled"
     assert fields["armed"] == "true"
     assert fields["raw_requests"] == fields["dropped_host"] == "1"
     assert fields["accepted"] == "0"
     assert "drop.invalid" not in lines[0]
     assert "fixture-query" not in lines[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+@pytest.mark.parametrize("lost_page", [False, True], ids=["owner_expires", "page_read_fails"])
+async def test_window_distinguishes_missing_request_from_page_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    purpose: LoginSubmissionPurpose,
+    lost_page: bool,
+) -> None:
+    session, tab, submit = prepare_observed_login(monkeypatch, timeout_ms=25_000)
+    driver = session._login_driver
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    # Let the submission deadline arrive before the wait deadline, as the
+    # observer is armed before the click. Neither case emits a request event.
+    ticks = iter((0.0, 0.0, 22.76))
+    driver._monotonic = lambda: next(ticks, 26.0)
+    snapshot = AsyncMock(return_value=PydollPageSnapshot("", ()))
+    monkeypatch.setattr(driver, "_snapshot", snapshot)
+
+    async def advance(_delay: float) -> None:
+        if snapshot.await_count == 1:
+            assert driver._submission is not None
+            if lost_page:
+                snapshot.side_effect = RuntimeError("private-fixture-detail")
+            else:
+                driver._submission._monotonic = lambda: float("inf")
+
+    driver._sleep = advance
+    with (
+        caplog.at_level("INFO"),
+        login_submission_pacing(MemoryProviderCooldown(), purpose),
+        pytest.raises(BrowserSourceUnavailable) as caught,
+    ):
+        await session.ensure_authenticated(_credential())
+
+    assert type(caught.value) is BrowserSourceUnavailable
+    assert caught.value.stage == ("login_result_snapshot" if lost_page else "login_response")
+    submit.assert_awaited_once()
+    probe.assert_not_awaited()
+    assert tab.callbacks == {}
+    (line,) = _window_lines(caplog)
+    fields = dict(field.split("=", 1) for field in line.split()[4:])
+    assert fields["flow"] == purpose.value
+    assert fields["result"] == "aborted:BrowserSourceUnavailable"
+    assert fields["ticks"] == "2"
+    assert fields["raw_requests"] == fields["accepted"] == fields["probes"] == "0"
+    assert fields["last_poll_state"] == ("missing" if lost_page else "failed")
+    assert fields["snapshot_reads"] == ("1" if lost_page else "2")
+    assert fields["last_poll_failure"] == ("none" if lost_page else "missing")
+    assert "private-fixture-detail" not in line
 
 
 @pytest.mark.asyncio

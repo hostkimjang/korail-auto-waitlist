@@ -264,13 +264,23 @@ class _LoginObservationWindow:
     keeps its own meaning even when the wait later raises or returns.
     """
 
-    __slots__ = ("last_poll_state", "probes", "result", "started_at", "ticks")
+    __slots__ = (
+        "last_poll_failure",
+        "last_poll_state",
+        "probes",
+        "result",
+        "snapshot_reads",
+        "started_at",
+        "ticks",
+    )
 
     def __init__(self, *, started_at: float | None = None) -> None:
         self.started_at = started_at
         self.ticks = 0
+        self.snapshot_reads = 0
         self.probes = 0
         self.last_poll_state = "unpolled"
+        self.last_poll_failure = "none"
         self.result = "in_progress"
 
     def record_tick(self) -> None:
@@ -279,9 +289,14 @@ class _LoginObservationWindow:
     def record_probe(self) -> None:
         self.probes += 1
 
-    def record_poll_state(self, state: object) -> None:
+    def record_poll_state(
+        self, submission: _submission_owner.LoginSubmissionSnapshot | None
+    ) -> None:
+        # Reuse the sampled verdict: another snapshot() can expire the observer.
+        state = submission.state if submission is not None else "no_owner"
         if isinstance(state, str) and 0 < len(state) <= 32:
             self.last_poll_state = state
+        self.last_poll_failure = (submission.failure if submission is not None else None) or "none"
 
     def record_deadline_reached(self) -> None:
         if self.result == "in_progress":
@@ -1622,7 +1637,8 @@ class PydollLoginDomDriver:
             self._event_logger.info(
                 "KORAIL login observation window flow=%s result=%s ticks=%d probes=%d "
                 "duration_ms=%d last_poll_state=%s armed=%s raw_requests=%d accepted=%d "
-                "dropped_type=%d dropped_host=%d dropped_method=%d excluded_other=%d",
+                "dropped_type=%d dropped_host=%d dropped_method=%d excluded_other=%d "
+                "snapshot_reads=%d last_poll_failure=%s",
                 _pacing.current_submission_purpose(),
                 window.result,
                 window.ticks,
@@ -1636,6 +1652,8 @@ class PydollLoginDomDriver:
                 telemetry.dropped_host if telemetry is not None else 0,
                 telemetry.dropped_method if telemetry is not None else 0,
                 telemetry.excluded_other if telemetry is not None else 0,
+                window.snapshot_reads,
+                window.last_poll_failure,
             )
         except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
             pass
@@ -1653,6 +1671,7 @@ class PydollLoginDomDriver:
         while self._monotonic() < deadline:
             window.record_tick()
             snapshot = await self._observed_login_step("login_result_snapshot", self._snapshot())
+            window.snapshot_reads += 1
             observed_submission = self._submission
             submission = observed_submission.snapshot() if observed_submission is not None else None
             verification_mode = (
@@ -1660,7 +1679,7 @@ class PydollLoginDomDriver:
                 if observed_submission is not None
                 else "blocked"
             )
-            window.record_poll_state(submission.state if submission is not None else "no_owner")
+            window.record_poll_state(submission)
             try:
                 self._response_safety_guard(snapshot, "authenticate")
             except _BrowserProviderUnavailable as error:

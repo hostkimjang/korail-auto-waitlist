@@ -269,8 +269,14 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 로그인 관찰 창에서 `result=aborted:BrowserSourceUnavailable`이 나오면 먼저 `requests`와 `probes`를
 확인한다. 요청 근거 없이 관찰 기한이 끝나면 `missing`은 `failed`로 바뀐다. 이때 `requests=[]`와 `probes=0`은
 요청을 관찰하지 못했고 이 관찰 창에서는 공식 세션 확인도 시도하지 않았다는 뜻이다. 사이트의 로그인 거절이나 브라우저 종료를 입증하지 않는다.
-`KORAIL login prewarm unavailable at stage=login_response`는 예열 결과를 확정하지 못했다는 별도
-신호다.
+`KORAIL login prewarm unavailable at stage=login_response`는 예열 결과를,
+`KORAIL login verification unavailable at stage=login_response`는 수동 검증 결과를 확정하지 못했다는 신호다.
+
+`ticks`는 인증 대기 루프에 진입한 횟수이고 `snapshot_reads`는 그중 페이지 스냅샷을 반환받은 횟수다.
+`last_poll_state`와 `last_poll_failure`는 마지막으로 읽은 제출 상태와 실패 사유다. `last_poll_failure=missing`은
+기한까지 제출 요청을 확인하지 못했다는 뜻이다. `probes`에는 클릭 전 복원 확인이 포함되지 않는다.
+관찰자는 클릭 전에 기한을 정하지만 `duration_ms`는 클릭 후 인증 대기에 들어간 시점부터 잰다.
+문서가 바뀌었는지 판단할 때는 실패 시점의 문서 나이와 `login_page_navigate` 이후 경과 시간을 비교한다.
 
 로그인 폼을 준비하는 동안 조회에서 보호 판정이 발생할 수 있다. 자동 예열과 필수 로그인 모두 제출 간격을 기록하기 직전에 공통 대기를 다시
 확인한다. 대기 중이면 제출을 기록하거나 버튼을 누르지 않는다. 검사와 클릭 사이에 새로 생기는 대기까지 막는 것은 아니다. 제출 시각을

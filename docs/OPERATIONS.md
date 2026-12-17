@@ -1170,6 +1170,11 @@ LLM 없음)는 평시 무음·감지 시 알림과 점검 담당 인계를 내�
 계정 저장이 HTTP 503으로 거부되면 `Retry-After`가 있는지 확인하고 API의 `reason`과 잔여 시간을 대조한다. 검색 어댑터도
 자체 캐시를 읽기 전과 대기열을 통과한 뒤 공통 대기를 확인한다. 보호 응답 뒤에는 추가 제출이나 확인용 조회 없이 대기한다.
 
+수동 저장은 `required`이므로 자동 제출의 최소 간격을 적용하지 않지만, 공통 보호 대기는 적용한다.
+`login_response` 단계에서 요청 근거 없이 끝난 검증은 `Retry-After` 없이 `503`을 반환할 수 있다.
+제출 시각이 기록됐거나 이 헤더가 없다고 해서 즉시 재시도해도 된다는 뜻은 아니다. 다음에 허용된 인증 절차에서
+전용 프로필의 복원 확인으로 공식 세션이 유효하다고 판정하면 폼을 다시 제출하지 않는다.
+
 `provider_cooldown.py`에서 보호 판정은 기본 대기 하한을 6시간, 12시간, 24시간 순으로 늘린다. 같은 인스턴스에서 직전과
 동일한 `provider_call_id`가 있는 판정을 다시 게시하면 단계를 올리지 않는다. 서로 다른 호출이나 ID가 없는 판정은 이 중복
 검사에서 제외된다. 여러 프로세스에 걸쳐 모든 중복을 제거하는 방식은 아니다.
@@ -1868,18 +1873,20 @@ query·fragment 존재 불리언, `document.readyState`, 현재 문서의 탐색
   `Network.requestWillBeSent`·`loadingFinished`·`loadingFailed` 세 이벤트만 세고, 탭에 CDP 주소 속성이
   없거나 연결·활성에 실패하면 위 토큰으로 강등될 뿐 등록을 실패시키지 않습니다. 활성화가 CDP 오류
   응답 봉투(`error` 키)를 받아도 예외로 승격하지 않고 `enable_failed` 토큰으로 기록합니다.
-- `KORAIL login observation window flow=... result=... ticks=... probes=... duration_ms=... last_poll_state=... armed=... raw_requests=... accepted=... dropped_type=... dropped_host=... dropped_method=... excluded_other=...`
+- `KORAIL login observation window flow=... result=... ticks=... probes=... duration_ms=... last_poll_state=... armed=... raw_requests=... accepted=... dropped_type=... dropped_host=... dropped_method=... excluded_other=... snapshot_reads=... last_poll_failure=...`
   — 인증 대기가 끝날 때(성공·실패·취소 포함) 한 줄을 남깁니다. 관찰자를 연 뒤 클릭 호출이 실패하거나
   취소되어 인증 대기에 들어가지 못해도, 관찰자를 닫기 전에 같은 형식으로 한 줄을 남깁니다. 이때
   `result=aborted:<예외종류>`, `ticks=0`, `probes=0`, `duration_ms=0`, `last_poll_state=unpolled`로
   표시하고, 그때까지 관찰자가 받은 요청과 필터 드롭은 그대로 집계합니다. `ticks=0`만으로 요청이 나가지
   않았다고 판단할 수 없습니다.
-  인증 대기에 들어간 경우 `ticks`·`probes`·`duration_ms`·`last_poll_state`로 폴링과 공식 세션 프로브가
-  실행됐는지 확인합니다. 요청 카운터는 관찰자가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
+  인증 대기 중 `snapshot_reads`가 `ticks`보다 작으면 마지막 페이지 읽기가 반환되지 않은 이유를 확인합니다.
+  취소도 가능하므로 탭이 종료됐다고 단정하지 않습니다. `last_poll_failure=missing`은 제출 요청을 관찰하지
+  못했다는 뜻이며, `none`은 마지막으로 읽은 실패 사유가 없다는 뜻입니다. `probes`는 공식 세션 확인 시도 수입니다.
+  요청 카운터는 관찰자가 받은 요청 클래스 이벤트 전부에 대한 기존 3단 필터
   (타입→공식 오리진→메서드) 처리 결과입니다. `raw_requests`는 필터 게이트 이전 총계라 지각·만료 이벤트
-  차이도 드러납니다. 판별 규칙: 드롭 카운터가 0이 아닌 값이면 "나갔지만 필터 밖"(관측 공백)이고,
-  창이 생존했는데(`ticks` 양수) `raw_requests=0`이면 "와이어 무음"(핸들러 미발동·클릭 미스 계열
-  후보)입니다. `result`는 첫 토큰 우선이며 `deadline_reached`·`authenticated`·`auth_required`·
+  차이도 드러납니다. 드롭 카운터가 양수이면 필터에서 제외한 이벤트가 있습니다. `raw_requests=0`이면
+  이 관찰자가 받은 요청 이벤트가 없습니다. 실제 전송 여부는 이 수치만으로 판단하지 않습니다.
+  `result`는 첫 토큰 우선이며 `deadline_reached`·`authenticated`·`auth_required`·
   `aborted:<예외종류>` 값을 가집니다. 이 줄도 판정 기준을 대신하지 않는 채증입니다.
 - `KORAIL login observation raw capture outcome=... requests=... official_post=... completed=... latency_max_ms=... buckets=... buckets_truncated=...`
   — 원시 와이어 캡처가 열린 경우에만 정리 시점에 남습니다. 무필터 총 요청 수, 공식 오리진 POST 수,

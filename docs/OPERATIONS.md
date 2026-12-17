@@ -2911,6 +2911,39 @@ railwait update --path <설치 폴더> --target <표시된 버전> --plan <표�
 CLI도 관리 서비스에 같은 업데이트 작업을 제출하므로 서명 확인, 작업 종료 대기, 암호화 백업, 적용, 상태 확인을 똑같이
 거칩니다. 계획 ID는 15분 동안 유효합니다.
 
+### 관리자 API 503(매니저 사유 3종)
+
+업데이트·서버 설정·재시작 관리 API는 설치 CLI가 등록한 관리 서비스(매니저)와 파일 IPC로 동작합니다.
+요청 시점에 매니저의 준비 상태를 확인할 수 없으면 아래 503 사유를 `detail`로 반환합니다. 세 경로 모두
+관리자 인증이 필요하며, 사유 문자열은 응답 본문의 `detail`에 그대로 담겨 옵니다.
+
+| 503 `detail` | 발생 경로 | 발생 조건 |
+| --- | --- | --- |
+| `update_manager_unavailable` | `POST /api/v1/system/update` | 관리 디렉터리(`RAILWAIT_MANAGEMENT_DIR`)나 업데이트 토큰 파일이 설정되지 않음, 매니저 상태 파일(`status/manager.json`)이 없거나 형식이 오류임, `state`가 `ready`가 아님, 하트비트가 10초를 초과함, 요청 파일 게시 실패 |
+| `update_manager_unavailable` | `GET /api/v1/system/update/jobs/{id}` | 작업 기록 파일(`status/jobs/<id>.json`) 읽기 또는 검증 실패. 관리 디렉터리가 설정되지 않았거나 형식이 맞지 않는 식별자는 404를 반환합니다 |
+| `settings_manager_unavailable` | `POST /api/v1/system/settings` | 관리 디렉터리가 설정되지 않았거나 매니저가 준비 상태(`state=ready`이고 하트비트가 10초 이내)가 아님 |
+| `restart_manager_unavailable` | `POST /api/v1/system/restart` | 관리 디렉터리가 설정되지 않았거나 매니저가 준비 상태(`state=ready`이고 하트비트가 10초 이내)가 아님 |
+
+상태 조회 시에는 이 503을 반환하지 않습니다. `GET /api/v1/system/update`와 `GET /api/v1/system/settings`는
+같은 사실을 상태 모델의 `reason`으로 나타내며, 관리 디렉터리 미설치는 `managed_install_required`,
+매니저 미준비는 `manager_unavailable`입니다.
+
+웹 화면은 설정·재시작 요청 시 503 오류가 발생하면 사유와 관계없이 동일한 확인 안내를 표시하고, 업데이트 화면은 상태
+조회의 `reason`으로 안내합니다. 서버 설정 화면은 `설치한 컴퓨터의 관리 서비스와 Docker 실행 상태를
+확인해 주세요. 관리 서비스가 준비되면 이 화면에서 서버 설정을 바꿀 수 있습니다.`를 표시하며, 업데이트 화면은
+`manager_unavailable`을 `설치한 컴퓨터의 관리 서비스와 Docker 실행 상태를 확인해 주세요.`로 알립니다
+(`apps/web/src/features/settings/useServerSettings.ts`, `apps/web/src/features/settings/SystemUpdateSettings.tsx`).
+
+매니저가 준비되어 있으면 503 대신 인접한 409 오류가 발생할 수 있습니다. 계획이나 대상 버전이 바뀌면
+`update_plan_changed`, 설정 스냅샷이 없으면 `settings_manager_upgrade_required`, 재시작 기능을
+제공하지 않으면 `restart_manager_upgrade_required`, 화면에 표시된 지문이 바뀌면 `settings_changed`입니다.
+서버 설정 화면은 409 계열을 별도로 안내하므로 503과 혼동하여 재시도하지 마세요.
+
+복구는 설치된 컴퓨터에서 시작합니다. 관리 서비스 프로세스와 Docker 실행 상태를 확인하고, 서버 설정
+화면의 안내에 따라 한 줄 설치 명령을 다시 실행하여 관리 서비스를 재등록합니다(데이터와 설정은 그대로
+유지하는 절차입니다). 업데이트 경로의 단계별 절차는 [앱 업데이트 버튼이 반응하지 않을 때](#앱-업데이트-버튼이-반응하지-않을-때)와
+[API 개발 안내](../apps/api/README.md)의 관리형 설치 단락을 따릅니다.
+
 ### 로그인할 수 없음
 
 - 최초 관리자 등록이 이미 끝났는지 확인합니다.

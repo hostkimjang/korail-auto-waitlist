@@ -7,8 +7,10 @@ admission. The 2026-12-06 redeploy stranded the account for about 21 minutes
 (17:30:29 -> 17:57:32 KST) until a manual re-login, and the surveillance cron
 only watches "authenticated + stale".
 
-The store provides the finite facts the policy amendments need, both keyed
-by the provider, the account row's stable identifier and the credential version:
+Automatic login attempts share a rolling account-row limit across demand,
+credential rotations, evidence losses and restarts. A separate, shorter lease
+serializes managers. Neither a successful login nor an episode reset erases
+charged attempts. The following legacy facts are also scoped by version:
 
 - demand observation: a marker written whenever a tick observes live demand for
   one provider account connection, expiring 24h after the last observation.
@@ -17,9 +19,8 @@ by the provider, the account row's stable identifier and the credential version:
 - one budgeted submission per account connection: claim durably before making
   the sidecar request. Only confirmed non-submission, an explicit protection
   verdict, or a cooldown deferral refunds it. A lost reply, cancellation, or a
-  crash leaves the claim intact. An evidence-loss demotion releases the claim
-  unconditionally (t_258a204a): the lost session ends the generation the claim
-  was made for, so the next cold tick may rebuild with the one bounded login.
+  crash leaves the claim intact. Only a successful evidence-loss demotion can
+  retire the previous episode's claim, never a concurrent replacement.
 
 The row identifier never gets reused, so an unlink/relink generation starts
 with fresh markers: the previous generation's demand cannot qualify the new
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Callable, Protocol
 
@@ -47,6 +49,44 @@ LOGGER = logging.getLogger(__name__)
 # used to gate the idle-login budget (design §6 option B, condition 2: 24h 이내
 # 수요 관찰 이력); since t_258a204a it is an operational marker only.
 IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS = 86_400
+
+AUTOMATIC_LOGIN_LIMIT = 3
+AUTOMATIC_LOGIN_WINDOW_SECONDS = 86_400
+_AUTOMATIC_LEASE_SECONDS = 300
+
+# Use the server clock for all managers. Missing the reply costs a slot but never
+# authorizes a second dispatch. The lease expires independently after a crash.
+_RESERVE_AUTOMATIC = """
+local window, limit, lease = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000000 + tonumber(clock[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window * 1000000)
+if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+    return 10
+end
+if redis.call('ZCARD', KEYS[1]) >= limit then
+    local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+    return math.max(1, math.ceil((tonumber(oldest[2]) - now) / 1000000 + window))
+end
+redis.call('ZADD', KEYS[1], now, ARGV[1])
+redis.call('EXPIRE', KEYS[1], window + 1)
+redis.call('SET', KEYS[2], ARGV[1], 'EX', lease)
+return 0
+"""
+
+_FINISH_AUTOMATIC = """
+if redis.call('GET', KEYS[2]) == ARGV[1] then
+    if ARGV[2] == '1' then redis.call('ZREM', KEYS[1], ARGV[1]) end
+    return redis.call('DEL', KEYS[2])
+end
+return 0
+"""
+
+
+def _automatic_keys(provider: Provider, account_id: str) -> tuple[str, str]:
+    window = f"rail-waitlist:korail:automatic-login:v1:{{{provider.value}:{account_id}}}"
+    return window, f"{window}:lease"
+
 
 # A refund may remove only its own claim, never another runtime's spend.
 _REFUND_CLAIM = """
@@ -90,7 +130,17 @@ def _budget_key(provider: Provider, account_id: str, credential_version: int) ->
 
 
 class IdleLoginBudgetStore(Protocol):
-    """Finite idle-login budget facts for one provider account connection."""
+    """Finite automatic and idle-login budgets for a provider account."""
+
+    async def reserve_automatic(
+        self, provider: Provider, account_id: str, owner: str
+    ) -> int | None:
+        """Zero admits; positive seconds defer; None means unacknowledged."""
+        ...
+
+    async def finish_automatic(
+        self, provider: Provider, account_id: str, owner: str, *, refund: bool
+    ) -> None: ...
 
     async def record_demand_observed(
         self, provider: Provider, account_id: str, credential_version: int
@@ -112,9 +162,9 @@ class IdleLoginBudgetStore(Protocol):
         self, provider: Provider, account_id: str, credential_version: int, owner: str
     ) -> None: ...
 
-    async def release_budget(
+    async def budget_owner(
         self, provider: Provider, account_id: str, credential_version: int
-    ) -> None: ...
+    ) -> str | None: ...
 
 
 class MemoryIdleLoginBudgetStore:
@@ -124,6 +174,36 @@ class MemoryIdleLoginBudgetStore:
         self._clock = clock
         self._demand_expires_at: dict[tuple[Provider, str, int], float] = {}
         self._spent: dict[tuple[Provider, str, int], str] = {}
+        self._attempts: dict[tuple[Provider, str], dict[str, float]] = {}
+        self._leases: dict[tuple[Provider, str], tuple[str, float]] = {}
+
+    async def reserve_automatic(
+        self, provider: Provider, account_id: str, owner: str
+    ) -> int | None:
+        key = (provider, account_id)
+        now = self._clock()
+        attempts = self._attempts.setdefault(key, {})
+        for token, expiry in list(attempts.items()):
+            if expiry <= now:
+                del attempts[token]
+        lease = self._leases.get(key)
+        if (lease and lease[1] > now) or owner in attempts:
+            return 10
+        if len(attempts) >= AUTOMATIC_LOGIN_LIMIT:
+            return math.ceil(min(attempts.values()) - now)
+        attempts[owner] = now + AUTOMATIC_LOGIN_WINDOW_SECONDS
+        self._leases[key] = (owner, now + _AUTOMATIC_LEASE_SECONDS)
+        return 0
+
+    async def finish_automatic(
+        self, provider: Provider, account_id: str, owner: str, *, refund: bool
+    ) -> None:
+        key = (provider, account_id)
+        lease = self._leases.get(key)
+        if lease and lease[0] == owner and lease[1] > self._clock():
+            if refund:
+                self._attempts[key].pop(owner, None)
+            del self._leases[key]
 
     async def record_demand_observed(
         self, provider: Provider, account_id: str, credential_version: int
@@ -165,12 +245,10 @@ class MemoryIdleLoginBudgetStore:
         if self._spent.get(key) == owner:
             del self._spent[key]
 
-    async def release_budget(
+    async def budget_owner(
         self, provider: Provider, account_id: str, credential_version: int
-    ) -> None:
-        # t_258a204a: evidence loss ends the session generation the claim was made
-        # for; the release is unconditional, unlike the owner-matched refund.
-        self._spent.pop((provider, account_id, credential_version), None)
+    ) -> str | None:
+        return self._spent.get((provider, account_id, credential_version))
 
 
 class RedisIdleLoginBudgetStore:
@@ -184,6 +262,49 @@ class RedisIdleLoginBudgetStore:
 
     def __init__(self, commands: _RedisCommands) -> None:
         self._commands = commands
+
+    async def reserve_automatic(
+        self, provider: Provider, account_id: str, owner: str
+    ) -> int | None:
+        try:
+            delay = await asyncio.wait_for(
+                self._commands.execute_command(
+                    "EVAL",
+                    _RESERVE_AUTOMATIC,
+                    2,
+                    *_automatic_keys(provider, account_id),
+                    owner,
+                    AUTOMATIC_LOGIN_WINDOW_SECONDS,
+                    AUTOMATIC_LOGIN_LIMIT,
+                    _AUTOMATIC_LEASE_SECONDS,
+                ),
+                timeout=3,
+            )
+        except Exception:  # noqa: BLE001 -- unknown admission is never permission to dispatch.
+            return None
+        if type(delay) is int and 0 <= delay <= AUTOMATIC_LOGIN_WINDOW_SECONDS:
+            return delay
+        return None
+
+    async def finish_automatic(
+        self, provider: Provider, account_id: str, owner: str, *, refund: bool
+    ) -> None:
+        try:
+            await asyncio.wait_for(
+                self._commands.execute_command(
+                    "EVAL",
+                    _FINISH_AUTOMATIC,
+                    2,
+                    *_automatic_keys(provider, account_id),
+                    owner,
+                    int(refund),
+                ),
+                timeout=3,
+            )
+        except Exception:  # noqa: BLE001 -- retain the slot and let the lease expire.
+            LOGGER.warning(
+                "Provider runtime automatic login settlement failed provider=%s", provider.value
+            )
 
     async def record_demand_observed(
         self, provider: Provider, account_id: str, credential_version: int
@@ -276,21 +397,21 @@ class RedisIdleLoginBudgetStore:
                 "Provider runtime idle login budget refund failed provider=%s", provider.value
             )
 
-    async def release_budget(
+    async def budget_owner(
         self, provider: Provider, account_id: str, credential_version: int
-    ) -> None:
-        # t_258a204a: unconditional DEL — the evidence-loss demotion ends the
-        # session generation the claim was made for, even if another owner wrote
-        # the claim since (the claim belongs to this account connection either
-        # way, and the next tick re-evaluates from the stored row).
+    ) -> str | None:
         try:
-            await asyncio.wait_for(
+            owner = await asyncio.wait_for(
                 self._commands.execute_command(
-                    "DEL", _budget_key(provider, account_id, credential_version)
+                    "GET", _budget_key(provider, account_id, credential_version)
                 ),
                 timeout=3,
             )
-        except Exception:  # noqa: BLE001 -- a lost release only delays the rebuild.
+            if isinstance(owner, bytes):
+                return owner.decode("ascii")
+            return owner if isinstance(owner, str) else None
+        except Exception:  # noqa: BLE001 -- a lost read cannot authorize a release.
             LOGGER.warning(
-                "Provider runtime idle login budget release failed provider=%s", provider.value
+                "Provider runtime idle login budget owner read failed provider=%s", provider.value
             )
+            return None

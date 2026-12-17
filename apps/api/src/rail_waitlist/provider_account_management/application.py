@@ -326,9 +326,9 @@ async def mark_provider_session_not_checked(
     *,
     expected_credential_version: int,
     expected_updated_at: datetime,
-) -> None:
-    """Invalidate stale session evidence without rotating the protected auth revision."""
-    await session.execute(
+) -> bool:
+    """Only the winner of this revision's demotion may release the idle claim."""
+    changed = await session.scalar(
         update(RailProviderAccount)
         .where(
             RailProviderAccount.provider == provider,
@@ -338,8 +338,10 @@ async def mark_provider_session_not_checked(
             RailProviderAccount.last_auth_status == "authenticated",
         )
         .values(last_auth_status="not_checked", updated_at=expected_updated_at)
+        .returning(RailProviderAccount.id)
     )
     await session.commit()
+    return changed is not None
 
 
 async def mark_provider_protection_halt_pending(

@@ -19,6 +19,8 @@
       ``failed with a redacted backend error`` — korail_sidecar/http.py
     - ``Provider runtime prewarm completed provider=`` / ``failed`` /
       ``persistence failed`` — provider_account_management/runtime.py
+    - ``Provider runtime login gate rejected/hold heartbeat/deferred`` — 같은
+      파일의 로그인 게이트 홀드 근거(t_e0f58607 신설 신호 GATE_HOLD_UNOBSERVED)
 
 룰 (기본값 — 전부 CLI로 조정):
     - SUBMISSION_FAILURE_REPEATED: 활동 윈도우(기본 15분) 내 제출 실패 관찰이
@@ -28,15 +30,34 @@
       것만 → 발동.
     - SESSION_LOST_PERSISTENT: ``logged_out`` 프로브가 복구하고 나지 않은 채
       지속(기본 10분) → 발동. 관찰 창은 윈도우+지속(기본 25분)까지 거슬러 본다.
+    - GATE_HOLD_UNOBSERVED(t_e0f58607 신설): 로그인 게이트 홀드 근거 마커
+      (``login gate rejected/hold heartbeat/deferred``)가 임계(기본 120분) 이상
+      지속되고 에피소드 시작 이후 복구(authenticated) 마커가 없으면 경고 발동.
+      홀드 지속 시간은 상태 파일에서 실행 간 누적한다(하트비트가 시간당 1회라
+      단일 실행의 로그 창만으로는 임계를 관측할 수 없으므로). 근거가
+      GATE_HOLD_STALE_MINUTES(90분) 동안 침묵하면 복구 확인 없이도 에피소드를
+      닫는다(오탐 방지). 임계 0이면 비활성화. 사이트 접근 빈도는 늘리지 않는다.
 
 중복 방지 (상태 파일):
     에피소드 지문 = 룰별 최초 나쁜 관측 시각. 같은 에피소드는 쿨다운(기본 360분)
     내 재발동을 억제(SUPPRESSED_ONGOING)하고, 쿨다운 만료 후 재알림 1회를 허용한다.
-    관측 범위 안에서 복구(authenticated)가 확인되면 상태가 사라지고 다음 나쁜
-    관측은 새 에피소드로 즉시 발동한다. 크론이 놓친 실행은 재발동으로 이어질 수
-    있다(조용히 넘어가는 것보다 안전).
+    관측 범위 안에서 복구(authenticated)가 확인되면 에피소드는 닫히고(last_status=
+    RECOVERED 기록 보존), 다음 나쁜 관측은 새 에피소드로 즉시 발동한다. 크론이
+    놓친 실행은 재발동으로 이어질 수 있다(조용히 넘어가는 것보다 안전).
+    미발화 스캔도 열린 에피소드 기록을 보존한다(t_e0f58607, 무음 게이팅 가시화):
+    항목에 last_status/last_scan/observed_count/suppressed_streak/
+    gate_overlap_min 가시화 필드(모두 문자열)가 붙고, 관측 공백 후 재관측은
+    소멸-재발동이 아니라 같은 에피소드의 지속(억제)으로 남는다. 게이트 홀드
+    에피소드는 항목에 hold_last/hold_count/gate_tokens를 싣고 지속 시간을
+    실행 간 누적한다. 구 포맷(2키) 상태 파일은 그대로 로드된다.
 
 출력 계약 (비민감 — 닫힌 토큰·횟수·시각만, 원문 로그 본문은 싣지 않는다):
+    텍스트 출력은 SCAN 줄 뒤 비정상 룰의 상태 줄(FIRE/SUPPRESSED_ONGOING),
+    전 룰의 SUMMARY 줄(관측 건수·억제 사유·다음 발화 가능 창), 게이트 근거가
+    있으면 GATE_HOLD 줄, VERDICT 줄을 찍는다(t_e0f58607 — 무음 런에도 사후
+    복원 정보 확보). 집계 장식: JSON이 아닌 평문 라인(워커 컨테이너 플레인
+    텍스트·빈 줄)은 ignored_text로, JSON이지만 로그 레코드로 쓸 수 없는 라인
+    (비객체·필드 누락·잘못된 시각)은 malformed로 분리 집계한다.
     exit 0   OK           발동 없음(VERDICT=OK, 억제 줄은 남을 수 있음)
     exit 10  ANOMALY      발동 1건 이상(룰별 FIRE 줄 + VERDICT=ANOMALY)
     exit 30  CONFIG_ERROR 인수·임계값 오류
@@ -60,7 +81,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -73,11 +94,16 @@ EXIT_SOURCE = 40
 RULE_SUBMISSION = "SUBMISSION_FAILURE_REPEATED"
 RULE_PREWARM = "PREWARM_ANOMALY"
 RULE_SESSION_LOST = "SESSION_LOST_PERSISTENT"
-RULE_ORDER = (RULE_SUBMISSION, RULE_PREWARM, RULE_SESSION_LOST)
+RULE_GATE_HOLD = "GATE_HOLD_UNOBSERVED"
+RULE_ORDER = (RULE_SUBMISSION, RULE_PREWARM, RULE_SESSION_LOST, RULE_GATE_HOLD)
 
 STATUS_FIRE = "FIRE"
 STATUS_SUPPRESSED = "SUPPRESSED_ONGOING"
 STATUS_OK = "OK"
+# 상태 파일 전용 가시화 상태(RuleVerdict의 status 폐쇄 집합은 바꾸지 않는다).
+LAST_STATUS_RECOVERED = "RECOVERED"
+LAST_STATUS_STALE = "STALE_CLOSED"
+_CLOSED_STATUSES = (LAST_STATUS_RECOVERED, LAST_STATUS_STALE)
 
 MARKER_SUBMISSION_FAILURE = "KORAIL login submission failure observation"
 MARKER_SESSION_PROBE_COMPLETED = "KORAIL login session probe completed outcome="
@@ -87,12 +113,18 @@ MARKER_LOGIN_PREWARM_BACKEND_FAILED = "KORAIL login prewarm failed with a redact
 MARKER_PROVIDER_PREWARM_COMPLETED = "Provider runtime prewarm completed provider="
 MARKER_PROVIDER_PREWARM_PERSISTENCE_FAILED = "Provider runtime prewarm persistence failed provider="
 MARKER_PROVIDER_PREWARM_FAILED = "Provider runtime prewarm failed provider="
+# 로그인 게이트 홀드 근거 3종 — provider_account_management/runtime.py의
+# 기각(상태 전환 1회)·홀드 하트비트(지속 시 시간당 ≤1회)·아이들 시도 defer 경로.
+MARKER_LOGIN_GATE_REJECTED = "Provider runtime login gate rejected provider="
+MARKER_LOGIN_GATE_HOLD_HEARTBEAT = "Provider runtime login gate hold heartbeat provider="
+MARKER_LOGIN_GATE_DEFERRED = "Provider runtime login gate deferred provider="
 
 KIND_SUBMISSION = "submission_failure"
 KIND_RECOVERY = "recovery"
 KIND_PREWARM_BAD = "prewarm_bad"
 KIND_PROBE_LOST = "session_probe_lost"
 KIND_PROBE_OTHER = "session_probe_other"
+KIND_GATE_HOLD = "gate_hold"
 
 RECOVERY_OUTCOME = "authenticated"
 LOGGED_OUT_OUTCOME = "logged_out"
@@ -100,6 +132,13 @@ LOGGED_OUT_OUTCOME = "logged_out"
 _OUTCOME = re.compile(r"outcome=([a-z_]+)")
 _FAILURE_LAYER = re.compile(r"failure_layer=([a-z_]+)")
 _STAGE = re.compile(r"stage=([a-z_]+)")
+_GATE = re.compile(r"gate=([a-z_]+)")
+
+# 게이트 홀드 근거가 이 분 동안 새로 없으면 에피소드를 닫는다(오탐 방지).
+# 하트비트 주기가 시간당 1회(runtime의 PREWARM_HOLD_HEARTBEAT_INTERVAL_SECONDS)
+# 라 1회 주기+안전 여백이다. 복구 확인 없이 근거만 마른 홀드는 지속 시간을
+# 무한히 누적하지 않고 STALE_CLOSED로 종료한다 — 다음 근거는 새 에피소드로 시작.
+GATE_HOLD_STALE_MINUTES = 90
 
 
 @dataclass(frozen=True)
@@ -118,6 +157,7 @@ class ScanConfig:
     submission_failure_threshold: int = 2
     logged_out_persist_minutes: int = 10
     alert_cooldown_minutes: int = 360
+    gate_hold_alert_minutes: int = 120
 
 
 @dataclass(frozen=True)
@@ -128,6 +168,10 @@ class RuleVerdict:
     first: datetime | None = None
     last: datetime | None = None
     detail: str = ""
+    # t_e0f58607 무음 요약 가시화: 사유(닫힌 토큰)·다음 발화 가능 시각·게이트 겹침 분.
+    reason: str = ""
+    next_fire: datetime | None = None
+    gate_overlap_min: int | None = None
 
 
 @dataclass(frozen=True)
@@ -149,6 +193,8 @@ class ScanVerdict:
     events_total: int
     malformed_total: int
     new_state: dict[str, dict[str, str]]
+    ignored_text_total: int = 0
+    gate_hold: dict[str, Any] | None = None
 
     @property
     def fired(self) -> bool:
@@ -164,9 +210,11 @@ class ScanVerdict:
                 "submission_threshold": self.config.submission_failure_threshold,
                 "persist_minutes": self.config.logged_out_persist_minutes,
                 "cooldown_minutes": self.config.alert_cooldown_minutes,
+                "gate_hold_alert_minutes": self.config.gate_hold_alert_minutes,
                 "now": self.now.astimezone(UTC).isoformat(),
                 "events": self.events_total,
                 "malformed": self.malformed_total,
+                "ignored_text": self.ignored_text_total,
             },
             "verdict": "ANOMALY" if self.fired else "OK",
             "rules": [
@@ -177,9 +225,20 @@ class ScanVerdict:
                     "first": _iso_or_none(rule.first),
                     "last": _iso_or_none(rule.last),
                     "detail": rule.detail,
+                    "reason": rule.reason,
+                    "next_fire": _iso_or_none(rule.next_fire),
+                    "gate_overlap_min": rule.gate_overlap_min,
                 }
                 for rule in self.rules
             ],
+            "gate_hold": self.gate_hold
+            or {
+                "markers": 0,
+                "first": None,
+                "last": None,
+                "oldest_min": None,
+                "recovery_observed": None,
+            },
         }
 
 
@@ -206,6 +265,15 @@ def classify(message: str) -> tuple[str, str] | None:
     if message.startswith(MARKER_SUBMISSION_FAILURE):
         layer = _FAILURE_LAYER.search(message)
         return KIND_SUBMISSION, layer.group(1) if layer else ""
+    if message.startswith(
+        (
+            MARKER_LOGIN_GATE_REJECTED,
+            MARKER_LOGIN_GATE_HOLD_HEARTBEAT,
+            MARKER_LOGIN_GATE_DEFERRED,
+        )
+    ):
+        gate = _GATE.search(message)
+        return KIND_GATE_HOLD, gate.group(1) if gate else ""
     if message.startswith(MARKER_PROVIDER_PREWARM_PERSISTENCE_FAILED):
         return KIND_PREWARM_BAD, "persistence_failed"
     if message.startswith(MARKER_PROVIDER_PREWARM_FAILED):
@@ -238,20 +306,36 @@ def classify(message: str) -> tuple[str, str] | None:
     return None
 
 
-def parse_log_lines(lines: Iterable[str]) -> tuple[list[LogEvent], int]:
-    """JSON 라인들을 이벤트로 변환한다. 빈 줄·파손 라인은 무시 카운트에 포함."""
+@dataclass(frozen=True)
+class ParsedLog:
+    """파싱 결과: 이벤트와 무시 라인의 2종 집계(t_e0f58607 장식 분리)."""
+
+    events: list[LogEvent]
+    malformed: int
+    ignored_text: int
+
+
+def parse_log_lines(lines: Iterable[str]) -> ParsedLog:
+    """JSON 라인들을 이벤트로 변환한다.
+
+    집계 장식을 나눈다(t_e0f58607): 아예 JSON이 아닌 라인(워커 컨테이너 플레인
+    텍스트·빈 줄·구분 불가 잘림)은 ``ignored_text``로, JSON이지만 로그 레코드로
+    쓸 수 없는 라인(비객체·필드 누락·잘못된 시각)만 ``malformed``로 센다.
+    운영 워커 로그의 플레인 텍스트가 malformed 장식을 키우던 문제를 막는다.
+    """
 
     events: list[LogEvent] = []
     malformed = 0
+    ignored_text = 0
     for line in lines:
         stripped = line.strip()
         if not stripped:
-            malformed += 1
+            ignored_text += 1
             continue
         try:
             record = json.loads(stripped)
         except json.JSONDecodeError:
-            malformed += 1
+            ignored_text += 1
             continue
         if not isinstance(record, dict):
             malformed += 1
@@ -272,11 +356,16 @@ def parse_log_lines(lines: Iterable[str]) -> tuple[list[LogEvent], int]:
             )
         )
     events.sort(key=lambda event: event.ts)
-    return events, malformed
+    return ParsedLog(events=events, malformed=malformed, ignored_text=ignored_text)
 
 
 def load_state(path: Path) -> dict[str, dict[str, str]]:
-    """에피소드 상태 파일을 읽는다. 없으면 빈 상태, 깨졌으면 ValueError."""
+    """에피소드 상태 파일을 읽는다. 없으면 빈 상태, 깨졌으면 ValueError.
+
+    구 포맷({episode_first, last_alert} 2키)과 가시화 확장 필드가 붙은 신 포맷을
+    모두 받는다(t_e0f58607): 문자열 값은 전부 보존하고, 마지막 알림 시각이 없는
+    추적 중 에피소드는 빈 문자열로 둔다(경고 전이라 쿨다운 분기에서 자연히 제외).
+    """
 
     try:
         raw = path.read_text(encoding="utf-8")
@@ -290,10 +379,15 @@ def load_state(path: Path) -> dict[str, dict[str, str]]:
         if not isinstance(entry, dict):
             raise ValueError(f"state entry for {rule} must be an object")
         episode_first = entry.get("episode_first")
-        last_alert = entry.get("last_alert")
-        if not isinstance(episode_first, str) or not isinstance(last_alert, str):
+        last_alert = entry.get("last_alert", "")
+        if not isinstance(episode_first, str):
             raise ValueError(f"state entry for {rule} misses timestamps")
-        state[rule] = {"episode_first": episode_first, "last_alert": last_alert}
+        if not isinstance(last_alert, str):
+            raise ValueError(f"state entry for {rule} has invalid timestamps")
+        preserved = {key: value for key, value in entry.items() if isinstance(value, str)}
+        preserved["episode_first"] = episode_first
+        preserved["last_alert"] = last_alert
+        state[rule] = preserved
     return state
 
 
@@ -334,6 +428,325 @@ def _candidate(
     )
 
 
+def _int_field(entry: dict[str, str] | None, key: str) -> int:
+    if not entry:
+        return 0
+    try:
+        return int(entry.get(key, "") or 0)
+    except ValueError:
+        return 0
+
+
+def _is_closed_entry(entry: dict[str, str]) -> bool:
+    return entry.get("last_status") in _CLOSED_STATUSES
+
+
+def _open_episodes(previous: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """중복 방지의 열린 에피소드에서 닫힌 기록(RECOVERED/STALE_CLOSED)을 제외한다."""
+
+    return {rule: entry for rule, entry in previous.items() if not _is_closed_entry(entry)}
+
+
+def _gate_span(events: list[LogEvent]) -> dict[str, Any] | None:
+    """이번 관측 창의 게이트 홀드 근거 구간 요약(겹침 판정·요약 출력 전용)."""
+
+    marks = [event for event in events if event.kind == KIND_GATE_HOLD]
+    if not marks:
+        return None
+    first, last = marks[0].ts, marks[-1].ts
+    return {
+        "markers": len(marks),
+        "first": first,
+        "last": last,
+        "recovery_observed": any(
+            event.kind == KIND_RECOVERY and event.ts > first for event in events
+        ),
+    }
+
+
+def _overlap_minutes(candidate: _Candidate, span: dict[str, Any] | None) -> int | None:
+    """룰의 열린 관측 창과 게이트 근거 구간의 교차 분. 해당 없으면 None."""
+
+    if span is None or candidate.rule == RULE_GATE_HOLD:
+        return None
+    if candidate.first is None or candidate.last is None:
+        return None
+    start = max(candidate.first, span["first"])
+    end = min(candidate.last, span["last"])
+    if end <= start:
+        return 0
+    return int((end - start).total_seconds() // 60)
+
+
+@dataclass(frozen=True)
+class _GateAssessment:
+    candidate: _Candidate
+    entry_patch: dict[str, str] | None
+    force_close: str | None
+    disabled: bool
+
+
+def _gate_hold_assessment(
+    events: list[LogEvent],
+    recoveries: list[LogEvent],
+    previous_raw: dict[str, str] | None,
+    now: datetime,
+    config: ScanConfig,
+) -> _GateAssessment:
+    """GATE_HOLD_UNOBSERVED 판정. 홀드 에피소드 지속은 상태를 통해 실행 간 누적된다.
+
+    근거 중복 카운트 방지: 이전 실행의 hold_last 이후 시각의 마커만 더한다
+    (크론 수집 창이 서로 겹쳐 같은 라인이 두 실행에 모두 잡히는 것을 막는다).
+    """
+
+    if config.gate_hold_alert_minutes < 1:
+        return _GateAssessment(
+            _Candidate(RULE_GATE_HOLD, False, 0, None, None, "disabled", False),
+            None,
+            None,
+            True,
+        )
+    closed_history = previous_raw is not None and _is_closed_entry(previous_raw)
+    open_entry = None if closed_history else previous_raw
+    marks = [event for event in events if event.kind == KIND_GATE_HOLD]
+    episode_first: datetime | None = None
+    hold_last: datetime | None = None
+    count = 0
+    gate_tokens: set[str] = set()
+    if open_entry is not None:
+        episode_first = _parse_timestamp(open_entry.get("episode_first", ""))
+        hold_last = _parse_timestamp(open_entry.get("hold_last", "")) or episode_first
+        count = _int_field(open_entry, "hold_count")
+        gate_tokens = {token for token in open_entry.get("gate_tokens", "").split(",") if token}
+    if marks:
+        gate_tokens |= {mark.token for mark in marks if mark.token}
+    new_marks = [mark for mark in marks if hold_last is None or mark.ts > hold_last]
+    if episode_first is None:
+        if not marks:
+            return _GateAssessment(
+                _Candidate(RULE_GATE_HOLD, False, 0, None, None, "markers=0", False),
+                None,
+                None,
+                False,
+            )
+        episode_first = marks[0].ts
+        new_marks = marks
+    if new_marks:
+        hold_last = new_marks[-1].ts if hold_last is None else max(hold_last, new_marks[-1].ts)
+        count += len(new_marks)
+    elif hold_last is not None and now - hold_last > timedelta(minutes=GATE_HOLD_STALE_MINUTES):
+        # 복구 확인 없이 근거가 말랐다: 에피소드를 닫는다(오탐 무한 누적 방지).
+        elapsed = int((now - episode_first).total_seconds() // 60) if episode_first else 0
+        return _GateAssessment(
+            _Candidate(
+                RULE_GATE_HOLD,
+                False,
+                count,
+                episode_first,
+                hold_last,
+                f"gates={','.join(sorted(gate_tokens))},elapsed_min={elapsed}",
+                False,
+            ),
+            None,
+            LAST_STATUS_STALE,
+            False,
+        )
+    elapsed_min = int((now - episode_first).total_seconds() // 60) if episode_first else 0
+    recovered = (
+        any(recovery.ts > episode_first for recovery in recoveries) if episode_first else False
+    )
+    detail = f"gates={','.join(sorted(gate_tokens))},elapsed_min={elapsed_min}"
+    fired = (not recovered) and elapsed_min >= config.gate_hold_alert_minutes
+    patch = {
+        "episode_first": _iso_or_none(episode_first) or "",
+        "hold_last": _iso_or_none(hold_last) or "",
+        "hold_count": str(count),
+        "gate_tokens": ",".join(sorted(gate_tokens)),
+    }
+    return _GateAssessment(
+        _Candidate(
+            RULE_GATE_HOLD, fired, count, episode_first, hold_last, detail, healed=recovered
+        ),
+        patch,
+        LAST_STATUS_RECOVERED if (recovered and not fired) else None,
+        False,
+    )
+
+
+def _decorate_verdict(
+    verdict: RuleVerdict,
+    candidate: _Candidate,
+    previous_entry: dict[str, str] | None,
+    config: ScanConfig,
+    gate_span: dict[str, Any] | None,
+    gate_assessment: _GateAssessment | None,
+) -> RuleVerdict:
+    """판정에 억제 사유·다음 발화 가능 시각·게이트 겹침을 붙인다(t_e0f58607)."""
+
+    if gate_assessment is not None and gate_assessment.disabled:
+        reason = "disabled"
+    elif verdict.status == STATUS_FIRE:
+        reason = "fired"
+    elif verdict.status == STATUS_SUPPRESSED:
+        reason = "cooldown"
+    elif gate_assessment is not None and gate_assessment.force_close == LAST_STATUS_STALE:
+        reason = "stale"
+    elif candidate.healed:
+        reason = "recovered"
+    elif candidate.count == 0:
+        reason = "quiet"
+    elif candidate.rule == RULE_GATE_HOLD:
+        reason = "tracking"
+    elif candidate.rule == RULE_SESSION_LOST:
+        reason = "persisting"
+    else:
+        reason = "below_threshold"
+    next_fire: datetime | None = None
+    if verdict.status == STATUS_SUPPRESSED and previous_entry is not None:
+        last_alert = _parse_timestamp(previous_entry.get("last_alert", ""))
+        if last_alert is not None and config.alert_cooldown_minutes >= 0:
+            next_fire = last_alert + timedelta(minutes=config.alert_cooldown_minutes)
+    return replace(
+        verdict,
+        reason=reason,
+        next_fire=next_fire,
+        gate_overlap_min=_overlap_minutes(candidate, gate_span),
+    )
+
+
+def _stamp_overlap(
+    stored: dict[str, str], candidate: _Candidate, gate_span: dict[str, Any] | None
+) -> None:
+    if gate_span is None or candidate.rule == RULE_GATE_HOLD:
+        return
+    overlap = _overlap_minutes(candidate, gate_span)
+    if overlap is not None:
+        stored["gate_overlap_min"] = str(overlap)
+
+
+def _compose_state_entry(
+    candidate: _Candidate,
+    verdict: RuleVerdict,
+    entry: dict[str, str] | None,
+    previous_raw: dict[str, str] | None,
+    previous_open: dict[str, str] | None,
+    now_iso: str,
+    gate_span: dict[str, Any] | None,
+    gate_assessment: _GateAssessment | None,
+) -> dict[str, str] | None:
+    """룰의 이번 실행 상태 항목을 조립한다. None이면 항목 없음(보존·신규 모두 없음)."""
+
+    if candidate.rule == RULE_GATE_HOLD and gate_assessment is not None:
+        return _compose_gate_entry(
+            candidate, verdict, entry, previous_raw, gate_assessment, now_iso
+        )
+    if entry is not None:
+        stored = dict(entry)
+        streak = _int_field(previous_raw, "suppressed_streak")
+        if verdict.status == STATUS_SUPPRESSED:
+            stored["suppressed_streak"] = str(streak + 1)
+        elif verdict.status == STATUS_FIRE:
+            stored["suppressed_streak"] = "0"
+        elif previous_raw is not None and "suppressed_streak" in previous_raw:
+            stored["suppressed_streak"] = previous_raw["suppressed_streak"]
+        stored["last_status"] = verdict.status
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        _stamp_overlap(stored, candidate, gate_span)
+        return stored
+    if previous_raw is not None:
+        if _is_closed_entry(previous_raw):
+            # 닫힌 이력 기록 — 새 에피소드가 덮을 때까지 그대로 둔다.
+            return dict(previous_raw)
+        # 미발화 — 기록을 보존한다(무음 게이팅 가시화, t_e0f58607).
+        stored = dict(previous_raw)
+        if candidate.healed and previous_open is not None:
+            stored["last_status"] = LAST_STATUS_RECOVERED
+            stored["resolved_at"] = now_iso
+        else:
+            stored["last_status"] = verdict.status
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        _stamp_overlap(stored, candidate, gate_span)
+        return stored
+    return None
+
+
+def _compose_gate_entry(
+    candidate: _Candidate,
+    verdict: RuleVerdict,
+    entry: dict[str, str] | None,
+    previous_raw: dict[str, str] | None,
+    assessment: _GateAssessment,
+    now_iso: str,
+) -> dict[str, str] | None:
+    if assessment.disabled:
+        # 신호 비활성: 기존 기록은 그대로 두고 새 기록도 만들지 않는다.
+        return dict(previous_raw) if previous_raw is not None else None
+    if assessment.force_close == LAST_STATUS_STALE:
+        # 근거가 말라 복구를 확인하지 못한 채 에피소드를 닫는다.
+        stored = dict(previous_raw) if previous_raw is not None else {}
+        stored["last_status"] = LAST_STATUS_STALE
+        stored["resolved_at"] = now_iso
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        return stored
+    if entry is not None:
+        # 발동/억제 — 중복 방지가 조립한 항목에 추적 필드를 합친다.
+        stored = dict(entry)
+        if assessment.entry_patch is not None:
+            patch = dict(assessment.entry_patch)
+            patch.pop("episode_first", None)  # 연속성 지문은 중복 방지 항목 값이 우선.
+            stored.update(patch)
+        streak = _int_field(previous_raw, "suppressed_streak")
+        if verdict.status == STATUS_SUPPRESSED:
+            stored["suppressed_streak"] = str(streak + 1)
+        else:
+            stored["suppressed_streak"] = "0"
+        stored["last_status"] = verdict.status
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        return stored
+    if assessment.force_close == LAST_STATUS_RECOVERED and previous_raw is not None:
+        stored = dict(previous_raw)
+        if assessment.entry_patch is not None:
+            stored.update(assessment.entry_patch)
+        stored["last_status"] = LAST_STATUS_RECOVERED
+        stored["resolved_at"] = now_iso
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        return stored
+    if assessment.entry_patch is not None:
+        # 추적 시작/지속(임계 미만) — 에피소드를 보관해 실행 간 지속 시간을 누적한다.
+        stored = dict(assessment.entry_patch)
+        stored.setdefault("last_alert", "")
+        if previous_raw is not None:
+            stored["last_alert"] = previous_raw.get("last_alert", "")
+        stored["last_status"] = verdict.status
+        stored["last_scan"] = now_iso
+        stored["observed_count"] = str(candidate.count)
+        return stored
+    return None
+
+
+def _gate_hold_output(span: dict[str, Any] | None, now: datetime) -> dict[str, Any]:
+    if span is None:
+        return {
+            "markers": 0,
+            "first": None,
+            "last": None,
+            "oldest_min": None,
+            "recovery_observed": None,
+        }
+    return {
+        "markers": span["markers"],
+        "first": span["first"].astimezone(UTC).isoformat(),
+        "last": span["last"].astimezone(UTC).isoformat(),
+        "oldest_min": int((now - span["first"]).total_seconds() // 60),
+        "recovery_observed": bool(span["recovery_observed"]),
+    }
+
+
 def evaluate(
     events: list[LogEvent],
     *,
@@ -341,8 +754,15 @@ def evaluate(
     config: ScanConfig,
     state: dict[str, dict[str, str]] | None,
     malformed_total: int = 0,
+    ignored_text_total: int = 0,
 ) -> ScanVerdict:
-    """단일 스캔 판정. 상태(에피소드 지문·마지막 경고)를 반영해 중복을 억제한다."""
+    """단일 스캔 판정. 상태(에피소드 지문·마지막 경고)를 반영해 중복을 억제한다.
+
+    미발화 스캔도 열린 에피소드 기록을 보존한다(t_e0f58607, 무음 게이팅 가시화):
+    관측 공백 후에도 에피소드 연속성이 상태 파일에서 살펴이고, 복구 확인 시에는
+    RECOVERED 닫힘 기록이 남는다. 로그인 게이트 홀드 에피소드(GATE_HOLD_UNOBSERVED)는
+    상태를 통해 실행 간 지속 시간을 누적한다. 기존 3룰의 판정 의미는 불변이다.
+    """
 
     act_start = now - timedelta(minutes=config.window_minutes)
     lost_start = now - timedelta(minutes=config.window_minutes + config.logged_out_persist_minutes)
@@ -379,6 +799,7 @@ def evaluate(
     ]
 
     previous = state or {}
+    effective_previous = _open_episodes(previous)
     candidates = (
         _candidate(
             RULE_SUBMISSION,
@@ -386,7 +807,7 @@ def evaluate(
             threshold=config.submission_failure_threshold,
             detail_prefix="layers",
             tokens={event.token for event in submissions if event.token},
-            healed=_healed(previous.get(RULE_SUBMISSION), recovery_in_window),
+            healed=_healed(effective_previous.get(RULE_SUBMISSION), recovery_in_window),
         ),
         _candidate(
             RULE_PREWARM,
@@ -394,7 +815,7 @@ def evaluate(
             threshold=1,
             detail_prefix="tokens",
             tokens={event.token for event in prewarm_bad if event.token},
-            healed=_healed(previous.get(RULE_PREWARM), recovery_in_window),
+            healed=_healed(effective_previous.get(RULE_PREWARM), recovery_in_window),
         ),
         _candidate(
             RULE_SESSION_LOST,
@@ -412,17 +833,42 @@ def evaluate(
                     else []
                 ),
             },
-            healed=_healed(previous.get(RULE_SESSION_LOST), recovery_after_lost),
+            healed=_healed(effective_previous.get(RULE_SESSION_LOST), recovery_after_lost),
         ),
     )
+    gate_assessment = _gate_hold_assessment(
+        events,
+        [event for event in events if event.kind == KIND_RECOVERY],
+        previous.get(RULE_GATE_HOLD),
+        now,
+        config,
+    )
+    candidates = (*candidates, gate_assessment.candidate)
 
+    gate_span = _gate_span(events)
+    now_iso = now.astimezone(UTC).isoformat()
     rules: list[RuleVerdict] = []
     new_state: dict[str, dict[str, str]] = {}
     for candidate in candidates:
-        verdict, entry = _apply_dedup(candidate, previous.get(candidate.rule), now, config)
-        rules.append(verdict)
-        if entry is not None:
-            new_state[candidate.rule] = entry
+        previous_open = effective_previous.get(candidate.rule)
+        verdict, entry = _apply_dedup(candidate, previous_open, now, config)
+        assessment = gate_assessment if candidate.rule == RULE_GATE_HOLD else None
+        decorated = _decorate_verdict(
+            verdict, candidate, previous_open, config, gate_span, assessment
+        )
+        rules.append(decorated)
+        stored = _compose_state_entry(
+            candidate,
+            decorated,
+            entry,
+            previous.get(candidate.rule),
+            previous_open,
+            now_iso,
+            gate_span,
+            assessment,
+        )
+        if stored is not None:
+            new_state[candidate.rule] = stored
     return ScanVerdict(
         now=now.astimezone(UTC),
         config=config,
@@ -430,6 +876,8 @@ def evaluate(
         events_total=len(events),
         malformed_total=malformed_total,
         new_state=new_state,
+        ignored_text_total=ignored_text_total,
+        gate_hold=_gate_hold_output(gate_span, now),
     )
 
 
@@ -527,7 +975,8 @@ def render_lines(verdict: ScanVerdict) -> list[str]:
         f"window_min={verdict.config.window_minutes} "
         f"now={verdict.now.isoformat()} "
         f"events={verdict.events_total} "
-        f"malformed={verdict.malformed_total}"
+        f"malformed={verdict.malformed_total} "
+        f"ignored_text={verdict.ignored_text_total}"
     ]
     for rule in verdict.rules:
         if rule.status == STATUS_OK:
@@ -536,6 +985,22 @@ def render_lines(verdict: ScanVerdict) -> list[str]:
             f"{rule.status} rule={rule.rule} count={rule.count} "
             f"first={_iso_or_none(rule.first) or '-'} last={_iso_or_none(rule.last) or '-'} "
             f"detail={rule.detail}"
+        )
+    # 무음 요약(t_e0f58607): 룰별 관측 건수·억제 사유·다음 발화 가능 창을 남긴다.
+    for rule in verdict.rules:
+        summary = (
+            f"SUMMARY rule={rule.rule} status={rule.status} observed={rule.count} "
+            f"reason={rule.reason} next_fire={_iso_or_none(rule.next_fire) or '-'}"
+        )
+        if rule.gate_overlap_min is not None:
+            summary += f" gate_overlap_min={rule.gate_overlap_min}"
+        lines.append(summary)
+    gate = verdict.gate_hold or {}
+    if gate.get("markers"):
+        lines.append(
+            f"GATE_HOLD markers={gate['markers']} first={gate['first']} "
+            f"last={gate['last']} oldest_min={gate['oldest_min']} "
+            f"recovery_observed={'yes' if gate.get('recovery_observed') else 'no'}"
         )
     fired = sum(1 for rule in verdict.rules if rule.status == STATUS_FIRE)
     suppressed = sum(1 for rule in verdict.rules if rule.status == STATUS_SUPPRESSED)
@@ -563,6 +1028,7 @@ def main(
     parser.add_argument("--submission-failure-threshold", type=int, default=2)
     parser.add_argument("--logged-out-persist-minutes", type=int, default=10)
     parser.add_argument("--alert-cooldown-minutes", type=int, default=360)
+    parser.add_argument("--gate-hold-alert-minutes", type=int, default=120)
     parser.add_argument("--state-file", default=None)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--now", default=None)
@@ -574,6 +1040,7 @@ def main(
         or args.submission_failure_threshold < 1
         or args.logged_out_persist_minutes < 1
         or args.alert_cooldown_minutes < 0
+        or args.gate_hold_alert_minutes < 0
     ):
         print("ERROR invalid window/threshold/cooldown arguments", file=sys.stderr)
         return EXIT_CONFIG
@@ -613,12 +1080,13 @@ def main(
         lines.extend(stdout.splitlines())
         lines.extend(stderr.splitlines())
 
-    events, malformed = parse_log_lines(lines)
+    parsed = parse_log_lines(lines)
     config = ScanConfig(
         window_minutes=args.window_minutes,
         submission_failure_threshold=args.submission_failure_threshold,
         logged_out_persist_minutes=args.logged_out_persist_minutes,
         alert_cooldown_minutes=args.alert_cooldown_minutes,
+        gate_hold_alert_minutes=args.gate_hold_alert_minutes,
     )
     state: dict[str, dict[str, str]] = {}
     if args.state_file:
@@ -626,7 +1094,14 @@ def main(
             state = load_state(Path(args.state_file))
         except (OSError, ValueError) as error:
             print(f"WARN unreadable state file, starting empty: {error}", file=sys.stderr)
-    verdict = evaluate(events, now=now, config=config, state=state, malformed_total=malformed)
+    verdict = evaluate(
+        parsed.events,
+        now=now,
+        config=config,
+        state=state,
+        malformed_total=parsed.malformed,
+        ignored_text_total=parsed.ignored_text,
+    )
     if args.state_file and verdict.new_state != state:
         try:
             save_state(Path(args.state_file), verdict.new_state)

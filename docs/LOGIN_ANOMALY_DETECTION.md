@@ -1,7 +1,8 @@
 # 로그인 동결과 이상 징후 감지 기준 (t_787986bb)
 
 운영 환경에서는 5분마다 `scripts/login_anomaly_scan.py`를 실행해 제출 실패가 반복되는지,
-세션 예열에 실패했는지, 로그아웃 상태가 계속되는지 확인한다. 2026년 12월 15일 로그인 동결 직후에
+세션 예열에 실패했는지, 로그아웃 상태가 계속되는지,
+로그인 게이트 홀드가 장시간 이어지는지 확인한다. 2026년 12월 15일 로그인 동결 직후에
 제안한 감시 작업으로, 지금은 운영에 적용됐다([점검표](../CHECKLIST.md), [운영 가이드](OPERATIONS.md) 참고).
 기존 계정 상태 점검과 별개로 실행하며, 감시 자체는 로그인을 시도하지 않는다.
 계약 테스트는 `apps/api/tests/test_login_anomaly_scan.py`에 있다.
@@ -15,8 +16,9 @@
 
 ## 마커 카탈로그
 
-아래 여덟 마커는 감시 스크립트가 읽는 로그의 첫 부분이다. 줄 번호는 커밋 `9a387ad`에서
-각 문구가 실제로 나오는 위치다. 경로는 `apps/api/src/rail_waitlist/` 아래를 기준으로 한다.
+아래 열한 마커는 감시 스크립트가 읽는 로그의 첫 부분이다. 기존 여덟 마커의 줄 번호는 커밋
+`9a387ad`에서, 게이트 마커 세 개(t_8754df0e 도입)는 커밋 `424a37e`에서 각 문구가 실제로
+나오는 위치다. 경로는 `apps/api/src/rail_waitlist/` 아래를 기준으로 한다.
 
 | 마커 | 발생 지점 | 의미 |
 | --- | --- | --- |
@@ -28,9 +30,16 @@
 | `Provider runtime prewarm completed provider=` | `provider_account_management/runtime.py:786` | 계정 관리 서비스의 예열 결과(`outcome`) |
 | `Provider runtime prewarm failed provider=` | `provider_account_management/runtime.py:726` | 예열을 처리하다가 발생한 예외 |
 | `Provider runtime prewarm persistence failed provider=` | `provider_account_management/runtime.py:781` | 예열 결과 저장 실패 |
+| `Provider runtime login gate rejected provider=` | `provider_account_management/runtime.py:446` | 로그인 게이트 진입 거부 — 상태 전환당 1회(`gate`·`reason`·`remaining_seconds`) |
+| `Provider runtime login gate hold heartbeat provider=` | `provider_account_management/runtime.py:477` | 로그인 게이트 홀드 지속 하트비트(같은 홀드 동안 시간당 ≤1회) |
+| `Provider runtime login gate deferred provider=` | `provider_account_management/runtime.py:1268` | 유휴 시도가 프로바이더 쿨다운에 defer — 인계 상관키(`provider_call_id`) 포함 |
 
 세션 조회에서 오류 코드가 나오면 `KORAIL login session probe response` 경고가 함께 남을 수 있다.
 같은 조회를 두 번 세지 않도록 감시 스크립트는 `session probe completed`만 읽는다.
+
+게이트 마커 세 개(`login gate` 계열)는 4번 규칙(`GATE_HOLD_UNOBSERVED`, 아래) 전용 증거다 —
+1~3번 규칙의 관측 집합에 합치지 않아 기존 판정을 바꾸지 않는다. 사이트 접근 빈도를 늘리지
+않고 기존 로그 수집 범위(어댑터·워커 컨테이너 로그) 안에서 읽는다.
 
 ## 경보와 복구 기준
 
@@ -44,22 +53,35 @@
    `auth_required`는 첫 로그인 전에도 나올 수 있다.
 3. **세션 소실**(`SESSION_LOST_PERSISTENT`): 최근 25분 안에 세션 프로브가 `logged_out`을 기록했고
    그 뒤 복구 기록 없이 10분 이상 지났으면 알린다. 판독 실패나 보호 조치는 `logged_out`으로 세지 않는다.
+4. **게이트 홀드 장기화**(`GATE_HOLD_UNOBSERVED`, t_e0f58607 신설): 에피소드 시작 후 위 게이트
+   마커가 임계(기본 120분 — `--gate-hold-alert-minutes`, `0`이면 비활성) 이상 이어지고 에피소드
+   중 복구 마커가 없으면 알린다(exit 10 경로 동일). 홀드 지속 시간은 상태 파일로 크로스 런
+   누적한다 — 하트비트가 시간당 ≤1회라 단일 런 수집창으로는 임계를 관측할 수 없고, 이전 런이
+   센 근거는 중복 계산하지 않는다. 복구 확인 없이 근거가 90분(`GATE_HOLD_STALE_MINUTES`) 침묵하면
+   에피소드를 `STALE_CLOSED`로 닫는다 — 마른 홀드가 무한 누적돼 오탐을 내는 것을 막는다.
 
 **복구로 세는 것은 세션 프로브, 브라우저 어댑터 예열, 계정 관리 서비스 예열의 완료 마커에 남은
 `outcome=authenticated`뿐이다.** 제출 종료나 계정 저장 전 검증에서 같은 값이 나와도 이 세 가지에
-해당하지 않는다(`scripts/login_anomaly_scan.py:206~238`).
+해당하지 않는다(`scripts/login_anomaly_scan.py`의 `classify()` 완료 분기 :285~299).
 
 ## 중복 방지 (상태 파일)
 
 에피소드 지문 = 룰별 최초 나쁜 관측 시각. 상태 파일(`--state-file`)에
-`{룰: {episode_first, last_alert}}`를 남긴다.
+`{룰: {episode_first, last_alert, ...가시화 필드}}`(값은 전부 문자열)를 남긴다.
 
 - 같은 에피소드 + 쿨다운(기본 360분) 내 → `SUPPRESSED_ONGOING`(exit 0, 줄은 남김).
 - 쿨다운 만료 + 계속 관측 → 재알림 1회(지문은 최초 관측 유지).
-- 관측 범위에서 복구 확인 → 상태 삭제. 다음 나쁜 관측은 새 에피소드로 발동.
-- 발동하지 않은 스캔은 그 룰의 에피소드 상태도 함께 버린다 — 관측이 관찰 창 밖으로
-  밀려 복구 관측 없이도 상태가 사라지므로, 다음 나쁜 관측은 항상 새 에피소드로
-  발동한다(무음보다 안전).
+- 관측 범위에서 복구 확인 → 에피소드를 끊는다. 상태 항목을 지우지 않고 `RECOVERED`
+  닫힘 기록(`last_status`·`resolved_at`)으로 남긴다 — 닫힌 기록은 중복 방지의 열린
+  에피소드에서 제외되므로 다음 나쁜 관측은 새 에피소드로 발동한다(판정 의미는
+  삭제 방식과 동일).
+- 발동하지 않은 스캔도 열린 에피소드 기록을 보존한다 — 관측이 관찰 창 밖으로 밀려
+  복구 관측 없이도 상태가 사라지던 일을 막고(12-16 재관측 혼선 회귀 방지), 재관측은
+  소멸·재발동이 아니라 같은 에피소드의 억제로 남는다. 사후 복원에는
+  `last_status`/`last_scan`/`observed_count`/`suppressed_streak`가 쓰이고, 게이트
+  근거가 관측 창 안에 있으면 겹침 분(`gate_overlap_min`)도 함께 기록한다.
+- 구 포맷(2키) 파일은 그대로 로드되고 갱신 시 가시화 필드가 채워진다(점진 이행).
+  게이트 룰의 크로스 런 홀드 누적은 `hold_last`/`hold_count`/`gate_tokens`에 따로 남는다.
 - 크론 실행 누락(호스트 다운 등)은 복원 후 재발동으로 이어질 수 있다 — 조용히
   넘어가는 것보다 안전하다.
 
@@ -79,6 +101,13 @@
 `--log-file`(호스트 바인드 `logs/<service>/current.log`, JSON 라인) 또는
 `--docker-container`(`docker logs --since <분>m`, 기본값=윈도우+지속+5분)다.
 
+텍스트 출력에는 매 런 룰별 `SUMMARY` 줄(`rule`·`status`·`observed`·`reason`·`next_fire` —
+닫힌 사유 어휘, 무음 런에도 남는다)과 게이트 근거가 있을 때의 `GATE_HOLD` 줄(마커 종류·
+구간·근무 시간·복구 관측 여부)이 추가됐다 — 크론 래퍼 필터(`grep -E '^(SCAN|FIRE|VERDICT)'`)
+에는 영향이 없다. 집계 장치는 나뉜다: JSON이지만 레코드로 못 쓰는 줄만 `malformed`,
+그 외 비정상 줄(워커 플레인 텍스트 로그·빈 줄)은 `ignored_text`로 분리해 장식 소음과
+진짜 손실을 구분한다.
+
 ## 감시 작업과 실행 예시
 
 운영에서는 별도 작업이 5분마다 스크립트를 실행한다. 아래는 로그를 읽을 두 컨테이너를 지정하는
@@ -97,8 +126,9 @@
 
 ## 경보가 울렸을 때 확인할 로그
 
-12월 15~17일에 보강한 관측 기록은 **원인을 조사할 때** 쓴다. 감시 스크립트가 세는 마커와
-경보 기준은 바뀌지 않았다. 필드별 뜻은 [관측 마커 카탈로그](OBSERVABILITY_MARKERS.md)에 정리했다.
+12월 15~17일에 보강한 관측 기록은 **원인을 조사할 때** 쓴다. 아래 조사 절차는 t_e0f58607
+(게이트 홀드 신호 신설) 이후에도 바뀌지 않았다. 필드별 뜻은
+[관측 마커 카탈로그](OBSERVABILITY_MARKERS.md)에 정리했다.
 
 - **제출 실패가 반복되면** 같은 시도의 실패·종료 로그에서 `requests`를 본다. 요청이 있다면
   `status`에서 HTTP 상태 코드(`null`이면 미관측)를, `response_auth_outcome`에서 인증 결과를 확인한다.
@@ -119,6 +149,9 @@
 - 새 관측 없이 25분이 지나면 기존 `logged_out` 기록은 감지 범위에서 벗어난다.
 - 경보 조건을 충족해도 다음 점검 때까지 기다려야 한다. 한 주기 안에 복구됐다가 다시 멈추면
   중복 경보로 처리돼 새 알림이 오지 않을 수 있다.
+- 게이트 홀드는 장기화를 경고로 드러낼 뿐 홀드 자체를 풀지는 않는다 — 세션 상태를 능동
+  확인하는 저주기 캐너리 프로브는 설계안으로만 제안됐다
+  (`docs/IDLE_COLD_LOGIN_RECOVERY_DESIGN.md` §9, 코드 적용·크론 주기 변경은 별도 승인).
 
 ## 검증 기록 (2026-12-16)
 
@@ -149,5 +182,31 @@
   ("legacy 미포맷 파일 0개 격리").
 - 인터프리터 요구: 호스트 맨 `python3`(3.9)에서 `ImportError: cannot import name
   'UTC'` 실측 — 위 실행 예시에 필요한 Python 버전을 명시했다.
+
+### 라운드 3 개정 검증 (t_e0f58607 관측성 개정, 2026-12-17)
+
+- 회귀 테스트 RED→GREEN: 미수정 코드에 신규 계약 테스트 23건을 넣고
+  `tests/test_login_anomaly_scan.py --noconftest -q`(워크트리 앱 venv 3.12) 실행 →
+  **23 failed, 36 passed, exit 1**(실패는 전부 신규 배치 — 기존 판정 불변의 1차 증거).
+  수정 후 전체 파일 → **75 passed, exit 0**.
+- 판정 안정성 매트릭스: 수정 전 스크립트로 캡처한 기준선을 테스트에 내장(픽스처 16종) —
+  기존 3룰의 status/count/first/detail/발동/집계가 개정 후에도 불변이고, 게이트 룰은
+  모든 픽스처에서 OK·관측 0(게이트 마커가 기존 룰 관측 집합에 합치지 않음의 증명).
+  유일한 의도적 변경(resolved_chain 상태 키 — RECOVERED 닫힘 기록 보존)은 매트릭스
+  예외로 문서화.
+- 정적 분석: `uvx ruff==0.12.12 check --select E,F,I --line-length 100
+  --target-version py312`(스크립트+테스트) exit 0, `ruff format` 적용 후 포맷 레칫 게이트
+  `scripts/check_ruff_format_ratchet.py` **exit 0**("legacy 미포맷 파일 0개 격리").
+- 실행 렌즈 스모크(실제 CLI, 스크래치 로그+상태 파일 4런 순차 리플레이): 게이트 거부
+  추적(`reason=tracking`) → 하트비트 누적(`observed=2`) → 임계 초과
+  `FIRE rule=GATE_HOLD_UNOBSERVED ... detail=gates=provider_cooldown,elapsed_min=135`
+  **exit 10** → 복구 마커로 `RECOVERED` 닫힘 기록(`resolved_at` 보존). 같은 런에서
+  워커 플레인 텍스트+빈 줄 2건이 `ignored_text=2`/`malformed=0`으로 분리 집계되고
+  매 런 `SUMMARY` 4줄이 나오는 것까지 실측(기대 exit 대조 실패 0건).
+- 격리 컨테이너 전체 스위트: `~/.hermes/scripts/korail-test-container.sh --worktree
+  <워크트리>` → **6955 passed, 5 skipped, exit 0**(221.6초, 로그 헤더의 `code=` 마운트가
+  워크트리임을 대조 — 메인 체크아웃 폴백 아님). 직전 전체 스위트 앵커(6713) 이상이며
+  실패 0. 문서핀 계약 테스트는 이미지에 문서가 마운트되지 않아 Convention대로 skip
+ 된 범위이고, 문서 본문을 읽는 계약은 호스트에서 별도 확인한다.
 
 세부 근거는 카드 t_787986bb 코멘트에 있다.

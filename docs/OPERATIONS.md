@@ -1149,8 +1149,13 @@ API 재시작 시 Redis에 남은 마커를 그대로 사용합니다. Redis 데
 로그인 이상 즉시 감지(t_787986bb)는 위 정체 판정과 별개의 루프로 돈다: `scripts/login_anomaly_scan.py`가
 운영 로그 마커(`login submission failure observation`, 세션 프로브·프리워밍 판정 토큰)를 매 5분 스캔해
 윈도우+지속(기본 25분) 안에 나쁜 관측이 임계(제출 실패 2회 등)이상 쌓이고 복구 신호(`outcome=authenticated`)
-없으면 발동한다(exit 10 → 조사 개시). 에피소드 쿨다운(기본 360분)으로 중복 알림을 막고, 출력에는 닫힌
-토큰·횟수·시각만 싣는다(로그 원문·계정 식별자 없음). 크론 래퍼(`railwait-login-anomaly-cron.sh`, 매 5분,
+없으면 발동한다(exit 10 → 조사 개시). 게이트 마커 3종(`login gate rejected`·`hold heartbeat`·
+`deferred`, 기존 수집 범위 안)은 제4 신호 `GATE_HOLD_UNOBSERVED`(홀드 지속 기본 120분 —
+`--gate-hold-alert-minutes`, 홀드 지속은 상태 파일 크로스 런 누적, 근거 90분 침묵 시
+`STALE_CLOSED`)가 감시한다(t_e0f58607). 에피소드 쿨다운(기본 360분)으로 중복 알림을 막고, 출력에는
+닫힌 토큰·횟수·시각만 싣는다(로그 원문·계정 식별자 없음). 무음 런에도 룰별 `SUMMARY` 줄(관측
+건수·억제 사유·다음 발화 가능 창)이 남고, 워커 플레인 텍스트 등 비JSON 줄은 `malformed`가 아닌
+`ignored_text`로 집계한다. 크론 래퍼(`railwait-login-anomaly-cron.sh`, 매 5분,
 LLM 없음)는 평시 무음·감지 시 알림과 점검 담당 인계를 내보낸다. 기준안·마커 카탈로그는
 `docs/LOGIN_ANOMALY_DETECTION.md`에 고정, 계약 테스트는 `apps/api/tests/test_login_anomaly_scan.py`다.
 기존 24시간 정체 기준과 15분 동결 신선도 판정은 무손상으로 유지한다.

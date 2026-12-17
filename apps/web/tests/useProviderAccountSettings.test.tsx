@@ -522,6 +522,26 @@ describe("useProviderAccountSettings", () => {
     },
   );
 
+  it("reports service unavailability only as a recent automatic login hint on a deferred save", async () => {
+    const dependencies = testDependencies();
+    dependencies.loadAccounts.mockResolvedValue([account("KORAIL")]);
+    dependencies.loadRuntimeStatuses.mockResolvedValue([runtimeStatus("KORAIL", {
+      nextLoginAttemptSeconds: 300, loginCooldownReason: "provider_unavailable",
+    })]);
+    dependencies.persistAccount.mockRejectedValue(new ProviderLoginCooldownError("300"));
+    const { result, pushToast } = renderController(dependencies);
+    await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("ready"));
+
+    const hint = "참고: 최근 자동 로그인 대기 사유는 철도사 서비스 일시 이용 불가입니다.";
+    await act(async () => {
+      await expect(result.current.saveAccount("KORAIL", credentialInput)).rejects.toThrow(hint);
+    });
+    const message = pushToast.mock.lastCall?.[0];
+    expect(message).toContain(`약 5분 남았습니다. 한국 시간으로 8월 5일 오후 9:05 이후에 다시 시도해 주세요. ${hint}`);
+    expect(message).not.toMatch(/연결 실패|접속 제한/);
+    expect(dependencies.persistAccount).toHaveBeenCalledOnce();
+  });
+
   it("discards a background hint if a poll fails during the save", async () => {
     const dependencies = testDependencies();
     const pending = deferred<ProviderAccount>();

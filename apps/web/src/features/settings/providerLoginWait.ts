@@ -3,7 +3,7 @@ import type { LoginCooldownReason, ProviderRuntimeStatus } from "../../api/provi
 // The same code covers provider restrictions and our own automatic login spacing.
 export const loginWaitReasons: Record<LoginCooldownReason, string> = {
   provider_access_restricted: "접속 제한 또는 로그인 간격 조정",
-  provider_unavailable: "철도사 사이트 연결 실패",
+  provider_unavailable: "철도사 서비스 일시 이용 불가",
   cooldown_store_unavailable: "로그인 제한 여부 확인 실패",
 };
 

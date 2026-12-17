@@ -285,6 +285,24 @@ describe("rail provider account settings", () => {
     expect(onDelete).toHaveBeenCalledWith("KORAIL");
   });
 
+  it("does not diagnose a connection failure for a maintenance page or an error response", () => {
+    const runtime = mapProviderRuntimeStatus({
+      provider: "korail", state: "cold", credential_generation: null, locally_reusable: false,
+      created_age_seconds: null, last_verified_age_seconds: null, last_used_age_seconds: null,
+      local_reuse_remaining_seconds: null, prewarm_outcome: null, protection_halted: false,
+      next_login_attempt_seconds: 300,
+      login_gate: { gate: "provider_cooldown", reason: "provider_unavailable", remaining_seconds: 300 },
+    });
+    render(<ProviderAccountSettings accounts={[{
+      provider: "KORAIL", configured: true, enabled: true, loginMethod: "phone", maskedLoginId: null,
+      credentialVersion: 3, lastAuthStatus: "authenticated", lastAuthenticatedAt: null, updatedAt: null,
+    }]} runtimeStatuses={[runtime]} onSave={vi.fn()} onDelete={vi.fn()} />);
+    const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(card.getByText("자동 로그인 대기: 약 5분 남음")).toBeTruthy();
+    expect(card.getByText("대기 사유: 철도사 서비스 일시 이용 불가")).toBeTruthy();
+    expect(card.queryByText(/연결 실패|접속 제한/)).toBeNull();
+  });
+
   it("explains a protection hold after a restart instead of a bare not-started session", () => {
     const account = {
       provider: "KORAIL" as const,

@@ -3373,14 +3373,8 @@
   background: #fff;
 }
 
-.provider-account-card > header {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-}
-
-.provider-account-card > header > div {
-  min-width: 0;
+.provider-account-card > header,
+.provider-account-card h3 {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3392,27 +3386,28 @@
   font-size: 17px;
 }
 
-.provider-account-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border-radius: 999px;
+.provider-account-card .status-pill,
+.server-settings-secret-state .status-pill {
+  max-width: 100%;
+  padding: 4px 9px;
   font-size: 12px;
-  font-weight: 800;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.provider-account-status.is-ready {
+.status-pill.status-ready {
   color: #0c6f68;
   background: #ddf3ef;
 }
 
-.provider-account-status.is-warning {
+.status-pill.status-warning,
+.status-pill.status-blocked {
   color: #8c4b1c;
   background: #fff0df;
 }
 
-.provider-account-status.is-empty {
+.status-pill.status-neutral,
+.status-pill.status-pending {
   color: #53657a;
   background: #edf2f5;
 }
@@ -3441,8 +3436,7 @@
   font-weight: 750;
 }
 
-.provider-account-summary p,
-.provider-account-editor > p {
+.provider-account-editor > p:not(.provider-account-error) {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
@@ -3550,14 +3544,11 @@
   min-height: 44px;
 }
 
-.button-danger-outline {
+.provider-account-actions .provider-account-delete {
   color: #9d2d36;
-  border-color: #efc1c5;
-  background: #fff8f8;
 }
 
-.button-danger-outline:hover:not(:disabled) {
-  border-color: #dc8f96;
+.provider-account-actions .provider-account-delete:hover:not(:disabled) {
   background: #fff0f1;
 }
 

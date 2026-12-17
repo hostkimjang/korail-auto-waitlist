@@ -1,4 +1,4 @@
-import { CheckCircle, Key, SignOut, WarningCircle } from "@phosphor-icons/react";
+import { Key, Trash } from "@phosphor-icons/react";
 import { useState } from "react";
 
 import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
@@ -21,6 +21,8 @@ import {
   isRuntimeReusableForCredential,
   protectionRequiresLogin,
 } from "../../shared/lib/providerProtection";
+import { StatusPill } from "../../shared/ui/StatusPill";
+import { loginWaitReason } from "./providerLoginWait";
 import "./providerRuntimeStatus.css";
 
 export interface ProviderAccountSettingsProps {
@@ -51,12 +53,34 @@ const providerSubjects: Record<RailProvider, string> = {
 };
 
 const statusLabels: Record<ProviderAccount["lastAuthStatus"], string> = {
-  not_checked: "로그인 확인 전",
-  authenticated: "로그인 성공",
+  not_checked: "로그인 미확인",
+  authenticated: "이전 로그인 성공",
   auth_required: "로그인 정보 확인 필요",
-  provider_blocked: "운영사 확인 필요",
+  provider_blocked: "철도사 로그인 제한",
   failed: "로그인 확인 실패",
 };
+
+function accountStatus(
+  account: ProviderAccount,
+  runtime: ProviderRuntimeStatus | null,
+  holdReleaseUnconfirmed: boolean,
+) {
+  if (!account.configured) return { label: "연결 안 됨", tone: "neutral" };
+  if (protectionRequiresLogin(runtime, holdReleaseUnconfirmed)) {
+    return { label: "로그인 확인 보류", tone: "warning" };
+  }
+  if (!account.enabled) return { label: "계정 사용 중지", tone: "neutral" };
+  if (runtime?.nextLoginAttemptSeconds) return { label: "재시도 대기", tone: "warning" };
+  // Stored success alone says nothing about the current server login.
+  if (account.lastAuthStatus === "authenticated" && runtime
+    && isRuntimeReusableForCredential(runtime, currentCredentialVersionOf(account))) {
+    return { label: "로그인 확인됨", tone: "ready" };
+  }
+  return {
+    label: statusLabels[account.lastAuthStatus],
+    tone: account.lastAuthStatus === "authenticated" ? "neutral" : "warning",
+  };
+}
 
 const loginMethodLabels: Record<ProviderLoginMethod, string> = {
   membership_number: "회원번호",
@@ -111,7 +135,8 @@ function loginFieldContract(loginMethod: ProviderLoginMethod): {
 function validateDraft(draft: CredentialDraft): string | null {
   const loginId = draft.loginId.trim();
   if (!loginId || !draft.password) {
-    return `${loginMethodLabels[draft.loginMethod]}와 비밀번호를 모두 입력해 주세요.`;
+    const field = loginFieldContract(draft.loginMethod).label;
+    return `${field}와 비밀번호를 모두 입력해 주세요.`;
   }
   if (draft.loginMethod === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginId)) {
     return "올바른 이메일 주소를 입력해 주세요.";
@@ -213,7 +238,7 @@ export function ProviderAccountSettings({
         ...current,
         [provider]: reason instanceof Error
           ? reason.message
-          : "철도 계정 연결을 해제하지 못했습니다.",
+          : "저장한 로그인 정보를 삭제하지 못했습니다.",
       }));
     }
   };
@@ -240,10 +265,8 @@ export function ProviderAccountSettings({
               : effectiveRuntimeLoadState === "ready"
                 ? { label: "상태 정보 없음", tone: "warning" as const }
                 : { label: "상태 확인 전", tone: "pending" as const };
-        const runtimeReusable = verifiedRuntimeStatus !== null
-          && isRuntimeReusableForCredential(verifiedRuntimeStatus, currentCredentialVersion);
         const holdReleaseUnconfirmed = unresolvedProtectionHolds.includes(provider);
-        const protectionHold = protectionRequiresLogin(verifiedRuntimeStatus, holdReleaseUnconfirmed);
+        const status = accountStatus(account, verifiedRuntimeStatus, holdReleaseUnconfirmed);
         // The window row reports adapter-local telemetry only. A stale manager verification
         // verdict must not render an open reuse window as unusable.
         const runtimeLocalWindowOpen = verifiedRuntimeStatus !== null
@@ -252,78 +275,64 @@ export function ProviderAccountSettings({
         const isEditing = editing === provider || !account.configured;
         const draft = drafts[provider];
         const loginField = loginFieldContract(draft.loginMethod);
-        // 저장된 확인 이력은 현재 세션의 연결 여부를 보증하지 않는다. 운영사 보호가
-        // 재사용 가능한 세션 없이 진행 중이면 "로그인 성공" 이력은 우선순위를 잃고
-        // 보류 상태로 표시한다(상주 세션 패널과 동일한 판정).
-        const loginVerified = account.lastAuthStatus === "authenticated" && !protectionHold;
-        const statusTone = !account.configured || loginVerified ? "is-empty" : "is-warning";
         return (
           <section className="provider-account-card" key={provider} aria-labelledby={`provider-account-${provider}`}>
             <header>
-              <span className={`provider-chip ${provider === "SRT" ? "provider-srt" : "provider-korail"}`}>{providerLabels[provider]}</span>
-              <div>
-                <h3 id={`provider-account-${provider}`}>{providerLabels[provider]} 계정</h3>
-                <span className={`provider-account-status ${statusTone}`}>
-                  {loginVerified ? <CheckCircle weight="fill" aria-hidden="true" /> : <WarningCircle weight="fill" aria-hidden="true" />}
-                  {account.configured
-                    ? (protectionHold ? "운영사 보호 대기 · 로그인 확인 보류" : `마지막 확인: ${statusLabels[account.lastAuthStatus]}`)
-                    : "연결 안 됨"}
-                </span>
-              </div>
+              <h3 id={`provider-account-${provider}`}>
+                <span className={`provider-chip ${provider === "SRT" ? "provider-srt" : "provider-korail"}`}>
+                  {providerLabels[provider]}
+                </span> 계정
+              </h3>
+              <StatusPill status={status.tone}>{status.label}</StatusPill>
             </header>
             <div
-              className={`provider-runtime-status is-${runtimePresentation.tone}`}
+              className="provider-runtime-status"
               aria-live="polite"
             >
               <div className="provider-runtime-status-heading">
-                <span>상주 세션</span>
-                <strong>{runtimePresentation.label}</strong>
+                <span>서버 로그인</span>
+                <StatusPill status={runtimePresentation.tone}>{runtimePresentation.label}</StatusPill>
               </div>
-              {effectiveRuntimeLoadState === "unavailable" ? (
-                <p className="provider-runtime-status-details">
-                  {holdReleaseUnconfirmed ? (
-                    <>현재 상주 세션 상태를 확인할 수 없습니다. 관측된 운영사 보호 정지는 해제 확인 전까지 유지하며, 재사용 가능으로 판단하지 않습니다.</>
-                  ) : (
-                    <>현재 상주 세션 상태를 확인할 수 없습니다. 다시 조회될 때까지 재사용 가능으로 판단하지 않습니다.</>
-                  )}
-                </p>
-              ) : verifiedRuntimeStatus ? (
-                verifiedRuntimeStatus.protectionHalted && !runtimeReusable ? (
-                  <p className="provider-runtime-status-details">
-                    <span>
-                      {providerSubjects[provider]} 자동 로그인을 막아 이 운영사의 좌석 관측을 잠시 멈췄습니다.{" "}
-                      {formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)} 로그인되면 관측을 다시
-                      시작합니다.
-                    </span>
-                    <span>업데이트나 서비스 재시작 직후 다시 로그인할 때 생길 수 있으며, 간격을 두고 자동으로 다시 시도합니다.</span>
-                  </p>
+              <p className="provider-runtime-status-details">
+                {holdReleaseUnconfirmed && !verifiedRuntimeStatus ? (
+                  "운영사의 보호 조치가 풀렸는지 확인하지 못해 로그인 확인을 보류했습니다."
+                ) : effectiveRuntimeLoadState === "unavailable" ? (
+                  "서버의 로그인 상태를 확인하지 못했습니다. 기존 로그인으로 예매할 수 있는지 알 수 없습니다."
+                ) : verifiedRuntimeStatus?.protectionHalted ? (
+                  <>
+                    <span>{providerSubjects[provider]} 자동 로그인을 제한해 좌석 확인을 잠시 멈췄습니다. 로그인에 성공하면 좌석 확인을 재개합니다.</span>
+                    <span>{formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)}</span>
+                  </>
+                ) : verifiedRuntimeStatus?.nextLoginAttemptSeconds ? (
+                  <>
+                    <span>{loginWaitReason(verifiedRuntimeStatus.loginCooldownReason)}</span>
+                    <span>{formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)}</span>
+                  </>
+                ) : verifiedRuntimeStatus ? (
+                  <>
+                    <span>최근 로그인 확인: {formatRuntimeVerifiedAge(verifiedRuntimeStatus.lastVerifiedAgeSeconds)}</span>
+                    <span>{formatRuntimeLocalReuseWindow(
+                      verifiedRuntimeStatus.localReuseRemainingSeconds, runtimeLocalWindowOpen,
+                    )}</span>
+                  </>
+                ) : effectiveRuntimeLoadState === "loading" ? (
+                  "서버의 로그인 상태를 확인하고 있습니다."
+                ) : effectiveRuntimeLoadState === "ready" ? (
+                  "이 철도사의 로그인 상태를 알 수 없습니다."
                 ) : (
-                <p className="provider-runtime-status-details">
-                  <span>최근 재검증: {formatRuntimeVerifiedAge(verifiedRuntimeStatus.lastVerifiedAgeSeconds)}</span>
-                  <span>서버 로컬 재사용 창: {formatRuntimeLocalReuseWindow(
-                    verifiedRuntimeStatus.localReuseRemainingSeconds,
-                    runtimeLocalWindowOpen,
-                  )}</span>
-                </p>
-                )
-              ) : effectiveRuntimeLoadState === "loading" ? (
-                <p className="provider-runtime-status-details">상주 세션 상태를 확인하는 중입니다.</p>
-              ) : effectiveRuntimeLoadState === "ready" ? (
-                <p className="provider-runtime-status-details">이 운영사의 상주 세션 상태 정보가 없습니다.</p>
-              ) : (
-                <p className="provider-runtime-status-details">상주 세션 상태를 아직 확인하지 않았습니다.</p>
-              )}
+                  "서버의 로그인 상태를 아직 확인하지 않았습니다."
+                )}
+              </p>
             </div>
             {account.configured && !isEditing ? (
               <div className="provider-account-summary">
                 <div className="provider-account-summary-grid">
                   <div><span>로그인 방식</span><strong>{loginMethodLabels[account.loginMethod ?? "membership_number"]}</strong></div>
-                  <div><span>저장된 계정</span><strong>{account.maskedLoginId ?? "마스킹 정보 없음"}</strong></div>
+                  <div><span>저장된 계정</span><strong>{account.maskedLoginId ?? "아이디 표시 불가"}</strong></div>
                 </div>
-                <p>비밀번호는 암호화 저장되며 화면에 다시 표시하지 않습니다.</p>
                 <div className="provider-account-actions">
                   <button className="button button-outline" type="button" disabled={isPending} onClick={() => beginEdit(provider)}><Key aria-hidden="true" />로그인 정보 변경</button>
-                  <button className="button button-danger-outline" type="button" disabled={isPending} onClick={() => remove(provider)}><SignOut aria-hidden="true" />연결 해제</button>
+                  <button className="button button-ghost provider-account-delete" type="button" disabled={isPending} onClick={() => remove(provider)}><Trash aria-hidden="true" />저장한 로그인 정보 삭제</button>
                 </div>
               </div>
             ) : (
@@ -379,7 +388,7 @@ export function ProviderAccountSettings({
                     disabled={isPending}
                   />
                 </label>
-                <p>로그인 성공을 확인한 경우에만 암호화해 저장합니다. 카카오·애플·비회원 로그인은 지원하지 않습니다.</p>
+                <p>로그인에 성공하면 비밀번호를 암호화해 저장합니다. 저장한 비밀번호는 다시 표시하지 않습니다. 카카오·애플·비회원 로그인은 지원하지 않습니다.</p>
                 {errors[provider] ? <p className="provider-account-error" role="alert">{errors[provider]}</p> : null}
                 <div className="provider-account-actions">
                   {account.configured ? <button className="button button-ghost" type="button" disabled={isPending} onClick={() => setEditing(null)}>취소</button> : null}

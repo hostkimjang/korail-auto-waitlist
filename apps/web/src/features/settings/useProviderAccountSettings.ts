@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
+  ProviderLoginCooldownError,
   deleteProviderAccount,
   fetchProviderAccounts,
   saveProviderAccount,
@@ -17,6 +18,7 @@ import {
   demoProviderAccounts,
   demoProviderRuntimeStatuses,
 } from "../../fixtures/demoData";
+import { accountSaveWaitMessage } from "./providerLoginWait";
 import type { ProviderRuntimeStatusLoadState } from "./providerRuntimeStatus";
 
 export type ProviderAccountsLoader = () => Promise<ReadonlyArray<ProviderAccount>>;
@@ -301,12 +303,21 @@ export function useProviderAccountSettings({
       });
       pushToast(`${provider} 철도 계정을 저장했습니다.`);
     } catch (reason: unknown) {
+      if (reason instanceof ProviderLoginCooldownError) {
+        const runtime = runtimeStatusLoadState === "ready"
+          ? runtimeStatuses.find((item) => item.provider === provider)
+          : undefined;
+        const message = accountSaveWaitMessage(reason.retryAfterSeconds, runtime, Date.parse(now()));
+        pushToast(message);
+        throw new Error(message);
+      }
       pushToast(errorMessage(reason, "철도 계정을 저장하지 못했습니다."));
       throw reason;
     } finally {
       setPendingProvider(null);
     }
-  }, [demo, invalidateRuntimeStatuses, now, persistAccount, pushToast, refreshRuntimeStatuses]);
+  }, [demo, invalidateRuntimeStatuses, now, persistAccount, pushToast, refreshRuntimeStatuses,
+    runtimeStatuses, runtimeStatusLoadState]);
 
   const deleteAccount = useCallback(async (provider: RailProvider): Promise<void> => {
     setPendingProvider(provider);
@@ -327,9 +338,9 @@ export function useProviderAccountSettings({
       void refreshRuntimeStatuses().catch(() => {
         // The disconnected account remains valid while runtime reuse stays fail-closed.
       });
-      pushToast(`${provider} 철도 계정 연결을 해제했습니다.`);
+      pushToast(`저장한 ${provider} 로그인 정보를 삭제했습니다.`);
     } catch (reason: unknown) {
-      pushToast(errorMessage(reason, "철도 계정 연결을 해제하지 못했습니다."));
+      pushToast(errorMessage(reason, "저장한 로그인 정보를 삭제하지 못했습니다."));
       throw reason;
     } finally {
       setPendingProvider(null);

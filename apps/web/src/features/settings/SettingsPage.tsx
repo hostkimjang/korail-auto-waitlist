@@ -147,7 +147,7 @@ export function SettingsPage({
             <>
               <div className="panel-heading">
                 <h2>철도 계정</h2>
-                <p>새 좌석 가용성 에피소드마다 결제 직전까지 자동 예매할 계정을 연결합니다. 자동 결제는 하지 않습니다.</p>
+                <p>자동 예매에 쓸 철도 계정을 연결하세요. 빈자리가 새로 생길 때마다 결제 직전까지 한 번씩 예매를 시도합니다. 결제는 직접 해 주세요.</p>
               </div>
               <ProviderAccountSettings
                 accounts={providerAccounts}

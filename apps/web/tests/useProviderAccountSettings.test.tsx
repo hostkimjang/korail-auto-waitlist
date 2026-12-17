@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ProviderLoginCooldownError } from "../src/api/providerAccounts";
 import type {
   ProviderAccount,
   ProviderAccountCredentialInput,
@@ -480,6 +481,36 @@ describe("useProviderAccountSettings", () => {
     expect(pushToast).toHaveBeenLastCalledWith("SRT 철도 계정을 저장했습니다.");
   });
 
+  it.each([
+    ["KORAIL", "43200", "철도사 사이트에서 접속을 제한했습니다.", "약 12시간", "12월 18일 오전 7:14"],
+    ["KORAIL", "90", "로그인 재시도를 기다리고 있습니다.", "약 2분", "12월 17일 오후 7:16"],
+    ["SRT", "43200", "로그인 재시도를 기다리고 있습니다.", "약 12시간", "12월 18일 오전 7:14"],
+    ["SRT", null, "로그인 재시도를 기다리고 있습니다.", "다시 시도할 시각을 확인할 수 없습니다", null],
+  ] as const)("explains blocked saves for %s (Retry-After %s) without resubmitting", async (provider, header, why, wait, when) => {
+    const dependencies = testDependencies();
+    dependencies.now.mockReturnValue("2026-12-17T10:14:00Z");
+    dependencies.loadAccounts.mockResolvedValue([account(provider)]);
+    dependencies.loadRuntimeStatuses.mockResolvedValue([runtimeStatus("KORAIL", {
+      state: "cold", locallyReusable: false, nextLoginAttemptSeconds: 43_200,
+      loginCooldownReason: "provider_access_restricted",
+    })]);
+    dependencies.persistAccount.mockRejectedValue(new ProviderLoginCooldownError(header));
+    const { result, pushToast } = renderController(dependencies);
+    await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("ready"));
+    await act(async () => {
+      await expect(result.current.saveAccount(provider, credentialInput)).rejects.toThrow(why);
+    });
+    const message = pushToast.mock.lastCall?.[0];
+    expect(message).toContain(wait);
+    expect(message).toContain("로그인을 확인하지 않았고 계정도 저장하지 않았습니다");
+    if (when) expect(message).toContain(`한국 시간으로 ${when} 이후`);
+    else expect(message).not.toContain("한국 시간");
+    if (provider === "SRT") expect(message).not.toContain("접속을 제한했습니다");
+    expect(dependencies.persistAccount).toHaveBeenCalledOnce();
+    expect(result.current.accounts).toEqual([account(provider)]);
+    expect(result.current.pendingProvider).toBeNull();
+  });
+
   it("rethrows a live save failure and always clears pending state", async () => {
     const dependencies = testDependencies();
     dependencies.persistAccount.mockRejectedValue("malformed failure");
@@ -530,7 +561,7 @@ describe("useProviderAccountSettings", () => {
     expect(result.current.accounts[0]?.loginMethod).toBe("email");
     expect(result.current.pendingProvider).toBeNull();
     expect(dependencies.loadRuntimeStatuses).toHaveBeenCalledOnce();
-    expect(pushToast).toHaveBeenLastCalledWith("KORAIL 철도 계정 연결을 해제했습니다.");
+    expect(pushToast).toHaveBeenLastCalledWith("저장한 KORAIL 로그인 정보를 삭제했습니다.");
   });
 
   it("deletes a demo account locally without calling provider APIs", async () => {

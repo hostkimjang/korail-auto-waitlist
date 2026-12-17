@@ -307,7 +307,7 @@ describe("notification channel settings", () => {
       checked: false,
       switchDisabled: false,
       hasTest: false,
-      detail: "이 기기 구독 확인 중… · 전체 활성 기기 1대",
+      detail: "이 기기 연결 확인 중… · 알림을 켠 기기 1대",
     },
     {
       name: "unsupported disables setup",
@@ -315,7 +315,7 @@ describe("notification channel settings", () => {
       checked: false,
       switchDisabled: true,
       hasTest: false,
-      detail: "이 브라우저는 OS 알림을 지원하지 않음 · 전체 활성 기기 1대",
+      detail: "이 브라우저에서는 OS 알림을 받을 수 없습니다 · 알림을 켠 기기 1대",
     },
     {
       name: "insecure disables setup",
@@ -323,7 +323,7 @@ describe("notification channel settings", () => {
       checked: false,
       switchDisabled: true,
       hasTest: false,
-      detail: "HTTPS 또는 localhost 접속 필요 · 전체 활성 기기 1대",
+      detail: "HTTPS 또는 localhost로 접속해 주세요 · 알림을 켠 기기 1대",
     },
     {
       name: "denied is fail-closed",
@@ -331,7 +331,7 @@ describe("notification channel settings", () => {
       checked: false,
       switchDisabled: false,
       hasTest: false,
-      detail: "브라우저 사이트 설정에서 알림 권한이 차단됨 · 전체 활성 기기 1대",
+      detail: "브라우저에서 이 사이트의 알림을 차단했습니다 · 알림을 켠 기기 1대",
     },
     {
       name: "subscribed is ready",
@@ -343,7 +343,7 @@ describe("notification channel settings", () => {
       checked: true,
       switchDisabled: false,
       hasTest: true,
-      detail: "이 기기 사용 중 · 전체 활성 기기 1대",
+      detail: "이 기기 알림 켜짐 · 알림을 켠 기기 1대",
     },
   ])("renders Web Push state: $name", ({
     state,
@@ -371,7 +371,7 @@ describe("notification channel settings", () => {
     }))).toBe(hasTest);
     expect(screen.getByText(detail)).toBeTruthy();
     expect(within(toggle.closest(".setting-row") as HTMLElement)
-      .getByText(/기기·브라우저마다 한 번씩 연결/)).toBeTruthy();
+      .getByText(/기기와 브라우저마다 한 번씩 연결/)).toBeTruthy();
   });
 
   it("shows other active devices without treating them as this device", () => {
@@ -390,7 +390,7 @@ describe("notification channel settings", () => {
       }),
     });
 
-    expect(screen.getByText("이 기기는 서버에 연결되지 않음 · 전체 활성 기기 2대"))
+    expect(screen.getByText("이 기기는 서버에 연결되지 않았습니다 · 알림을 켠 기기 2대"))
       .toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "OS 알림 켜기" })).toBeTruthy();
   });

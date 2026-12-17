@@ -60,13 +60,13 @@ function unavailableReason(
     // pending watch work (수요 소멸) `next_login_attempt_seconds` stays absent, so the
     // promise "곧 자동으로 다시 로그인합니다" would be false. State the recovery route
     // from explicit confirmation instead.
-    const scheduled = held.some((provider) => (
-      runtimeStatuses.find((item) => item.provider === provider)?.nextLoginAttemptSeconds != null
-    ));
-    const retryNote = scheduled
-      ? "서버에 예약된 다음 로그인 시도가 있어 자동으로 다시 로그인하려 합니다."
-      : "서버에 예약된 자동 로그인 시도가 없어 자동 재로그인이 예약되지 않았습니다.";
-    return `${held.join(" · ")} 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다. ${retryNote} 보호 해제는 설정 > 철도 계정에서 로그인 확인 저장을 마쳐 명시적으로 확인한 뒤 이 옵션을 다시 고르세요.`;
+    const heldStatuses = held.map((provider) => runtimeStatuses.find((item) => item.provider === provider));
+    const retryNote = heldStatuses.some((item) => item?.nextLoginAttemptSeconds)
+      ? "자동 로그인 재시도가 예정돼 있습니다."
+      : heldStatuses.includes(undefined)
+        ? "자동 로그인 일정을 확인할 수 없습니다."
+        : "현재 자동 로그인 일정이 없습니다.";
+    return `${held.join(" · ")} 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다. ${retryNote} 설정 > 철도 계정에서 ‘로그인 확인 후 저장’을 누르세요. 보호 조치가 풀리면 이 옵션을 다시 선택하세요.`;
   }
   return `${providersNeedingAccountLogin(selectedProviders, accounts, runtimeStatuses, unresolvedHolds).join(" · ")} 계정 로그인을 확인해야 이 옵션을 사용할 수 있습니다.`;
 }
@@ -111,7 +111,7 @@ export function ReservationPolicyControl({
         onClick={() => onChange("reserve_once_before_payment")}
       >
         <CreditCard aria-hidden="true" />
-        <span><strong>좌석 재발견마다 자동 예매</strong><small>새 좌석 가용성 에피소드마다 예매하고 결제 전에 멈춥니다. 같은 에피소드에서는 중복 요청하지 않습니다.</small></span>
+        <span><strong>좌석 재발견마다 자동 예매</strong><small>빈자리가 새로 생길 때마다 한 번만 예매를 시도하고 결제 전에 멈춥니다. 자리가 계속 남아 있어도 중복으로 요청하지 않습니다.</small></span>
         {automaticSelected ? <CheckCircle weight="fill" aria-hidden="true" /> : null}
       </button>
       {canReserve ? (

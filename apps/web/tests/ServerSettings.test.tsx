@@ -64,7 +64,7 @@ describe("server settings", () => {
     expect((reservations.getByRole("switch", { name: "SRT 자동 예매" }) as HTMLInputElement).checked).toBe(true);
 
     const timetableKey = within(screen.getByRole("group", { name: "열차 시간표 인증키" }));
-    expect(timetableKey.getByText("설정됨")).toBeTruthy();
+    expect(timetableKey.getByText("설정됨").closest(".status-pill")).toBeTruthy();
     const keyInput = timetableKey.getByLabelText("새 인증키로 바꾸기") as HTMLInputElement;
     expect(keyInput.type).toBe("password");
     expect(keyInput.value).toBe("");

@@ -237,7 +237,7 @@ export function useWatchMutations({
       }
       if (updated) commitWatches((items) => replaceWatch(items, id, updated));
       pushToast(reservationPolicy === "reserve_once_before_payment"
-        ? "좌석 재발견마다 자동 예매하도록 변경했습니다. 같은 좌석 가용성 에피소드에서는 중복 요청하지 않으며 결제는 직접 진행합니다."
+        ? "자동 예매를 켰습니다. 빈자리가 새로 생길 때마다 한 번만 예매를 시도합니다. 결제는 직접 해 주세요."
         : "자동 예매를 끄고 좌석 감시와 알림만 유지합니다.");
     } catch (error: unknown) {
       pushToast(errorMessage(error, "대기 실행 방식을 변경하지 못했습니다."));

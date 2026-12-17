@@ -42,6 +42,11 @@ describe("settings page", () => {
     expect(Settings).toBe(SettingsPage);
   });
 
+  it("explains the per-opening attempt and manual payment on rail accounts", () => {
+    render(<SettingsPage {...settingsPageProps({ initialSection: "rail-accounts" })} />);
+    expect(screen.getByText(/빈자리가 새로 생길 때마다.*한 번.*결제는 직접/)).toBeTruthy();
+  });
+
   it("opens on notification settings with the accessible settings navigation", () => {
     render(<SettingsPage {...settingsPageProps()} />);
 

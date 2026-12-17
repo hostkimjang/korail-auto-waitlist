@@ -53,6 +53,7 @@ describe("provider runtime API boundary", () => {
         // APIs before 1.5.0 omit the protection wait fields.
         protectionHalted: false,
         nextLoginAttemptSeconds: null,
+        loginCooldownReason: null,
       },
       {
         provider: "SRT",
@@ -66,8 +67,29 @@ describe("provider runtime API boundary", () => {
         prewarmOutcome: null,
         protectionHalted: true,
         nextLoginAttemptSeconds: 1500.5,
+        loginCooldownReason: null,
       },
     ]);
+  });
+
+  it.each([
+    ["provider_cooldown", "provider_access_restricted", 1800, "provider_access_restricted"],
+    ["provider_cooldown", "provider_unavailable", 1800, "provider_unavailable"],
+    ["provider_cooldown", "cooldown_store_unavailable", 1800, "cooldown_store_unavailable"],
+    ["provider_cooldown", "unrecognized", 1800, null],
+    ["provider_cooldown", "provider_access_restricted", 0, null],
+    ["prewarm_backoff", "provider_access_restricted", 1800, null],
+  ] as const)("keeps only an active, known cooldown reason: %s %s %s", (gate, reason, seconds, expected) => {
+    const [status] = mapProviderRuntimeStatuses([
+      {
+        ...runtimeStatusDto,
+        next_login_attempt_seconds: seconds,
+        login_gate: { gate, reason, remaining_seconds: seconds, provider_call_id: "not-for-display" },
+      },
+      { ...runtimeStatusDto, provider: "srt" },
+    ]);
+    expect(status?.loginCooldownReason).toBe(expected);
+    expect(JSON.stringify(status)).not.toContain("not-for-display");
   });
 
   it("rejects malformed protection wait fields", () => {

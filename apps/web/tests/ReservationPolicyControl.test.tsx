@@ -136,9 +136,9 @@ describe("reservation policy control", () => {
     expect(automaticButton.disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
     // A scheduled retry exists in this fixture, so the retry note may say so…
-    expect(screen.getByText(/예약된 다음 로그인 시도가 있어 자동으로 다시 로그인하려 합니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 로그인 재시도가 예정돼 있습니다/)).toBeTruthy();
     // …but the release always comes from explicit confirmation, never a blind retry promise.
-    expect(screen.getByText(/명시적으로 확인한 뒤 이 옵션을 다시 고르세요/)).toBeTruthy();
+    expect(screen.getByText(/보호 조치가 풀리면 이 옵션을 다시 선택하세요/)).toBeTruthy();
     expect(screen.queryByText(/계정 로그인을 확인/)).toBeNull();
   });
 
@@ -155,8 +155,8 @@ describe("reservation policy control", () => {
     const automaticButton = screen.getByRole("button", { name: /자동 예매/ });
     if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
     expect(automaticButton.disabled).toBe(true);
-    expect(screen.getByText(/서버에 예약된 자동 로그인 시도가 없어 자동 재로그인이 예약되지 않았습니다/)).toBeTruthy();
-    expect(screen.getByText(/로그인 확인 저장을 마쳐 명시적으로 확인한 뒤/)).toBeTruthy();
+    expect(screen.getByText(/현재 자동 로그인 일정이 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/‘로그인 확인 후 저장’을/)).toBeTruthy();
     // The unconditional "서버가 잠시 뒤 자동으로 다시 로그인하며" promise is gone.
     expect(screen.queryByText(/잠시 뒤 자동으로 다시 로그인/)).toBeNull();
   });
@@ -177,7 +177,7 @@ describe("reservation policy control", () => {
     expect(automaticButton.disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
     // Statuses are gone with the failed poll, so no retry-schedule claim is made.
-    expect(screen.getByText(/자동 재로그인이 예약되지 않았습니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 로그인 일정을 확인할 수 없습니다/)).toBeTruthy();
   });
 
   it("defaults to notifications while the installation switch is off or unknown", () => {
@@ -247,8 +247,8 @@ describe("reservation policy control", () => {
 
     await user.click(screen.getByRole("button", { name: /자동 예매/ }));
     expect(onChange).toHaveBeenCalledWith("reserve_once_before_payment");
-    expect(screen.getByText(/새 좌석 가용성 에피소드마다 예매/)).toBeTruthy();
-    expect(screen.getByText(/같은 에피소드에서는 중복 요청하지 않습니다/)).toBeTruthy();
+    expect(screen.getByText(/빈자리가 새로 생길 때마다 한 번만 예매/)).toBeTruthy();
+    expect(screen.getByText(/자리가 계속 남아 있어도 중복으로 요청하지 않습니다/)).toBeTruthy();
     expect(screen.getByText(/공식 플랫폼에서 직접 결제하세요/)).toBeTruthy();
     expect(screen.getByText(/자동 예매 재시도에는 사용자 확인이 필요합니다/)).toBeTruthy();
   });

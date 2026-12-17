@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 
+import { StatusPill } from "../../shared/ui/StatusPill";
 import type { AvailableSystemSettings } from "../../api/systemSettings";
 import {
   ANDROID_APP_LINK_EVIDENCE,
@@ -196,8 +197,8 @@ export function ServerSettingsFieldsForm({ snapshot, busy, onSubmit }: ServerSet
       <fieldset className="server-settings-group" disabled={busy}>
         <legend>자동 예매</legend>
         <p id={reservationHelpId} className="server-settings-help">
-          켜면 '좌석 재발견마다 자동 예매'를 고른 대기가 좌석을 찾았을 때 저장한 철도 계정으로 결제 직전까지
-          예매합니다. 결제는 하지 않습니다.
+          ‘좌석 재발견마다 자동 예매’를 선택한 대기에만 적용됩니다. 빈자리가 새로 생길 때마다 저장한 철도 계정으로
+          결제 직전까지 한 번씩 예매를 시도합니다. 결제는 직접 해 주세요.
         </p>
         <SettingSwitch
           id={`${id}-korail-reservation`}
@@ -221,7 +222,9 @@ export function ServerSettingsFieldsForm({ snapshot, busy, onSubmit }: ServerSet
           공공데이터포털 열차정보 인증키입니다. 저장한 키는 화면에 다시 표시하지 않습니다.
         </p>
         <p className="server-settings-secret-state">
-          현재 상태 <strong>{secretConfigured ? "설정됨" : "없음"}</strong>
+          인증키 <StatusPill status={secretConfigured ? "ready" : "neutral"}>
+            {secretConfigured ? "설정됨" : "미설정"}
+          </StatusPill>
         </p>
         {draft.secret.action === "clear" ? (
           <div className="server-settings-staged">

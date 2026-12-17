@@ -111,6 +111,27 @@ describe("provider accounts API", () => {
     expect(deleteInit.method).toBe("DELETE");
   });
 
+  it.each([
+    ["43200", 43200], ["86400", 86400], ["1", 1], [null, null], ["0", null],
+    ["-1", null], ["1.5", null], ["1e3", null], ["86401", null], ["invalid", null],
+  ] as const)("reads only valid save cooldown seconds: %s", async (header, expected) => {
+    const response = Response.json({ detail: "철도사 재시도 대기 중입니다. 로그인 확인과 계정 저장을 실행하지 않았습니다." }, {
+      status: 503, headers: header === null ? {} : { "Retry-After": header },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+    await expect(saveProviderAccount("KORAIL", {
+      loginMethod: "email", loginId: "fixture@example.com", password: "",
+    })).rejects.toMatchObject({ retryAfterSeconds: expected });
+  });
+
+  it("does not turn other login failures into a site restriction", async () => {
+    const detail = "철도사 로그인 확인 응답을 받지 못했습니다. 계정은 저장되지 않았습니다.";
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail }, { status: 503 })));
+    await expect(saveProviderAccount("SRT", {
+      loginMethod: "phone", loginId: "fixture", password: "",
+    })).rejects.toThrow(detail);
+  });
+
   it("explains a stale server route instead of exposing the raw Not Found detail", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
       detail: "Not Found",

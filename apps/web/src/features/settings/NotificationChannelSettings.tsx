@@ -282,25 +282,25 @@ export function NotificationChannelSettings({
               && (browserPushState.support === "checking" || webPushReady),
             )
             : Boolean(channel?.enabled);
-          const webPushDetail = browserPushState.support === "checking"
-            ? `이 기기 구독 확인 중… · 전체 활성 기기 ${activeWebPushDeviceCount}대`
+          const deviceStatus = browserPushState.support === "checking"
+            ? "이 기기 연결 확인 중…"
             : browserPushState.support === "unsupported"
-            ? `이 브라우저는 OS 알림을 지원하지 않음 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-            : browserPushState.support === "insecure"
-              ? `HTTPS 또는 localhost 접속 필요 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-              : browserPushState.permission === "denied"
-                ? `브라우저 사이트 설정에서 알림 권한이 차단됨 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-                : channel?.enabled && webPushReady
-                  ? `이 기기 사용 중 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-                  : channel
-                    ? `이 기기 꺼짐 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-                    : browserPushState.subscribed
-                      ? `이 기기는 서버에 연결되지 않음 · 전체 활성 기기 ${activeWebPushDeviceCount}대`
-                      : `이 기기 연결 안 됨 · 전체 활성 기기 ${activeWebPushDeviceCount}대`;
+              ? "이 브라우저에서는 OS 알림을 받을 수 없습니다"
+              : browserPushState.support === "insecure"
+                ? "HTTPS 또는 localhost로 접속해 주세요"
+                : browserPushState.permission === "denied"
+                  ? "브라우저에서 이 사이트의 알림을 차단했습니다"
+                  : channel?.enabled && webPushReady
+                    ? "이 기기 알림 켜짐"
+                    : channel
+                      ? "이 기기 알림 꺼짐"
+                      : browserPushState.subscribed
+                        ? "이 기기는 서버에 연결되지 않았습니다"
+                        : "이 기기 연결 안 됨";
           const detail = isPending
             ? "처리 중…"
             : isWebPush
-              ? webPushDetail
+              ? `${deviceStatus} · 알림을 켠 기기 ${activeWebPushDeviceCount}대`
               : channel
                 ? `${channel.name} · ${channel.enabled ? "사용 중" : "꺼짐"}`
                 : helper;
@@ -312,9 +312,9 @@ export function NotificationChannelSettings({
                 <span>{detail}</span>
                 {isWebPush && (
                   <small className="setting-row-note">
-                    기기·브라우저마다 한 번씩 연결하면 Chrome·Edge·설치한 PWA에 함께
-                    전달됩니다. 이 스위치는 다른 기기를 건드리지 않고 현재 기기만 켜거나
-                    끕니다. iOS·iPadOS 16.4 이상은 홈 화면에 설치한 PWA에서 지원됩니다.
+                    Chrome, Edge, 설치한 앱(PWA)에서 알림을 받으려면 기기와 브라우저마다 한 번씩 연결하세요.
+                    이 스위치로는 현재 기기의 알림만 켜거나 끌 수 있습니다.
+                    iOS·iPadOS 16.4 이상에서는 홈 화면에 설치한 앱에서 알림을 받을 수 있습니다.
                   </small>
                 )}
               </div>

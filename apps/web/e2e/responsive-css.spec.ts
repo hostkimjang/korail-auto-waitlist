@@ -145,7 +145,7 @@ function observeBrowser(page: Page): BrowserTelemetry {
   return telemetry;
 }
 
-async function installMockApi(page: Page, telemetry: BrowserTelemetry): Promise<void> {
+async function installMockApi(page: Page, telemetry: BrowserTelemetry, loginWaitSeconds?: number): Promise<void> {
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const requestUrl = new URL(request.url());
@@ -190,14 +190,18 @@ async function installMockApi(page: Page, telemetry: BrowserTelemetry): Promise<
       await json(route, [
         {
           provider: "KORAIL",
-          state: "ready",
-          credential_generation: "3",
-          created_age_seconds: 120,
-          last_verified_age_seconds: 60,
-          last_used_age_seconds: 10,
-          local_reuse_remaining_seconds: 240,
-          locally_reusable: true,
-          prewarm_outcome: "authenticated",
+          state: loginWaitSeconds ? "cold" : "ready",
+          credential_generation: loginWaitSeconds ? null : "3",
+          created_age_seconds: loginWaitSeconds ? null : 120,
+          last_verified_age_seconds: loginWaitSeconds ? null : 60,
+          last_used_age_seconds: loginWaitSeconds ? null : 10,
+          local_reuse_remaining_seconds: loginWaitSeconds ? null : 240,
+          locally_reusable: !loginWaitSeconds,
+          prewarm_outcome: loginWaitSeconds ? "not_checked" : "authenticated",
+          next_login_attempt_seconds: loginWaitSeconds,
+          login_gate: loginWaitSeconds ? {
+            gate: "provider_cooldown", reason: "provider_access_restricted", remaining_seconds: loginWaitSeconds,
+          } : null,
         },
         {
           provider: "SRT",
@@ -476,9 +480,12 @@ async function expectProviderAccountWithinBounds(page: Page, viewport: ViewportC
     .getByRole("button", { name: "철도 계정" })
     .click();
   const card = page.getByRole("region", { name: "KORAIL 계정" });
-  const history = card.getByText("마지막 확인: 로그인 성공");
-  await expect(history).toBeVisible();
-  await expectWithinViewport(history, viewport.width, "saved login history");
+  const badge = card.getByText("로그인 확인됨", { exact: true });
+  await expect(badge).toBeVisible();
+  await expectWithinViewport(badge, viewport.width, "verified account badge");
+  const remove = card.getByRole("button", { name: "저장한 로그인 정보 삭제" });
+  await expectVisibleActionTarget(remove, "delete saved login");
+  await expectWithinViewport(remove, viewport.width, "delete saved login");
   await expectWithinViewport(card, viewport.width, "provider account card");
   await expect(card.getByText("재사용 가능", { exact: true })).toBeVisible();
   const edit = card.getByRole("button", { name: "로그인 정보 변경" });
@@ -746,6 +753,46 @@ async function expectMobileReadingOrder(page: Page, viewportHeight: number): Pro
     }
   }
 }
+
+test("320px account save explains a site hold and the Korean retry time without resubmitting", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.clock.setFixedTime(new Date("2026-12-17T10:14:00Z"));
+  const telemetry = observeBrowser(page);
+  await installMockApi(page, telemetry, 43_200);
+  let submissions = 0;
+  await page.route("**/api/v1/provider-accounts/korail", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    submissions += 1;
+    await route.fulfill({
+      status: 503,
+      headers: { "Retry-After": "43200", "Cache-Control": "no-store" },
+      json: { detail: "철도사 재시도 대기 중입니다. 로그인 확인과 계정 저장을 실행하지 않았습니다." },
+    });
+  });
+  await page.goto("/");
+  await page.locator(".bottom-nav .bottom-item").filter({ hasText: "설정" }).click();
+  await page.getByRole("navigation", { name: "설정 메뉴" }).getByRole("button", { name: "철도 계정" }).click();
+  const card = page.getByRole("region", { name: "KORAIL 계정" });
+  await expect(card.getByText("재시도 대기", { exact: true })).toBeVisible();
+  await card.getByRole("button", { name: "로그인 정보 변경" }).press("Enter");
+  const id = card.getByRole("textbox", { name: "회원번호" });
+  const password = card.getByLabel("비밀번호", { exact: true });
+  await id.fill("1234567890");
+  await password.fill("fixture");
+  await card.getByRole("button", { name: "로그인 확인 후 저장" }).press("Enter");
+  const alert = card.getByRole("alert");
+  await expect(alert).toContainText("철도사 사이트에서 접속을 제한했습니다.");
+  await expect(alert).toContainText("약 12시간");
+  await expect(alert).toContainText("12월 18일 오전 7:14");
+  await expect(alert).toContainText("한국 시간");
+  await expectWithinViewport(alert, 320, "login wait alert");
+  await expectWithinViewport(card, 320, "account editor");
+  await expect(id).toHaveValue("1234567890");
+  await expect(password).toHaveValue("");
+  expect(submissions).toBe(1);
+  expect(telemetry.unhandledApiRequests).toEqual([]);
+  expect(telemetry.pageErrors).toEqual([]);
+});
 
 for (const viewport of viewportCases) {
   test(`${viewport.name} keeps the active-watch home layout within bounds`, async ({ page }) => {

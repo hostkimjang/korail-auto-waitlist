@@ -8,7 +8,13 @@ export type ProviderRuntimeState =
   | "auth_required"
   | "blocked";
 
+export type LoginCooldownReason =
+  | "provider_access_restricted"
+  | "provider_unavailable"
+  | "cooldown_store_unavailable";
+
 export interface ProviderRuntimeStatus {
+  loginCooldownReason?: LoginCooldownReason | null;
   provider: RailProvider;
   state: ProviderRuntimeState;
   credentialGeneration: string | null;
@@ -68,6 +74,14 @@ function normalizeProvider(value: unknown): RailProvider | null {
   return provider === "KORAIL" ? "KORAIL" : "SRT";
 }
 
+function cooldownReason(gate: unknown): LoginCooldownReason | null {
+  if (!isRecord(gate) || gate.gate !== "provider_cooldown"
+    || !isNullableNonNegativeNumber(gate.remaining_seconds) || !gate.remaining_seconds) return null;
+  const reason = gate.reason;
+  return reason === "provider_access_restricted" || reason === "provider_unavailable"
+    || reason === "cooldown_store_unavailable" ? reason : null;
+}
+
 export function mapProviderRuntimeStatus(value: unknown): ProviderRuntimeStatus {
   if (!isRecord(value)) {
     throw new Error("상주 세션 상태 응답 형식을 확인할 수 없습니다.");
@@ -113,6 +127,7 @@ export function mapProviderRuntimeStatus(value: unknown): ProviderRuntimeStatus 
     prewarmOutcome,
     protectionHalted,
     nextLoginAttemptSeconds,
+    loginCooldownReason: nextLoginAttemptSeconds ? cooldownReason(value.login_gate) : null,
   };
 }
 

@@ -170,11 +170,11 @@ describe("SystemStatusDashboard", () => {
       />,
     );
 
-    expect(await screen.findByRole("heading", { name: "좌석 조회 제공원 상태" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "좌석 조회 경로별 상태" })).toBeTruthy();
     expect(screen.getByText("KORAIL 브라우저 좌석 조회")).toBeTruthy();
-    expect(screen.getByText("공식 조회 제한 · 남은 1분 30초")).toBeTruthy();
+    expect(screen.getByText("공식 조회 제한 · 1분 30초 남음")).toBeTruthy();
     expect(screen.getByText("조회 대기 중")).toBeTruthy();
-    expect(screen.getByText("별도 조회 대기 기준")).toBeTruthy();
+    expect(screen.getByText("조회 경로마다 대기 시간이 다릅니다")).toBeTruthy();
     expect(screen.getByText("SRT 실시간 좌석 조회")).toBeTruthy();
     expect(screen.getByText("현재 제한 기록 없음")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "운영사 요청 상태" })).toBeTruthy();

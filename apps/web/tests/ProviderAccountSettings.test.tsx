@@ -6,6 +6,29 @@ import type { ProviderRuntimeStatus } from "../src/api/providerRuntime";
 import { ProviderAccountSettings } from "../src/features/settings/ProviderAccountSettings";
 
 describe("rail provider account settings", () => {
+  it.each([
+    ["not_checked", true, "로그인 미확인"], ["authenticated", true, "이전 로그인 성공"],
+    ["auth_required", true, "로그인 정보 확인 필요"], ["failed", true, "로그인 확인 실패"],
+    ["provider_blocked", true, "철도사 로그인 제한"], ["authenticated", false, "계정 사용 중지"],
+  ] as const)("labels saved %s (enabled %s) and unlinked cards consistently", (lastAuthStatus, enabled, label) => {
+    render(<ProviderAccountSettings accounts={[{
+      provider: "KORAIL", configured: true, enabled, lastAuthStatus, loginMethod: "phone",
+      maskedLoginId: null, credentialVersion: 1, lastAuthenticatedAt: null, updatedAt: null,
+    }]} onSave={vi.fn()} onDelete={vi.fn()} />);
+    for (const [provider, text] of [["KORAIL", label], ["SRT", "연결 안 됨"]] as const) {
+      const region = screen.getByRole("region", { name: `${provider} 계정` });
+      const header = region.querySelector("header");
+      expect(header?.textContent?.split(provider)).toHaveLength(2);
+      expect(within(region).getByText(text).closest(".status-pill")
+        ?.querySelector('.status-dot[aria-hidden="true"]')).toBeTruthy();
+      expect(within(region).getByText("서버 로그인")).toBeTruthy();
+    }
+    const saved = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(saved.queryByText(/비밀번호/)).toBeNull();
+    expect(saved.getByRole("button", { name: "저장한 로그인 정보 삭제" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "SRT 계정" })).getByText(/저장한 비밀번호는 다시 표시하지 않습니다/)).toBeTruthy();
+  });
+
   it.each(["KORAIL", "SRT"] as const)(
     "%s separates saved login history from expired, missing and reusable sessions",
     (provider) => {
@@ -38,14 +61,14 @@ describe("rail provider account settings", () => {
         <ProviderAccountSettings {...props} runtimeStatuses={[runtime]} />,
       );
       const card = within(screen.getByRole("region", { name: `${provider} 계정` }));
-      const history = card.getByText("마지막 확인: 로그인 성공");
-      expect(history.classList.contains("is-ready")).toBe(false);
+      const history = card.getByText("이전 로그인 성공");
+      expect(history.closest(".status-ready")).toBeNull();
       expect(card.queryByText("로그인 확인됨")).toBeNull();
-      expect(card.getByText("재검증 예정")).toBeTruthy();
-      expect(card.getByText(/서버 로컬 재사용 창: 사용 불가/)).toBeTruthy();
+      expect(card.getByText("재확인 필요")).toBeTruthy();
+      expect(card.getByText(/서버에 유지 중인 로그인이 없습니다/)).toBeTruthy();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[]} />);
-      expect(card.getByText("마지막 확인: 로그인 성공")).toBeTruthy();
+      expect(card.getByText("이전 로그인 성공")).toBeTruthy();
       expect(card.queryByText("재사용 가능")).toBeNull();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
@@ -56,7 +79,7 @@ describe("rail provider account settings", () => {
         localReuseRemainingSeconds: 120,
         prewarmOutcome: "authenticated",
       }]} />);
-      expect(card.getByText("마지막 확인: 로그인 성공")).toBeTruthy();
+      expect(card.getByText("로그인 확인됨").closest(".status-ready")).toBeTruthy();
       expect(card.getByText("재사용 가능")).toBeTruthy();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
@@ -70,7 +93,7 @@ describe("rail provider account settings", () => {
       }]} />);
       expect(card.getByText("계정 변경 후 재확인")).toBeTruthy();
       expect(card.queryByText("재사용 가능")).toBeNull();
-      expect(card.getByText(/서버 로컬 재사용 창: 사용 불가/)).toBeTruthy();
+      expect(card.getByText(/서버에 유지 중인 로그인이 없습니다/)).toBeTruthy();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
         ...runtime,
@@ -83,8 +106,8 @@ describe("rail provider account settings", () => {
       // 12-01 incident regression: a stale verification verdict keeps the recheck label
       // but the still-open local reuse window must stay truthfully readable.
       expect(card.getByText("세션 재확인 필요")).toBeTruthy();
-      expect(card.getByText(/서버 로컬 재사용 창: 약 23분 남음/)).toBeTruthy();
-      expect(card.queryByText(/서버 로컬 재사용 창: 사용 불가/)).toBeNull();
+      expect(card.getByText(/서버 로그인 유지 시간: 약 23분 남음/)).toBeTruthy();
+      expect(card.queryByText(/서버에 유지 중인 로그인이 없습니다/)).toBeNull();
 
       rerender(<ProviderAccountSettings
         {...props}
@@ -97,7 +120,7 @@ describe("rail provider account settings", () => {
       />);
       expect(card.getByText("상태 확인 실패")).toBeTruthy();
       expect(card.queryByText("재사용 가능")).toBeNull();
-      expect(card.getByText(/다시 조회될 때까지 재사용 가능으로 판단하지 않습니다/))
+      expect(card.getByText(/기존 로그인으로 예매할 수 있는지 알 수 없습니다/))
         .toBeTruthy();
     },
   );
@@ -145,6 +168,9 @@ describe("rail provider account settings", () => {
     if (!(loginField instanceof HTMLInputElement) || !(passwordField instanceof HTMLInputElement)) {
       throw new Error("이메일 로그인 입력 폼을 찾을 수 없습니다.");
     }
+    await user.click(card.getByRole("button", { name: "로그인 확인 후 저장" }));
+    expect(card.getByRole("alert").textContent).toBe("이메일 주소와 비밀번호를 모두 입력해 주세요.");
+    expect(onSave).not.toHaveBeenCalled();
     expect(loginField.type).toBe("email");
     expect(loginField.autocomplete).toBe("off");
     expect(loginField.dataset.lpignore).toBe("true");
@@ -188,7 +214,7 @@ describe("rail provider account settings", () => {
     expect(within(korailCard).getByText("ra***er")).toBeTruthy();
     expect(within(korailCard).getByText("휴대전화")).toBeTruthy();
     expect(screen.queryByDisplayValue("temporary-password")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "연결 해제" }));
+    await user.click(screen.getByRole("button", { name: "저장한 로그인 정보 삭제" }));
     expect(onDelete).toHaveBeenCalledWith("KORAIL");
   });
 
@@ -217,12 +243,29 @@ describe("rail provider account settings", () => {
       protectionHalted: true,
       nextLoginAttemptSeconds: 1680,
     };
-    render(<ProviderAccountSettings accounts={[account]} runtimeStatuses={[runtime]} onSave={vi.fn()} onDelete={vi.fn()} />);
+    const props = { accounts: [account], onSave: vi.fn(), onDelete: vi.fn() };
+    const { rerender } = render(<ProviderAccountSettings {...props} runtimeStatuses={[runtime]} />);
     const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
     expect(card.getByText("운영사 보호 대기")).toBeTruthy();
     expect(card.queryByText("시작 전")).toBeNull();
-    expect(card.getByText(/KORAIL이 자동 로그인을 막아 이 운영사의 좌석 관측을 잠시 멈췄습니다/)).toBeTruthy();
-    expect(card.getByText(/약 28분 뒤 다시 로그인을 시도합니다/)).toBeTruthy();
+    expect(card.getByText(/KORAIL이 자동 로그인을 제한해 좌석 확인을 잠시 멈췄습니다/)).toBeTruthy();
+    expect(card.getByText(/약 28분 뒤에 다시 로그인을 시도할 수 있습니다/)).toBeTruthy();
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{ ...runtime, nextLoginAttemptSeconds: null }]} />);
+    expect(card.getByText(/자동 로그인 일정이 없습니다/)).toBeTruthy();
+    expect(card.queryByText(/자동으로 다시 시도합니다/)).toBeNull();
+
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+      ...runtime, protectionHalted: false, loginCooldownReason: "provider_access_restricted",
+    }]} />);
+    expect(card.getByText("재시도 대기").closest(".status-pill")).toBeTruthy();
+    expect(card.queryByText("시작 전")).toBeNull();
+    expect(card.getByText("로그인 일시 중지")).toBeTruthy();
+    expect(card.getByText(/철도사 사이트에서 접속을 제한했습니다/)).toBeTruthy();
+    expect(card.getByText(/약 28분 뒤/)).toBeTruthy();
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+      ...runtime, protectionHalted: false, nextLoginAttemptSeconds: null,
+    }]} />);
+    expect(card.getByText("시작 전").closest(".status-pill")?.querySelector('.status-dot[aria-hidden="true"]')).toBeTruthy();
   });
 
   it("prioritizes a protection hold over the stored login success in the account header", () => {
@@ -253,9 +296,9 @@ describe("rail provider account settings", () => {
     const props = { accounts: [account], onSave: vi.fn(), onDelete: vi.fn() };
     const { rerender } = render(<ProviderAccountSettings {...props} runtimeStatuses={[held]} />);
     const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
-    const headerStatus = card.getByText("운영사 보호 대기 · 로그인 확인 보류");
-    expect(headerStatus.classList.contains("is-warning")).toBe(true);
-    expect(card.queryByText("마지막 확인: 로그인 성공")).toBeNull();
+    const headerStatus = card.getByText("로그인 확인 보류");
+    expect(headerStatus.closest(".status-warning")).toBeTruthy();
+    expect(card.queryByText("이전 로그인 성공")).toBeNull();
 
     // Review #270 (관점2): a same-generation READY session no longer lifts the
     // halt here first — the server keeps it until a login succeeds, so the
@@ -269,8 +312,8 @@ describe("rail provider account settings", () => {
       localReuseRemainingSeconds: 120,
       prewarmOutcome: "authenticated",
     }]} />);
-    expect(card.getByText("운영사 보호 대기 · 로그인 확인 보류")).toBeTruthy();
-    expect(card.queryByText("마지막 확인: 로그인 성공")).toBeNull();
+    expect(card.getByText("로그인 확인 보류")).toBeTruthy();
+    expect(card.queryByText("이전 로그인 성공")).toBeNull();
 
     // An explicit release reading (protectionHalted=false) restores the stored
     // login success exactly like the runtime presentation contract.
@@ -285,9 +328,9 @@ describe("rail provider account settings", () => {
       protectionHalted: false,
       nextLoginAttemptSeconds: null,
     }]} />);
-    const restored = card.getByText("마지막 확인: 로그인 성공");
-    expect(restored.classList.contains("is-empty")).toBe(true);
-    expect(card.queryByText("운영사 보호 대기 · 로그인 확인 보류")).toBeNull();
+    const restored = card.getByText("로그인 확인됨");
+    expect(restored.closest(".status-ready")).toBeTruthy();
+    expect(card.queryByText("로그인 확인 보류")).toBeNull();
   });
 
   it("keeps an observed hold pending in the header while the status poll is unavailable", () => {
@@ -314,11 +357,11 @@ describe("rail provider account settings", () => {
       onDelete={vi.fn()}
     />);
     const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
-    expect(card.getByText("운영사 보호 대기 · 로그인 확인 보류")).toBeTruthy();
-    expect(card.getByText(/관측된 운영사 보호 정지는 해제 확인 전까지 유지하며/)).toBeTruthy();
-    expect(card.queryByText(/다시 조회될 때까지 재사용 가능으로 판단하지 않습니다/)).toBeNull();
+    expect(card.getByText("로그인 확인 보류")).toBeTruthy();
+    expect(card.getByText(/보호 조치가 풀렸는지 확인하지 못해/)).toBeTruthy();
+    expect(card.queryByText(/기존 로그인으로 예매할 수 있는지 알 수 없습니다/)).toBeNull();
 
-    // Without an observed hold the generic unavailable wording stays unchanged.
+    // Without an observed hold, show only the failed status check.
     rerender(<ProviderAccountSettings
       accounts={[account]}
       runtimeStatuses={[]}
@@ -328,7 +371,7 @@ describe("rail provider account settings", () => {
       onDelete={vi.fn()}
     />);
     const plainCard = within(screen.getByRole("region", { name: "KORAIL 계정" }));
-    expect(plainCard.getByText(/다시 조회될 때까지 재사용 가능으로 판단하지 않습니다/)).toBeTruthy();
-    expect(plainCard.queryByText("운영사 보호 대기 · 로그인 확인 보류")).toBeNull();
+    expect(plainCard.getByText(/기존 로그인으로 예매할 수 있는지 알 수 없습니다/)).toBeTruthy();
+    expect(plainCard.queryByText("로그인 확인 보류")).toBeNull();
   });
 });

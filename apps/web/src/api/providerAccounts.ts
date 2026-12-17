@@ -54,6 +54,17 @@ const authStatuses: ReadonlySet<string> = new Set([
   "failed",
 ]);
 
+export class ProviderLoginCooldownError extends Error {
+  readonly retryAfterSeconds: number | null;
+
+  constructor(header: string | null) {
+    super("로그인 확인과 계정 저장을 보류했습니다.");
+    const seconds = header && /^\d+$/.test(header) ? Number(header) : 0;
+    // The account endpoint emits delta-seconds, bounded to one day.
+    this.retryAfterSeconds = seconds >= 1 && seconds <= 86_400 ? seconds : null;
+  }
+}
+
 function csrfToken(): string {
   const entry = document.cookie
     .split("; ")
@@ -88,6 +99,12 @@ async function request(path: string, init: RequestInit = {}): Promise<unknown> {
       && typeof payload.detail === "string"
       ? payload.detail
       : "철도 계정 설정을 처리하지 못했습니다.";
+    // Other 503s include failed verification attempts. Only this response means
+    // the server deferred the request before submitting the login.
+    if (method === "PUT" && response.status === 503
+      && message === "철도사 재시도 대기 중입니다. 로그인 확인과 계정 저장을 실행하지 않았습니다.") {
+      throw new ProviderLoginCooldownError(response.headers.get("Retry-After"));
+    }
     throw new Error(message);
   }
   return payload;

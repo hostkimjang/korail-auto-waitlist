@@ -9,28 +9,16 @@
 
 .provider-runtime-status-heading {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
-.provider-runtime-status-heading > span {
+.provider-runtime-status-heading > span:first-child {
   color: var(--muted);
   font-size: 12px;
   font-weight: 750;
-}
-
-.provider-runtime-status-heading > strong {
-  font-size: 14px;
-}
-
-.provider-runtime-status.is-ready .provider-runtime-status-heading > strong {
-  color: #0c6f68;
-}
-
-.provider-runtime-status.is-warning .provider-runtime-status-heading > strong,
-.provider-runtime-status.is-blocked .provider-runtime-status-heading > strong {
-  color: #8c4b1c;
 }
 
 .provider-runtime-status-details {

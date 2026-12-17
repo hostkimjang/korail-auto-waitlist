@@ -336,10 +336,10 @@ function seatStatusSourceTone(state: SeatStatusSource["state"]): string {
 
 function retryAfterLabel(seconds: number | null): string {
   if (seconds === null) return "남은 시간 확인 불가";
-  if (seconds < 60) return `남은 ${seconds}초`;
+  if (seconds < 60) return `${seconds}초 남음`;
   const minutes = Math.floor(seconds / 60);
   const remainingSeconds = seconds % 60;
-  return remainingSeconds > 0 ? `남은 ${minutes}분 ${remainingSeconds}초` : `남은 ${minutes}분`;
+  return remainingSeconds > 0 ? `${minutes}분 ${remainingSeconds}초 남음` : `${minutes}분 남음`;
 }
 
 function seatStatusSourceDetail(source: SeatStatusSource): string {
@@ -348,7 +348,7 @@ function seatStatusSourceDetail(source: SeatStatusSource): string {
     const cause = source.cause === null ? "원인 확인 불가" : seatStatusSourceCauseLabels[source.cause];
     return `${cause} · ${retryAfterLabel(source.retryAfterSeconds)}`;
   }
-  return "좌석 조회 제공원 상태를 확인할 수 없습니다.";
+  return "좌석 조회 경로별 상태를 확인할 수 없습니다.";
 }
 
 function safeEventDescription(entry: OperationsEntry): string {
@@ -566,14 +566,14 @@ export function SystemStatusDashboard({
 
           <section className="operations-section" aria-labelledby="operations-seat-status-sources-title">
             <div className="operations-section-heading">
-              <h3 id="operations-seat-status-sources-title">좌석 조회 제공원 상태</h3>
-              <span>별도 조회 대기 기준</span>
+              <h3 id="operations-seat-status-sources-title">좌석 조회 경로별 상태</h3>
+              <span>조회 경로마다 대기 시간이 다릅니다</span>
             </div>
             {seatStatusSourcesState.phase === "loading" && (
-              <p className="operations-inline-empty" role="status">좌석 조회 제공원 상태를 불러오는 중입니다.</p>
+              <p className="operations-inline-empty" role="status">좌석 조회 경로별 상태를 불러오는 중입니다.</p>
             )}
             {seatStatusSourcesState.phase === "error" && !seatStatusSourcesState.data && (
-              <p className="operations-inline-empty" role="status">좌석 조회 제공원 상태를 확인할 수 없습니다.</p>
+              <p className="operations-inline-empty" role="status">좌석 조회 경로별 상태를 확인할 수 없습니다.</p>
             )}
             {seatStatusSourcesState.data && seatStatusSourcesState.data.length > 0 && (
               <div className="operations-circuit-list">
@@ -591,7 +591,7 @@ export function SystemStatusDashboard({
               </div>
             )}
             {seatStatusSourcesState.phase === "error" && seatStatusSourcesState.data && (
-              <p className="operations-inline-empty">마지막으로 확인한 좌석 조회 제공원 상태를 유지합니다.</p>
+              <p className="operations-inline-empty">새 정보를 받지 못해 마지막으로 확인한 상태를 표시합니다.</p>
             )}
           </section>
 

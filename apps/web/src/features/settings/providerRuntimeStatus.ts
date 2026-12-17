@@ -1,3 +1,4 @@
+import { waitDuration } from "./providerLoginWait";
 import type { ProviderRuntimeStatus } from "../../api/providerRuntime";
 
 // The reusable/reuse-window verdicts are single-owner in `shared/lib/providerProtection`
@@ -21,6 +22,9 @@ export function providerRuntimeStatusPresentation(
   if (status.protectionHalted) {
     return { label: "운영사 보호 대기", tone: "blocked" };
   }
+  if (status.nextLoginAttemptSeconds) {
+    return { label: "로그인 일시 중지", tone: "warning" };
+  }
   if (status.state === "ready" && status.locallyReusable) {
     if (currentCredentialVersion === null) {
       return { label: "계정 연결 후 확인", tone: "warning" };
@@ -42,10 +46,13 @@ export function providerRuntimeStatusPresentation(
   if (status.state === "blocked") {
     return { label: "운영사 제한", tone: "blocked" };
   }
+  if (status.state === "stale" && status.localReuseRemainingSeconds === 0) {
+    return { label: "로그인 유지 시간 만료", tone: "warning" };
+  }
   if (status.state === "cold") {
     return { label: "시작 전", tone: "pending" };
   }
-  return { label: "재검증 예정", tone: "warning" };
+  return { label: "재확인 필요", tone: "warning" };
 }
 
 function formatRoundedDuration(seconds: number): string {
@@ -64,14 +71,13 @@ export function formatRuntimeVerifiedAge(seconds: number | null): string {
 }
 
 export function formatRuntimeLocalReuseWindow(seconds: number | null, reusable: boolean): string {
-  if (!reusable) return "사용 불가";
-  if (seconds === null) return "남은 시간 확인 불가";
-  if (seconds === 0) return "종료됨";
-  return `약 ${formatRoundedDuration(seconds)} 남음`;
+  if (!reusable) return "서버에 유지 중인 로그인이 없습니다.";
+  if (seconds === null) return "서버 로그인 유지 시간: 확인 불가";
+  if (seconds === 0) return "서버 로그인 유지 시간: 종료됨";
+  return `서버 로그인 유지 시간: 약 ${formatRoundedDuration(seconds)} 남음`;
 }
 
 export function formatNextLoginAttempt(seconds: number | null): string {
-  if (seconds === null) return "다음 로그인 시도 시각을 정하는 중입니다.";
-  if (seconds < 60) return "1분 안에 다시 로그인을 시도합니다.";
-  return `약 ${formatRoundedDuration(seconds)} 뒤 다시 로그인을 시도합니다.`;
+  if (!seconds) return "현재 자동 로그인 일정이 없습니다.";
+  return `${waitDuration(seconds)} 뒤에 다시 로그인을 시도할 수 있습니다.`;
 }

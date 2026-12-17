@@ -10,6 +10,7 @@ from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserSourceUnavailable,
 )
 from rail_waitlist.korail_sidecar.contracts import KorailLoginVerifyResult
+from rail_waitlist.korail_sidecar.http import _ReservationClient
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
@@ -48,7 +49,18 @@ class FailedLogin:
         return await self.verify_credentials(credential)
 
 
-class BlockedLogin:
+class _LoginOnlyClient:
+    async def reserve_once(self, request: object, *, on_progress: object = None) -> object:
+        raise AssertionError("login must not attempt a reservation")
+
+    async def read_reservation_detail(self, target: object) -> object:
+        raise AssertionError("login must not read reservations")
+
+    def session_snapshot(self) -> object:
+        raise AssertionError("no separate session inspection expected")
+
+
+class BlockedLogin(_LoginOnlyClient):
     def __init__(self, submit: bool) -> None:
         self.submit = submit
 
@@ -59,7 +71,7 @@ class BlockedLogin:
             pacing.note_observed_submission()
         raise BrowserProtectionDetected(stage="login_response")
 
-    async def prewarm_credentials(self, _credential: object) -> bool:
+    async def prewarm_credentials(self, credential: object) -> bool:
         with pacing.login_submission_pacing(
             MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.BACKGROUND
         ):
@@ -78,9 +90,42 @@ class BlockedLogin:
     ],
 )
 def test_only_observed_background_submission_is_classified(path, submit, classified):
-    app = create_adapter_app(
-        token=TOKEN, readiness_probe=ready, reservation_client=BlockedLogin(submit)
+    _assert_blocked_login_response(path, BlockedLogin(submit), classified)
+
+
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
+@pytest.mark.parametrize("classified", [False, True], ids=["unknown", "login"])
+def test_protected_click_error_reaches_background_wait_policy(
+    monkeypatch: pytest.MonkeyPatch, path: str, status: int, classified: bool
+) -> None:
+    from test_korail_pydoll_login_driver import _credential, prepare_protected_click
+
+    session, tab, submit, probe = prepare_protected_click(
+        monkeypatch, status=status, classified=classified, click_error=True
     )
+
+    class DriverLogin(_LoginOnlyClient):
+        async def verify_credentials(self, _: object) -> bool:
+            with pacing.login_submission_pacing(
+                MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.REQUIRED
+            ):
+                return await session.ensure_authenticated(_credential())
+
+        async def prewarm_credentials(self, credential: object) -> bool:
+            with pacing.login_submission_pacing(
+                MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.BACKGROUND
+            ):
+                return await session.ensure_authenticated(_credential())
+
+    _assert_blocked_login_response(path, DriverLogin(), classified and path == "/v1/prewarm-login")
+    submit.assert_awaited_once()
+    probe.assert_not_awaited()
+    assert not tab.callbacks
+
+
+def _assert_blocked_login_response(path: str, login: _ReservationClient, classified: bool) -> None:
+    app = create_adapter_app(token=TOKEN, readiness_probe=ready, reservation_client=login)
     with TestClient(app) as client:
         response = client.post(
             path,

@@ -534,6 +534,22 @@ class PydollLoginDomDriver:
         after = observation.get("visibility_after")
         return before == "hidden" and after is not None and after != "visible"
 
+    @staticmethod
+    def _note_protected_submission(
+        owner: _submission_owner.PydollLoginSubmission | None, error: BaseException | None
+    ) -> None:
+        if owner is None or not isinstance(error, (BrowserProtectionDetected, BrowserRateLimited)):
+            return
+        try:
+            observed = any(
+                row.request_role == "login_submission" or row.payload_role == "login_submission"
+                for row in owner.diagnostics()
+            )
+        except Exception:  # noqa: BLE001 -- missing evidence must not replace protection.
+            return
+        if observed:
+            _pacing.note_observed_submission()
+
     async def _observe_submission_failure(self, error: Exception | None = None) -> None:
         owner = self._submission
         if isinstance(error, BrowserProtectionDetected):
@@ -544,15 +560,7 @@ class PydollLoginDomDriver:
         # Owner-dependent forensic evidence is optional; the provider verdict is not.
         # Official-probe-only paths fail with no submission owner, and any raise from this
         # observer would replace BrowserProtectionDetected/BrowserRateLimited mid-flight.
-        if (
-            owner is not None
-            and isinstance(error, (BrowserProtectionDetected, BrowserRateLimited))
-            and any(
-                row.request_role == "login_submission" or row.payload_role == "login_submission"
-                for row in owner.diagnostics()
-            )
-        ):
-            _pacing.note_observed_submission()
+        self._note_protected_submission(owner, error)
         header = "unavailable"
         backend_layer = pydoll_login_error_layer(error)
         if owner is not None:
@@ -1129,6 +1137,9 @@ class PydollLoginDomDriver:
             window = _LoginObservationWindow()
             window.record_abort(error)
             self._log_observation_window(window)
+            # Unlike the normal wait path, this abort clears the request facts
+            # before the outer failure observer runs. Preserve only the pacing flag.
+            self._note_protected_submission(submission, error)
             await self.close_submission_observer()
             raise
         return True

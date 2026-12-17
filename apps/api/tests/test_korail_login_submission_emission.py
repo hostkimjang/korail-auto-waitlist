@@ -1,12 +1,21 @@
 """Integration contract for passive submission evidence, with no browser or network."""
 
 import asyncio
+import json
 import logging
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from test_korail_pydoll_login_input_humanization import (
+    _drain_reconnecting_world,
+    _reconnecting_world,
+    _silent_cdp_handler,
+    _wait_for,
+)
 from test_korail_pydoll_login_submission_context import Tab, _SocketlessVendorTab, invoke
+from websockets.protocol import State
 
 from rail_waitlist.korail_sidecar.pydoll import login_submission as submission
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as context
@@ -230,6 +239,215 @@ async def test_stack_resolution_cannot_cross_into_another_arm(
     assert "classified_submission_requests=0 " in line
 
 
+def _protect(tab: Tab, status: int) -> None:
+    tab.callbacks[2](
+        {
+            "params": {
+                "requestId": "fixture-pre-arm",
+                "type": "XHR",
+                "response": {"status": status, "url": "https://www.korail.com/fixture"},
+            }
+        }
+    )
+
+
+def _route_stack_lookup(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, *, disconnect: bool = False
+) -> Tab:
+    tab = Tab()
+    vendor = _SocketlessVendorTab()
+    monkeypatch.setattr(vendor, "_routing_session_handler", handler, raising=False)
+    monkeypatch.setattr(vendor, "_routing_session_id", "fixture-route", raising=False)
+    monkeypatch.setattr(tab, "_resolve_routing", vendor._resolve_routing, raising=False)
+    execute = tab._execute_command
+
+    async def routed(command: dict[str, Any]) -> object:
+        if command["method"] == "Debugger.getStackTrace":
+            if disconnect:
+                handler._ws_connection.state = State.CLOSED
+            return await vendor.observation_tab()._execute_command(command)
+        return await execute(command)
+
+    monkeypatch.setattr(tab, "_execute_command", routed)
+    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
+    return tab
+
+
+@pytest.mark.parametrize("stall_send", [True, False], ids=["send", "reply"])
+async def test_stack_cleanup_reclaims_only_owned_commands(
+    monkeypatch: pytest.MonkeyPatch, stall_send: bool
+) -> None:
+    handler, sent, manager = _silent_cdp_handler()
+    tab = _route_stack_lookup(monkeypatch, handler)
+    sibling = {"method": "Page.getFrameTree"}
+    other = manager.create_command_future(sibling)
+    send = handler._ws_connection.send
+
+    async def send_or_stall(message: str) -> None:
+        await send(message)
+        if stall_send:
+            await asyncio.Event().wait()
+
+    handler._ws_connection.send = send_or_stall
+    residual = []
+    lookups = []
+    for attempt in range(3):
+        async with context.observe_login_submission(tab, 10) as owner:
+            owner.arm()
+            lookup = tab.callbacks[1](_straddle_event(1.0))
+            assert isinstance(lookup, asyncio.Task)
+            await _wait_for(lambda: len(sent) > attempt)
+            assert sent[-1]["sessionId"] == "fixture-route"
+            lookups.append(manager._pending_commands[sent[-1]["id"]])
+            _protect(tab, 429)
+            assert owner.snapshot().status == 429
+        assert lookup.cancelled() and not tab.callbacks
+        assert manager._pending_commands[sibling["id"]] is other and not other.done()
+        residual.append(len(manager._pending_commands) - 1)
+    assert residual == [0, 0, 0]
+    assert all(future.cancelled() for future in lookups)
+    async with context.observe_login_submission(tab, 10) as fresh:
+        fresh.arm()
+        for command in sent:
+            manager.resolve_command(command["id"], json.dumps({"result": {"stackTrace": {}}}))
+        await asyncio.sleep(0)
+        assert fresh.diagnostics() == () and fresh.snapshot().state == "missing"
+        assert manager._pending_commands == {sibling["id"]: other}
+        manager.resolve_command(sibling["id"], "ok")
+        assert other.result() == "ok"
+
+
+@pytest.mark.parametrize("cancel_caller", [False, True], ids=["protected", "cancel"])
+async def test_stack_cleanup_does_not_wait_for_reconnection(
+    monkeypatch: pytest.MonkeyPatch, cancel_caller: bool
+) -> None:
+    world = await _reconnecting_world(
+        stall_seconds=0.5, reconnect_delay=0.55, answer=lambda _: {"result": {}}
+    )
+    # Healthy at preflight, then disconnected when the vendor begins the send.
+    world.handler._ws_connection.state = State.OPEN
+    tab = _route_stack_lookup(monkeypatch, world.handler, disconnect=True)
+    finish = asyncio.Event()
+
+    async def run() -> int | None:
+        async with context.observe_login_submission(tab, 10) as owner:
+            owner.arm()
+            tab.callbacks[1](_straddle_event(1.0))
+            await finish.wait()
+            assert owner.authentication_verification_mode() == "blocked"
+            return owner.snapshot().status
+
+    task = asyncio.create_task(run())
+    try:
+        await _wait_for(lambda: world.reader.cancelling() > 0)
+        _protect(tab, 403)
+        if cancel_caller:
+            task.cancel()
+        else:
+            finish.set()
+        done, _ = await asyncio.wait({task}, timeout=0.25)
+        assert task in done and not tab.callbacks
+        if cancel_caller:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert await task == 403
+    finally:
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await _drain_reconnecting_world(world)
+        await world.handler.close()
+    assert world.sent == [] and world.manager._pending_commands == {}
+
+
+@pytest.mark.parametrize("already_enabled", [True, False])
+async def test_stack_cleanup_never_reconnects_a_dead_shared_route(
+    monkeypatch: pytest.MonkeyPatch, already_enabled: bool
+) -> None:
+    world = await _reconnecting_world(
+        stall_seconds=0.1, reconnect_delay=0.55, answer=lambda _: {"result": {}}
+    )
+    tab = _SocketlessVendorTab()
+    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
+    monkeypatch.setattr(tab, "_network_events_enabled", already_enabled)
+    monkeypatch.setattr(tab, "_routing_session_handler", world.handler, raising=False)
+    monkeypatch.setattr(tab, "_routing_session_id", "fixture-route", raising=False)
+    execute = tab._execute_command
+    monkeypatch.setattr(tab, "_execute_command", AsyncMock(return_value={"result": {}}))
+    try:
+        async with context.observe_login_submission(tab.observation_tab(), 10) as owner:
+            owner.arm()
+            # The same failed transport carries both lookup and domain teardown.
+            monkeypatch.setattr(tab, "_execute_command", execute)
+            await tab.emit({"method": "Network.requestWillBeSent", **_straddle_event(1.0)})
+            await tab.emit(
+                {
+                    "method": "Network.responseReceived",
+                    "params": {
+                        "requestId": "fixture-pre-arm",
+                        "type": "XHR",
+                        "response": {"status": 403, "url": "https://www.korail.com/fixture"},
+                    },
+                }
+            )
+            assert owner.snapshot().status == 403
+        assert not tab._connection_handler._events_handler._event_callbacks
+        assert not world.reader.cancelling() and not world.reconnected
+        assert not world.sent and not world.manager._pending_commands
+        assert tab.network_events_enabled is already_enabled
+    finally:
+        await _drain_reconnecting_world(world)
+        await world.handler.close()
+
+
+@pytest.mark.parametrize("silent", [False, True])
+async def test_stack_cleanup_on_open_route_preserves_other_commands(
+    monkeypatch: pytest.MonkeyPatch, silent: bool
+) -> None:
+    handler, sent, manager = _silent_cdp_handler()
+    tab = _SocketlessVendorTab()
+    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
+    monkeypatch.setattr(tab, "_routing_session_handler", handler, raising=False)
+    sibling = {"method": "Page.getFrameTree"}
+    other = manager.create_command_future(sibling)
+    send = handler._ws_connection.send
+    closing = False
+    release = asyncio.Event()
+
+    async def reply(message: str) -> None:
+        await send(message)
+        if closing and silent:
+            await release.wait()
+        manager.resolve_command(sent[-1]["id"], '{"result": {}}')
+
+    handler._ws_connection.send = reply
+
+    async def observe() -> None:
+        nonlocal closing
+        async with context.observe_login_submission(tab.observation_tab(), 10):
+            assert tab.network_events_enabled
+            sent.clear()
+            closing = True
+
+    task = asyncio.create_task(observe())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=2)
+        assert task in done
+        await task
+        assert [row["method"] for row in sent] == [
+            "Debugger.setAsyncCallStackDepth",
+            "Debugger.disable",
+            "Network.disable",
+        ]
+        assert not tab.network_events_enabled
+        assert not tab._connection_handler._events_handler._event_callbacks
+        assert manager._pending_commands == {sibling["id"]: other} and not other.done()
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+        manager.resolve_command(sibling["id"], "ok")
+
+
 @pytest.mark.parametrize("status", [403, 429])
 async def test_protection_blocks_while_stack_lookup_pending(
     monkeypatch: pytest.MonkeyPatch, status: int
@@ -240,15 +458,7 @@ async def test_protection_blocks_while_stack_lookup_pending(
         task = tab.callbacks[1](_straddle_event(1.0))
         assert isinstance(task, asyncio.Task)
         await asyncio.wait_for(entered.wait(), timeout=5)
-        tab.callbacks[2](
-            {
-                "params": {
-                    "requestId": "fixture-pre-arm",
-                    "type": "XHR",
-                    "response": {"status": status, "url": "https://www.korail.com/fixture"},
-                }
-            }
-        )
+        _protect(tab, status)
         assert owner.snapshot().status == status
         assert owner.authentication_verification_mode() == "blocked"
     assert task.cancelled()

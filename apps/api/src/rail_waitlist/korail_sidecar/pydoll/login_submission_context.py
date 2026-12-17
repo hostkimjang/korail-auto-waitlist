@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from ..browser_contracts import BrowserSourceUnavailable
 from .chromium_lifecycle import finish_owned_cleanup
+from .login_observation_cdp import await_with_caller_deadline, execute_observation_command
 from .login_submission import PydollLoginSubmission
 from .login_submission_pacing import current_submission_purpose
 from .login_submission_raw_capture import (
@@ -27,6 +28,10 @@ from .login_submission_raw_capture import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Local CDP only. An unresponsive tab must not hold up a protection verdict
+# or caller cancellation for the vendor's 60s timeout per release command.
+_DOMAIN_RELEASE_SECONDS = 0.25
 
 
 class LoginSubmissionObservationTab(Protocol):
@@ -87,12 +92,28 @@ async def _require_command(
     tab: LoginSubmissionObservationTab,
     method: str,
     params: dict[str, object] | None = None,
+    *,
+    budget_seconds: float | None = None,
 ) -> None:
     command: dict[str, object] = {"method": method}
     if params is not None:
         command["params"] = params
-    if not _command_succeeded(await tab._execute_command(command)):
+    response = await execute_observation_command(tab, command, budget_seconds=budget_seconds)
+    if not _command_succeeded(response):
         raise RuntimeError("login observation command failed")
+
+
+async def _release_owned_network(tab: LoginSubmissionObservationTab) -> None:
+    # Pydoll 2.23.1's disable_network_events hides the command id, then flips
+    # this local flag. Keep the command cancellable and restore the pre-window
+    # gate even on disconnect, so the next owner must explicitly enable it.
+    if hasattr(tab, "_network_events_enabled"):
+        try:
+            await _require_command(tab, "Network.disable", budget_seconds=_DOMAIN_RELEASE_SECONDS)
+        finally:
+            setattr(tab, "_network_events_enabled", False)
+    else:
+        await await_with_caller_deadline(tab.disable_network_events(), _DOMAIN_RELEASE_SECONDS)
 
 
 def _stack_trace_id(value: object) -> dict[str, str] | None:
@@ -200,8 +221,13 @@ async def _materialize_async_stack(
         identifier = _stack_trace_id(parent_id)
         if identifier is None:
             return None
-        response = await tab._execute_command(
-            {"method": "Debugger.getStackTrace", "params": {"stackTraceId": identifier}}
+        # Match Tab's 60s command limit without extending the observation window.
+        # Budget mode isolates reconnect cancellation from the resolver that
+        # cleanup joins, and reclaims only this command on its routed handler.
+        response = await execute_observation_command(
+            tab,
+            {"method": "Debugger.getStackTrace", "params": {"stackTraceId": identifier}},
+            budget_seconds=60.0,
         )
         result = response.get("result") if isinstance(response, Mapping) else None
         current = result.get("stackTrace") if isinstance(result, Mapping) else None
@@ -293,17 +319,18 @@ async def _cleanup_observation(
                 tab,
                 "Debugger.setAsyncCallStackDepth",
                 {"maxDepth": 0},
+                budget_seconds=_DOMAIN_RELEASE_SECONDS,
             )
         except Exception:  # noqa: BLE001 -- never expose browser error details.
             event_logger.warning("KORAIL login observation async stack cleanup failed")
     if debugger_owned:
         try:
-            await _require_command(tab, "Debugger.disable")
+            await _require_command(tab, "Debugger.disable", budget_seconds=_DOMAIN_RELEASE_SECONDS)
         except Exception:  # noqa: BLE001 -- preserve cleanup of every owned resource.
             event_logger.warning("KORAIL login observation debugger cleanup failed")
     if network_events_owned:
         try:
-            await tab.disable_network_events()
+            await _release_owned_network(tab)
         except Exception:  # noqa: BLE001 -- preserve cleanup of every registered listener.
             event_logger.warning("KORAIL login observation network cleanup failed")
 

@@ -1340,6 +1340,59 @@ async def test_observer_setup_failure_never_dispatches(
     assert (pacer.login_submission_remaining() > 0) is (failure == "arm")
 
 
+def prepare_protected_click(
+    monkeypatch: pytest.MonkeyPatch, *, status: int, classified: bool, click_error: bool
+) -> tuple[_PydollSession, ObservedLoginTab, AsyncMock, AsyncMock]:
+    session, tab, submit = prepare_observed_login(monkeypatch, timeout_ms=25_000)
+    probe = AsyncMock(return_value=True)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+
+    async def submitted() -> None:
+        tab.request(post_data=_login_post_data() if classified else None)
+        tab.response(status)
+        owner = session._login_driver._submission
+        assert owner is not None
+        (row,) = owner.diagnostics()
+        assert ("login_submission" in (row.request_role, row.payload_role)) is classified
+        if click_error:
+            raise BrowserSourceUnavailable("login_submit")
+
+    submit.side_effect = submitted
+    return session, tab, submit, probe
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+@pytest.mark.parametrize("classified", [False, True], ids=["unknown", "login"])
+@pytest.mark.parametrize("click_error", [False, True], ids=["returned", "raised"])
+async def test_protected_click_preserves_only_observed_background_submission(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    purpose: LoginSubmissionPurpose,
+    classified: bool,
+    click_error: bool,
+) -> None:
+    session, tab, submit, probe = prepare_protected_click(
+        monkeypatch, status=status, classified=classified, click_error=click_error
+    )
+    expected = BrowserProtectionDetected if status == 403 else BrowserRateLimited
+    with (
+        pacing_module.observe_login_submission() as attempt,
+        login_submission_pacing(MemoryProviderCooldown(), purpose),
+        pytest.raises(expected),
+    ):
+        await session.ensure_authenticated(_credential())
+
+    submit.assert_awaited_once()
+    probe.assert_not_awaited()
+    assert not tab.callbacks and session._login_driver._submission is None
+    assert attempt.submission_dispatched
+    assert attempt.background_submission_started is (
+        purpose is LoginSubmissionPurpose.BACKGROUND and classified
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [403, 429])
 @pytest.mark.parametrize("boundary", ["click_error", "retry_deadline"])
@@ -3470,9 +3523,13 @@ async def test_failed_prewarm_keeps_dispatch_fact_across_observer_cleanup(monkey
             "_confirm_authenticated_search",
             AsyncMock(side_effect=BrowserSourceUnavailable("login_return_search")),
         )
-    with pacing_module.observe_login_submission() as attempt:
-        with pytest.raises(BrowserSourceUnavailable):
-            await session.ensure_authenticated(_credential())
+    with (
+        pacing_module.observe_login_submission() as attempt,
+        login_submission_pacing(MemoryProviderCooldown(), LoginSubmissionPurpose.BACKGROUND),
+        pytest.raises(BrowserSourceUnavailable),
+    ):
+        await session.ensure_authenticated(_credential())
+    assert not attempt.background_submission_started
     assert tab.callbacks == {}
     assert submit.await_count == (0 if stage == "before_click" else 1)
     assert attempt.submission_dispatched is (stage != "before_click")

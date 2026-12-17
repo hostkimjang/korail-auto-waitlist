@@ -608,29 +608,53 @@ class PydollChromiumLifecycle:
                 except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
                     self._event_logger.warning("KORAIL Pydoll browser cleanup failed")
                     connection_closed = False
-        process_stopped = await self._stop_owned_process_if_running(browser)
-        return connection_closed and process_stopped
+        if not await self._stop_owned_process_if_running(browser):
+            return False
+        try:
+            await finish_owned_cleanup(
+                asyncio.to_thread(self._cleanup_owned_temp_profiles, browser)
+            )
+        except Exception as error:  # noqa: BLE001 -- backend errors can include local paths.
+            self._event_logger.warning(
+                "KORAIL Pydoll temporary profile cleanup failed error_type=%s", type(error).__name__
+            )
+            return False
+        return connection_closed
+
+    @staticmethod
+    def _cleanup_owned_temp_profiles(browser: _PydollBrowser) -> None:
+        # Pydoll 2.23.1 retains its TemporaryDirectory handles even after stop()
+        # removes their paths. Their cleanup() is idempotent, unlike its manager's
+        # rmtree(). A configured persistent profile never enters this registry.
+        manager = getattr(browser, "_temp_directory_manager", None)
+        for directory in getattr(manager, "_temp_dirs", ()):
+            directory.cleanup()
 
     async def _stop_owned_process_if_running(self, browser: _PydollBrowser) -> bool:
-        # Pydoll 2.23.1 __aexit__ skips stop() when CDP ping fails, even if its
-        # owned Chrome process is still alive. Its close() only closes the socket.
+        # A failed CDP ping skips stop() in Pydoll; its close() only closes the socket.
         manager = getattr(browser, "_browser_process_manager", None)
-        process = getattr(manager, "_process", None)
-        poll = getattr(process, "poll", None)
-        stop = getattr(manager, "stop_process", None)
-        if not callable(poll) or not callable(stop) or poll() is not None:
+        if manager is None:
             return True
-        self._event_logger.warning("KORAIL Pydoll event=browser_process_cleanup_fallback")
+        process = manager._process
+        if process is None:
+            return True
         try:
-            await finish_owned_cleanup(asyncio.to_thread(stop))
-            if poll() is None:
-                raise RuntimeError("owned browser process survived cleanup")
-            temp_manager = getattr(browser, "_temp_directory_manager", None)
-            cleanup = getattr(temp_manager, "cleanup", None)
-            if callable(cleanup):
-                await finish_owned_cleanup(asyncio.to_thread(cleanup))
-        except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
-            self._event_logger.warning("KORAIL Pydoll browser process cleanup failed")
+            if process.poll() is not None:
+                return True
+            self._event_logger.warning("KORAIL Pydoll event=browser_process_cleanup_fallback")
+            try:
+                await finish_owned_cleanup(asyncio.to_thread(manager.stop_process))
+            except Exception as error:  # noqa: BLE001 -- the process may have exited meanwhile.
+                self._event_logger.warning(
+                    "KORAIL Pydoll browser process stop failed error_type=%s", type(error).__name__
+                )
+            if process.poll() is None:
+                # Pydoll sends SIGKILL on timeout without waiting for the child to exit.
+                await finish_owned_cleanup(asyncio.to_thread(process.wait, timeout=1))
+        except Exception as error:  # noqa: BLE001 -- never delete a potentially active profile.
+            self._event_logger.warning(
+                "KORAIL Pydoll browser process cleanup failed error_type=%s", type(error).__name__
+            )
             return False
         return True
 

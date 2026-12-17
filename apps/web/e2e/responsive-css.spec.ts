@@ -549,30 +549,6 @@ async function expectReservationPolicyWithinBounds(
     expect(scheduleLayout.timeTop).toBeGreaterThanOrEqual(scheduleLayout.dateBottom);
     expect(scheduleLayout.documentScroll).toBeLessThanOrEqual(scheduleLayout.documentClient);
     expect(scheduleLayout.bodyScroll).toBeLessThanOrEqual(scheduleLayout.bodyClient);
-
-    const dateTrigger = page.getByRole("button", { name: /^가는 날:/ });
-    await dateTrigger.click();
-    const calendar = page.getByRole("dialog", { name: "가는 날 선택" });
-    const calendarBounds = await calendar.evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        top: rect.top,
-        right: rect.right,
-        bottom: rect.bottom,
-        left: rect.left,
-        position: window.getComputedStyle(element).position,
-        viewportWidth: document.documentElement.clientWidth,
-        viewportHeight: document.documentElement.clientHeight,
-      };
-    });
-    expect(calendarBounds.position).toBe("fixed");
-    expect(calendarBounds.top).toBeGreaterThanOrEqual(0);
-    expect(calendarBounds.left).toBeGreaterThanOrEqual(0);
-    expect(calendarBounds.right).toBeLessThanOrEqual(calendarBounds.viewportWidth);
-    expect(calendarBounds.bottom).toBeLessThanOrEqual(calendarBounds.viewportHeight);
-    await page.keyboard.press("Escape");
-    await expect(calendar).toBeHidden();
-    await expect(dateTrigger).toBeFocused();
   }
 
   await page.getByRole("checkbox", { name: /^SRT/ }).click();
@@ -745,6 +721,48 @@ async function expectMobileReadingOrder(page: Page, viewportHeight: number): Pro
       expect(enrollmentBox.y + enrollmentBox.height).toBeLessThanOrEqual(bottomNavBox.y + 0.5);
     }
   }
+}
+
+const shortDesktopViewport = { name: "short desktop", width: 981, height: 380 };
+
+for (const viewport of [...viewportCases, shortDesktopViewport]) {
+  test(`${viewport.name} can select the last departure calendar row`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await installMockApi(page, observeBrowser(page));
+    await page.goto("/");
+    const navigation = page.locator(usesCompactShell(viewport) ? ".bottom-nav" : ".side-nav");
+    await navigation.getByRole("button", { name: /새 대기/ }).click();
+
+    const trigger = page.getByRole("button", { name: /^가는 날:/ });
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const calendar = page.getByRole("dialog", { name: "가는 날 선택" });
+    await expect(calendar).toHaveCSS("position", "fixed");
+    await expect(calendar).toBeInViewport({ ratio: 1 });
+    await expectWithinViewport(calendar, viewport.width, "departure calendar");
+    await page.keyboard.press("Escape");
+    await expect(calendar).toBeHidden();
+    await expect(trigger).toBeFocused();
+
+    await trigger.click();
+    await calendar.getByRole("button", { name: "다음 달" }).click();
+    const lastDate = calendar.locator(".calendar-grid button").last();
+    const dateLabel = await lastDate.getAttribute("aria-label");
+    expect(dateLabel).toBeTruthy();
+    if (viewport === shortDesktopViewport) {
+      await calendar.hover();
+      await page.mouse.wheel(0, viewport.height);
+      await expect.poll(() => calendar.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    } else {
+      await lastDate.scrollIntoViewIfNeeded();
+    }
+    await expect(lastDate).toBeInViewport({ ratio: 1 });
+    await expectVisibleActionTarget(lastDate, "last calendar date");
+    await lastDate.click();
+    await expect(calendar).toBeHidden();
+    await expect(trigger).toHaveAccessibleName(`가는 날: ${dateLabel}`);
+    await expect(trigger).toBeFocused();
+  });
 }
 
 for (const viewport of viewportCases) {

@@ -1677,6 +1677,27 @@
   padding: 16px;
 }
 
+/* The modal locks page scrolling, so every date picker must fit the viewport. */
+@media (min-width: 761px) {
+  :where(.date-field) > .popover-scrim {
+    position: fixed;
+    inset: 0;
+    display: block;
+    border: 0;
+    background: rgba(7, 24, 42, 0.28);
+    cursor: default;
+  }
+
+  .journey-popover.calendar-popover {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
+    transform: translate(-50%, -50%);
+  }
+}
+
 .calendar-topbar {
   display: grid;
   grid-template-columns: 40px 1fr 40px;
@@ -2872,33 +2893,6 @@
 
   .train-result-card:has(.train-result-actions) .seat-class-grid {
     padding-bottom: 0;
-  }
-}
-
-/*
- * The Step 3 calendar is a real dialog.  Center it above the result list on
- * desktop instead of letting the absolute popover cover the time controls or
- * the first train card.  Mobile keeps the existing bottom-sheet treatment.
- */
-@media (min-width: 761px) {
-  .step-three-date-selector .popover-scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 109;
-    display: block;
-    border: 0;
-    background: rgba(7, 24, 42, 0.28);
-    cursor: default;
-  }
-
-  .step-three-date-selector .calendar-popover {
-    max-height: calc(100dvh - 48px);
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    z-index: 110;
-    overflow-y: auto;
-    transform: translate(-50%, -50%);
   }
 }
 

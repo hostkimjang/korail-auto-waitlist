@@ -1508,6 +1508,94 @@ async def test_wait_cannot_cross_the_original_submission_window(
     assert tab.callbacks == {}
 
 
+def prepare_negative_probe_deadline(
+    monkeypatch: pytest.MonkeyPatch, *, timeout: int, boundary: str
+) -> tuple[_PydollSession, ObservedLoginTab, AsyncMock, AsyncMock]:
+    """Only the official check supplies a verdict; the body is diagnostic."""
+    session, tab, submit = prepare_observed_login(monkeypatch, timeout_ms=timeout * 1000)
+    driver = session._login_driver
+    now = 0.0
+    driver._monotonic = lambda: now
+    monkeypatch.setattr(
+        session,
+        "_observe_login_submission_context",
+        partial(session._observe_login_submission_context, monotonic=lambda: now),
+    )
+
+    async def submitted() -> None:
+        tab.request(post_data=_login_post_data())
+        tab.response(mime="application/json")
+        tab.finish()
+
+    async def logged_out() -> bool:
+        nonlocal now
+        now = timeout + 0.01 if boundary == "late_probe" else timeout - 0.02
+        return False
+
+    async def advance(_: float) -> None:
+        nonlocal now
+        now = timeout + 0.1
+
+    execute = tab._execute_command
+
+    async def command(request: dict[str, object]) -> object:
+        nonlocal now
+        result = await execute(request)
+        if request.get("method") != "Network.getResponseBody":
+            return result
+        owner = driver._submission
+        assert owner is not None
+        if boundary in {"close", "rearm"}:
+            owner.close()
+            if boundary == "rearm":
+                owner.arm()
+        if boundary in {"rearm", "new_group", "403", "429"}:
+            tab.request("second")
+            tab.response(int(boundary) if boundary in {"403", "429"} else 200, request_id="second")
+            tab.finish("second")
+        if boundary != "immediate":
+            now = timeout + 0.01
+        if boundary == "timeout":
+            raise TimeoutError
+        return {"result": {"body": "{}", "base64Encoded": False}}
+
+    driver._sleep = advance
+    submit.side_effect = submitted
+    probe = AsyncMock(side_effect=logged_out)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    monkeypatch.setattr(tab, "_execute_command", command)
+    return session, tab, submit, probe
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize(
+    "boundary",
+    ["immediate", "delayed", "timeout", "late_probe", "close", "rearm", "new_group", "403", "429"],
+)
+async def test_negative_probe_deadline_during_diagnostic_read(
+    monkeypatch: pytest.MonkeyPatch, timeout: int, boundary: str
+) -> None:
+    session, tab, submit, probe = prepare_negative_probe_deadline(
+        monkeypatch, timeout=timeout, boundary=boundary
+    )
+    if boundary in {"immediate", "delayed", "timeout"}:
+        assert await session.ensure_authenticated(_credential()) is False
+    elif boundary in {"403", "429"}:
+        expected = BrowserProtectionDetected if boundary == "403" else BrowserRateLimited
+        with pytest.raises(expected):
+            await session.ensure_authenticated(_credential())
+    else:
+        with pytest.raises(PydollLoginResponseUnavailable):
+            await session.ensure_authenticated(_credential())
+    submit.assert_awaited_once()
+    probe.assert_awaited_once()
+    assert sum(c.get("method") == "Network.getResponseBody" for c in tab.command_calls) == (
+        0 if boundary == "late_probe" else 1
+    )
+    assert not tab.callbacks
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["header", "probe", "negative_probe"])
 async def test_closed_window_cannot_confirm_late_evidence(

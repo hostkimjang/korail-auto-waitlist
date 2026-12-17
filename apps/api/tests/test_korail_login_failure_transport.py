@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx2 import Response
 from pydantic import ValidationError
 
 from rail_waitlist.korail_browser_adapter_service import create_adapter_app
+from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserProtectionDetected,
     BrowserSourceUnavailable,
@@ -99,32 +101,81 @@ def test_only_observed_background_submission_is_classified(path, submit, classif
 def test_protected_click_error_reaches_background_wait_policy(
     monkeypatch: pytest.MonkeyPatch, path: str, status: int, classified: bool
 ) -> None:
-    from test_korail_pydoll_login_driver import _credential, prepare_protected_click
+    from test_korail_pydoll_login_driver import prepare_protected_click
 
     session, tab, submit, probe = prepare_protected_click(
         monkeypatch, status=status, classified=classified, click_error=True
     )
 
-    class DriverLogin(_LoginOnlyClient):
-        async def verify_credentials(self, _: object) -> bool:
-            with pacing.login_submission_pacing(
-                MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.REQUIRED
-            ):
-                return await session.ensure_authenticated(_credential())
-
-        async def prewarm_credentials(self, credential: object) -> bool:
-            with pacing.login_submission_pacing(
-                MemoryProviderCooldown(), pacing.LoginSubmissionPurpose.BACKGROUND
-            ):
-                return await session.ensure_authenticated(_credential())
-
-    _assert_blocked_login_response(path, DriverLogin(), classified and path == "/v1/prewarm-login")
+    _assert_blocked_login_response(
+        path, _DriverLogin(session), classified and path == "/v1/prewarm-login"
+    )
     submit.assert_awaited_once()
     probe.assert_not_awaited()
     assert not tab.callbacks
 
 
-def _assert_blocked_login_response(path: str, login: _ReservationClient, classified: bool) -> None:
+class _DriverLogin(_LoginOnlyClient):
+    def __init__(self, session: _PydollSession) -> None:
+        self.session = session
+
+    async def verify_credentials(self, _: object) -> bool:
+        return await self._login(pacing.LoginSubmissionPurpose.REQUIRED)
+
+    async def prewarm_credentials(self, credential: object) -> bool:
+        return await self._login(pacing.LoginSubmissionPurpose.BACKGROUND)
+
+    async def _login(self, purpose: pacing.LoginSubmissionPurpose) -> bool:
+        from test_korail_pydoll_login_driver import _credential
+
+        with pacing.login_submission_pacing(MemoryProviderCooldown(), purpose):
+            return await self.session.ensure_authenticated(_credential())
+
+
+@pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize(
+    "boundary",
+    ["immediate", "delayed", "timeout", "late_probe", "close", "rearm", "new_group", "429"],
+)
+def test_negative_probe_deadline_transport(
+    monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, boundary: str
+) -> None:
+    from test_korail_pydoll_login_driver import prepare_negative_probe_deadline
+
+    session, tab, submit, probe = prepare_negative_probe_deadline(
+        monkeypatch, timeout=timeout, boundary=boundary
+    )
+    response = _post_login(path, _DriverLogin(session))
+    submit.assert_awaited_once()
+    probe.assert_awaited_once()
+    assert sum(c.get("method") == "Network.getResponseBody" for c in tab.command_calls) == (
+        0 if boundary == "late_probe" else 1
+    )
+    assert not tab.callbacks
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    if boundary in {"immediate", "delayed", "timeout"}:
+        expected: dict[str, object] = {"outcome": "auth_required"}
+        if path == "/v1/prewarm-login":
+            expected["submission_dispatched"] = True
+    elif boundary == "429":
+        expected = {"outcome": "provider_blocked"}
+        if path == "/v1/prewarm-login":
+            expected["background_submission_blocked"] = True
+    else:
+        expected = {
+            "outcome": "failed",
+            "failure_kind": "provider_submission_failed",
+            "retry_after_seconds": 300,
+        }
+    assert response.json() == expected
+    assert response.headers.get("retry-after") == (
+        "300" if expected["outcome"] == "failed" else None
+    )
+
+
+def _post_login(path: str, login: _ReservationClient) -> Response:
     app = create_adapter_app(token=TOKEN, readiness_probe=ready, reservation_client=login)
     with TestClient(app) as client:
         response = client.post(
@@ -138,6 +189,11 @@ def _assert_blocked_login_response(path: str, login: _ReservationClient, classif
                 }
             },
         )
+    return response
+
+
+def _assert_blocked_login_response(path: str, login: _ReservationClient, classified: bool) -> None:
+    response = _post_login(path, login)
     assert response.status_code == 200
     assert response.json() == (
         {"outcome": "provider_blocked", "background_submission_blocked": True}

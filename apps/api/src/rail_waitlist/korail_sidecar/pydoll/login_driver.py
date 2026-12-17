@@ -1711,15 +1711,18 @@ class PydollLoginDomDriver:
         submitted_at = self._monotonic()
         deadline = submitted_at + self._timeout_seconds
         official_session_unavailable = False
-        probe_owner: _submission_owner.PydollLoginSubmission | None = None
-        probe_revision: int | None = None
+        probe_group: tuple[int, int] | None = None
         retry_group: tuple[int, int] | None = None
         observed_submission = self._submission
         epoch = observed_submission.window_epoch if observed_submission is not None else None
         while self._monotonic() < deadline:
             # The observer starts before the click, so it can expire first. Only
             # the final checks below can use an already received negative result.
-            if probe_owner is not None and probe_owner.active_group is None:
+            if (
+                probe_group is not None
+                and observed_submission is not None
+                and observed_submission.active_group is None
+            ):
                 break
             if retry_group is not None and observed_submission is not None:
                 self._require_retry_group(observed_submission, retry_group)
@@ -1816,7 +1819,6 @@ class PydollLoginDomDriver:
                     await self._sleep(0.1)
                     continue
                 attempt.post_submit_authenticated = probe_authenticated
-                probe_owner, probe_revision = observed_submission, group[1]
                 self._event_logger.info(
                     "KORAIL login session marker stage=integration_failure_confirmation "
                     "header=true official_session=%s",
@@ -1840,7 +1842,7 @@ class PydollLoginDomDriver:
                     )
                     if self._same_submission_group(observed_submission, group, verification_mode):
                         attempt.post_submit_authenticated = probe_authenticated
-                        probe_owner, probe_revision = observed_submission, group[1]
+                        probe_group = group
                         if not probe_authenticated:
                             body_outcome = await observed_submission.classify_completed_response(
                                 self._execute_command
@@ -1849,9 +1851,7 @@ class PydollLoginDomDriver:
                                 raise BrowserProtectionDetected(
                                     "marker_macro_err1", "login_response"
                                 )
-                            if not self._same_submission_group(
-                                observed_submission, group, verification_mode
-                            ):
+                            if not self._retains_negative_probe(observed_submission, group):
                                 official_session_unavailable = True
                     else:
                         # A later POST invalidates either probe outcome, even if that
@@ -1893,15 +1893,24 @@ class PydollLoginDomDriver:
         # A stale or unavailable outcome must not become auth_required at the deadline.
         if (
             official_session_unavailable
-            or probe_owner is None
-            or probe_revision is None
-            or self._submission is not probe_owner
-            or probe_owner.window_epoch != epoch
-            or probe_owner.group_revision != probe_revision
-            or probe_owner.authentication_verification_mode() != "standard"
+            or observed_submission is None
+            or probe_group is None
+            or not self._retains_negative_probe(observed_submission, probe_group)
         ):
             raise self._login_response_failure(submission)
         return False
+
+    def _retains_negative_probe(
+        self, owner: _submission_owner.PydollLoginSubmission, group: tuple[int, int]
+    ) -> bool:
+        # New evidence requires an active group. A negative accepted on time survives
+        # expiry during diagnostics or polling, but not close, re-arm or a later POST.
+        return (
+            self._submission is owner
+            and owner.window_epoch == group[0]
+            and owner.group_revision == group[1]
+            and owner.authentication_verification_mode() == "standard"
+        )
 
     @staticmethod
     def _raise_if_submission_protected(

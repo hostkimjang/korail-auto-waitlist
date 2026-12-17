@@ -525,7 +525,7 @@ iOS·iPadOS 16.4 이상은 홈 화면에 설치한 Web App에서 표준 Web Push
 - 미해소 `UNKNOWN`과 정확한 결제 완료 근거의 fence는 후보별이 아니라 watch 전체의 모든 attempt를 대상으로 계산합니다. 한 후보에 active 미해소 `UNKNOWN`이 있으면 다른 후보의 더 늦은 시도나 새 공식 가용 관측도 우회 예약을 열지 못하고, 정확한 결제 완료 근거가 하나라도 있으면 모든 후속 예약을 막습니다. 원본이 `CONFIRMED_ABSENT`로 해소되면 이 watch-global fence도 끝나므로 다른 후보 B의 fresh 가용성은 정상 최초 episode를 열 수 있고, 원본 A 자체만 confirmed-absent 복구 episode를 한 번 사용합니다. 수동 복구는 유일한 원본 attempt를 가리키는 child lineage로 한 번만 소비하며, 그 child가 다시 `UNKNOWN`이 되어도 같은 예외를 재귀 적용하지 않습니다.
 - `UNKNOWN`의 공식 확인이 계속 `INCONCLUSIVE`이면 최초 확인과 별도로 최대 6회까지 30초, 30초, 30초, 5분, 15분, 60분 간격으로 확인합니다. 세 번째 재확인부터는 자동 확인을 계속하면서도 사용자가 공식 예약 내역을 직접 확인해 제한적인 1회 재개를 승인할 수 있습니다. 여섯 번째까지 결론이 없거나 마지막 한 번만 `NOT_FOUND`인 경우는 `exhausted_unresolved`로 닫아 더 이상 무한 재확인하지 않습니다. 단 공식 페이지에 도달조차 못한 `official_read_unavailable`은 이 횟수를 소비하지 않습니다. 인증된 session이 없는 순간의 확인은 운영사에게 아무것도 묻지 못한 상태이므로, 살아 있는 예약을 근거 없이 미해결로 닫지 않습니다. 이 상태는 불명확한 예약 결과가 session을 폐기한 직후에 자주 발생합니다. 횟수를 아끼는 대신 다음 확인은 `UNKNOWN`과 결제 대기 모두 시도 시작 뒤 경과 시간만큼(최소 30초, 최대 15분) 미루며, 횟수 간격표가 더 길면 그 값을, 결제기한이 더 이르면 기한을 씁니다. 그래서 읽기 불가가 이어져도 같은 공식 목록 읽기를 관측 주기마다 즉시 반복하지 않습니다. 즉시 확인은 아직 한 번도 재확인하지 않은(`last_reconciled_at` 없음) 시도에만 적용합니다.
 - 인증 필요·운영사 보호 신호는 예약 명령 경계를 기준으로 분리합니다. 영속된 `reservation_requested` 전에 끝난 시도만 `AUTH_REQUIRED`·`PROVIDER_BLOCKED`와 재인증 뒤 `auth:` 예약 episode를 가질 수 있습니다. 그 단계 뒤의 terminal 또는 최초 공식 확인에서 같은 신호가 나오면 명령 결과를 `UNKNOWN`으로 보존하고 계정·watch만 `auth_required`로 멈추며, 같은 credential generation을 다시 인증해도 새 예약 없이 read-only reconciliation만 재개합니다. 단, 같은 최초 확인에서 provider별 exact `CONFIRMED_PAYMENT_REQUIRED`·`CONFIRMED_PAID` 양성 근거를 얻었다면 그 근거가 terminal의 인증·보호 신호보다 우선합니다. 재확인 중의 인증·보호 신호는 6회 evidence 횟수를 소비하지 않고 기존 수동 승인 marker를 지우며, 새 generation은 과거 시도의 예약 상태를 자동으로 이어서 판단하지 않습니다. legacy `AUTH_REQUIRED`·`PROVIDER_BLOCKED` 행도 `reservation_requested`가 남아 있으면 재인증 시 `UNKNOWN`으로 정규화하고 예약 claim을 허용하지 않습니다. 인증·보호 근거는 해당 provider와 credential generation의 계정 행에 먼저 적용합니다. 외부 I/O 중 watch 삭제가 이긴 경합에서는 존재하지 않는 watch 전이·outbox를 만들지 않지만 계정 강등만 커밋해 provider-global 호출 gate가 삭제된 aggregate와 함께 사라지지 않게 합니다.
-- `NOT_AVAILABLE` 뒤에는 확정적인 판매 불가 관측과 그 이후의 새 행동 가능 관측이 모두 있어야 다음 빈자리 안내를 엽니다. 연속 행동 가능 관측만으로 즉시 재시도하지 않습니다.
+- `NOT_AVAILABLE` 뒤에는 확정적인 판매 불가 관측과 그 이후의 새 행동 가능 관측이 모두 있어야 다음 가용성 에피소드를 엽니다. 연속 행동 가능 관측만으로 즉시 재시도하지 않습니다.
 - adapter가 정상 반환한 `FAILED`는 예약 명령 전달 전 종료가 확인된 결과이므로 공식 예약 내역 수동 확인을 요구하지 않습니다. 반대로 KORAIL·SRT 외부 호출 경계를 탈출한 timeout·transport·5xx·응답 검증 예외는 명령 전달 여부를 증명할 수 없으므로 `UNKNOWN`으로 보존해 공식 확인과 재조정으로 보냅니다. KORAIL은 예약 click 사실이나 `reservation_requested` 시각 중 하나만 남은 부분 증거도 전달 가능성으로 간주해 `UNKNOWN`으로 잠급니다. `0040_legacy_failed_unknown`은 이 구분을 영속하기 전 외부 provider가 남긴 `FAILED/PROVIDER_UNAVAILABLE` 중 확인·재조정 근거가 없는 완료 행을 배포 시 한 번 `UNKNOWN`으로 보수 정규화하고 즉시 읽기 전용 재확인을 예약합니다. 이 데이터 fence는 downgrade로 되돌리지 않으며, 구버전으로 복귀해야 하면 업그레이드 전 검증 백업을 복원합니다. 보호 응답과 공식 부재가 두 번 확인되지 않은 `UNKNOWN`은 자동으로 새 시도를 열지 않고 공식 예약 내역 확인 또는 계정·운영 상태 확인을 안내합니다.
 - 공식 확인에서 미결제 보류 종료가 확정되면 좌석 감시는 재개하고 작업 전체의 자동 예매는 사용자 승인까지
   멈춥니다. 예약 목록의 대상 부재와 결제기한 경과에 같은 정책을 적용합니다. 다른 후보에 새 좌석이 나오거나
@@ -1442,7 +1442,7 @@ module attribute로 노출되던 SRT identity formatter 3개도 호환 alias로 
 ## 중복과 장애를 다루는 방법
 
 - 상태 변경 요청은 같은 요청 키로 다시 들어오면 기존 결과를 재사용합니다.
-- 웹의 start 요청은 서로 다른 최초 시작·재개 이벤트마다 새 멱등 키를 만들고, 한 HTTP 호출 내부의
+- 웹의 start 요청은 서로 다른 최초 시작·재개 에피소드마다 새 멱등 키를 만들고, 한 HTTP 호출 내부의
   transport 재시도만 같은 키를 재사용합니다. 따라서 일시정지 전 start 결과가 이후 resume을 가로막지 않습니다.
 - pause·resume·cancel·정책 변경과 교차한 이전 웹 목록 응답은 mutation epoch로 폐기하고, 성공 응답을 반영한
   뒤 canonical 목록을 다시 읽습니다. 기록 삭제 항목은 서버 목록에서 실제 부재가 확인될 때까지 tombstone으로

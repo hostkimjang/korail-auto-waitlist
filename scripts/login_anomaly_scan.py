@@ -531,10 +531,20 @@ def _gate_hold_assessment(
             )
         episode_first = marks[0].ts
         new_marks = marks
+    # 소견 ③(t_8886f5d9): 복구 관측 여부를 스테일 분기보다 먼저 계산한다 — 근거가
+    # 말라도 같은 런에서 복구가 관측됐으면 닫힘 레이블은 RECOVERED여야 한다.
+    # STALE_CLOSED는 복구 확인 없는 침묵 종료 전용(문서 규칙 4 계약).
+    recovered = (
+        any(recovery.ts > episode_first for recovery in recoveries) if episode_first else False
+    )
     if new_marks:
         hold_last = new_marks[-1].ts if hold_last is None else max(hold_last, new_marks[-1].ts)
         count += len(new_marks)
-    elif hold_last is not None and now - hold_last > timedelta(minutes=GATE_HOLD_STALE_MINUTES):
+    elif (
+        hold_last is not None
+        and not recovered
+        and now - hold_last > timedelta(minutes=GATE_HOLD_STALE_MINUTES)
+    ):
         # 복구 확인 없이 근거가 말랐다: 에피소드를 닫는다(오탐 무한 누적 방지).
         elapsed = int((now - episode_first).total_seconds() // 60) if episode_first else 0
         return _GateAssessment(
@@ -552,9 +562,6 @@ def _gate_hold_assessment(
             False,
         )
     elapsed_min = int((now - episode_first).total_seconds() // 60) if episode_first else 0
-    recovered = (
-        any(recovery.ts > episode_first for recovery in recoveries) if episode_first else False
-    )
     detail = f"gates={','.join(sorted(gate_tokens))},elapsed_min={elapsed_min}"
     fired = (not recovered) and elapsed_min >= config.gate_hold_alert_minutes
     patch = {

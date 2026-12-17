@@ -23,6 +23,15 @@ from types import ModuleType
 import pytest
 
 SCRIPT_PATH = Path(__file__).resolve().parents[3] / "scripts" / "login_anomaly_scan.py"
+# 소견 ①②③(t_8886f5d9) 문서핀: 출력 계약 문서를 호스트에서 직접 읽어 고정한다.
+# 컨테이너 이미지에는 문서가 마운트되지 않는다 — observability 계약 테스트와 동일한
+# skipif 관례로 호스트 전용 계약을 표시한다.
+DETECTION_DOC_PATH = Path(__file__).resolve().parents[3] / "docs" / "LOGIN_ANOMALY_DETECTION.md"
+
+requires_detection_doc = pytest.mark.skipif(
+    not DETECTION_DOC_PATH.exists(),
+    reason="repository docs are not mounted in the API test image (host-only contract)",
+)
 
 # 12/15 사건 발생 시각(20:22 KST = 11:22 UTC)을 기준으로 삼는 결정론적 시계.
 NOW = datetime(2026, 12, 15, 11, 22, tzinfo=UTC)
@@ -821,6 +830,32 @@ class TestGateHoldSignal:
         entry = v2.new_state[script.RULE_GATE_HOLD]
         assert entry["last_status"] == script.LAST_STATUS_STALE
 
+    def test_stale_evidence_with_same_run_recovery_closes_recovered(
+        self, script: ModuleType
+    ) -> None:
+        """소견 ③ 코너(t_8886f5d9): 근거 침묵과 복구 관측이 같은 런에 겹치면
+        닫힘 레이블은 STALE_CLOSED가 아니라 RECOVERED여야 한다 — STALE_CLOSED는
+        복구 확인 없는 침묵 종료 전용이다(문서 규칙 4 계약)."""
+        cfg = script.ScanConfig()
+        v1 = evaluate_parsed(
+            script, script.parse_log_lines([gate_line(at(-5), script.MARKER_LOGIN_GATE_REJECTED)])
+        )
+        # 근거는 침묵(스테일 창 90분 초과)하지만 같은 런의 로그에 복구가 남아 있다
+        # (크론 공백 후와 넓은 수집창으로 관측 가능한 희소 코너).
+        v2 = evaluate_parsed(
+            script,
+            script.parse_log_lines([probe_line(at(50), "authenticated")]),
+            now=at(195),
+            state=v1.new_state,
+            config=cfg,
+        )
+        assert not v2.fired
+        gate_rule = v2.rule(script.RULE_GATE_HOLD)
+        assert gate_rule.reason == "recovered"
+        entry = v2.new_state[script.RULE_GATE_HOLD]
+        assert entry["last_status"] == script.LAST_STATUS_RECOVERED
+        assert entry["resolved_at"]
+
     def test_disabled_by_zero_threshold_never_tracks_or_fires(self, script: ModuleType) -> None:
         cfg = script.ScanConfig(gate_hold_alert_minutes=0)
         verdict = evaluate_parsed(
@@ -927,6 +962,37 @@ class TestGateOverlapRecording:
         assert verdict.rule(script.RULE_SUBMISSION).gate_overlap_min is None
         # 게이트 룰 자기 자신과의 겹침은 싣지 않는다.
         assert verdict.rule(script.RULE_GATE_HOLD).gate_overlap_min is None
+
+
+class TestDetectionDocOutputContract:
+    """소견 ①②③(t_8886f5d9): 문서 출력 계약 문구가 실제 스크립트 출력·동작과 일치한다."""
+
+    @requires_detection_doc
+    def test_gate_hold_line_description_matches_rendered_fields(self) -> None:
+        # ① 실제 GATE_HOLD 줄 필드: 마커 수(markers)·관측 구간(first/last)·
+        # 경과 분(oldest_min)·복구 관측 여부(recovery_observed).
+        text = DETECTION_DOC_PATH.read_text(encoding="utf-8")
+        assert "마커 수·구간·경과 분·복구 관측 여부" in text
+        assert "`markers`·`first`/`last`·`oldest_min`·`recovery_observed`" in text
+        # 오기 잔여 방지: 출력에 없는 '마커 종류', 필드명이 아닌 '근무 시간'.
+        assert "마커 종류" not in text
+        assert "근무 시간" not in text
+
+    @requires_detection_doc
+    def test_gate_overlap_min_zero_recorded_without_crossing(self) -> None:
+        # ② 실제 동작: 구간 교차가 없어도 0으로 기록된다
+        # (_overlap_minutes의 end<=start → 0 분기).
+        text = DETECTION_DOC_PATH.read_text(encoding="utf-8")
+        assert "교차하지 않으면 `0`으로 기록" in text
+        # 오기 잔여 방지: 기록 조건과 어긋나던 '관측 창 안에 있으면' 조건부 서술.
+        assert "관측 창 안에 있으면 겹침 분" not in text
+
+    @requires_detection_doc
+    def test_stale_close_label_is_reserved_for_unconfirmed_silence(self) -> None:
+        # ③ 닫힘 레이블 계약: 같은 런 복구 관측 시 RECOVERED,
+        # STALE_CLOSED는 복구 확인 없는 침묵 종료 전용이다.
+        text = DETECTION_DOC_PATH.read_text(encoding="utf-8")
+        assert "`STALE_CLOSED`는 복구 확인 없는 침묵 종료 전용" in text
 
 
 class TestStateFormatCompat:

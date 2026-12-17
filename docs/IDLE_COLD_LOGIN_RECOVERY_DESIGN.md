@@ -43,7 +43,7 @@
 
 `finish_prewarm(outcome=None)`(:343-400, finally:926-933)는 in_flight를 정리하고 backoff를 갱신하지 않으므로, defer 경로 자체는 상태를 남기지 않는다. **deferred_until·in-process 게이트·루프 생존 여부 모두 외부 관찰 불가능**한 것이 G2의 핵심이다.
 
-**스캔 측 커버리지 현황(12-17 갱신, t_e0f58607)**: 위 표의 게이트 가시성은 옵션 A 구현(t_8754df0e)으로 `login gate rejected`·`hold heartbeat`·`deferred` 마커가 보강됐고, 이상 스캔(`scripts/login_anomaly_scan.py`)이 이를 제4 신호 `GATE_HOLD_UNOBSERVED`(임계 기본 120분 — 무음 게이팅 가시화 포함)로 감시한다 — 기준·임계는 `docs/LOGIN_ANOMALY_DETECTION.md`. 다만 스캔은 사후 경고일 뿐 홀드 자체를 풀지 않으며, 루프 생존(c3) 판별 수단은 여전히 없다 — 능동 확인 제안은 §9 참조.
+**스캔 측 커버리지 현황(12-17 갱신, t_e0f58607)**: 위 표의 게이트 가시성은 옵션 A 구현과 후속 추가로 보강됐다 — `login gate rejected`·`deferred` 마커는 t_8754df0e, 홀드 지속 하트비트는 후속 t_f6bce164에서 추가됐고, 이상 스캔(`scripts/login_anomaly_scan.py`)이 이를 제4 신호 `GATE_HOLD_UNOBSERVED`(임계 기본 120분 — 무음 게이팅 가시화 포함)로 감시한다 — 기준·임계는 `docs/LOGIN_ANOMALY_DETECTION.md`. 다만 스캔은 사후 경고일 뿐 홀드 자체를 풀지 않으며, 루프 생존(c3) 판별 수단은 여전히 없다 — 능동 확인 제안은 §9 참조.
 
 ## 4. G2 동결 원인의 확정 정도
 
@@ -138,8 +138,8 @@ redis-cli --scan --pattern "rail-waitlist:korail:*" ; redis-cli -n <db> --scan -
   정렬). 그보다 자주 하면 침묵 해소의 한계 효익이 감소하고 보호 계층 노출만 늘어난다.
 - 예산: 사이클당 프로바이더당 고작 1회, 일 상한(예: 24회)으로 실패 기간 누적을 막는다. 프로브
   실패 시 재시도하지 않는다(1회 관측으로만 센다 — 재시도는 보호 계층 노출을 증폭시킨다).
-- 오프피크: 시간대 제한은 특례를 두지 않는다(세션 상태는 시각과 무관). 기존 유휴 루프(워커
-  `_idle_loop`) 정렬로 자연 트래픽 분산을 유지한다.
+- 오프피크: 시간대 제한은 특례를 두지 않는다(세션 상태는 시각과 무관). 기존 유휴 진입 통제(loginCheck
+  수요 게이트·`idle_login_budget`) 정렬로 자연 트래픽 분산을 유지한다.
 
 ### 9.4 오탐 방지
 

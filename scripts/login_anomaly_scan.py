@@ -6,7 +6,8 @@
     일일 점검(09:00)과 매시 정체 감시 크론(435a48e9c4ee)은 '행 24시간 경과 정체'만
     판정하므로 밤사이 발생한 로그인 이상을 잡지 못한다. 이 스크립트는 기존 기준을
     바꾸지 않는 별개 신규 감지로, 분 단위로 운영 로그 마커를 스캔해 발동/무음
-    판정을 낸다. 적용(크론 연결)과 운전은 리드가 owns하며, 이 스크립트는 읽기
+    판정을 낸다. --query-day는 파일에서 KST 일별 조회량과 제한 분포만 집계한다.
+    크론 연결과 운영은 리드가 맡으며, 이 스크립트는 읽기
     전용이다 — 상태 파일(--state-file) 외에는 아무것도 쓰지 않는다.
 
 마커 출처 (프로덕션 리터럴 — 기준안 문서는 docs/LOGIN_ANOMALY_DETECTION.md):
@@ -21,8 +22,13 @@
       ``persistence failed`` — provider_account_management/runtime.py
     - ``Provider runtime login gate rejected/hold heartbeat/deferred`` — 같은
       파일의 로그인 게이트 홀드 근거(t_e0f58607 신설 신호 GATE_HOLD_UNOBSERVED)
+    - 로그인 관찰 중단, 장기 cold/null, 조회 제한은 각각 login_driver.py,
+      provider_account_management/runtime.py, search_coordinator.py에서 기록한다.
 
-룰 (기본값 — 전부 CLI로 조정):
+룰 (기본값):
+    - LOGIN_OBSERVATION_ABORTED, COLD_SESSION_PROLONGED: 윈도우 안에서 마지막
+      KORAIL 인증 이후 해당 마커가 1건 이상이면 발동한다.
+    - HTTP_REPLAY_8003: 윈도우 내 해당 조회 제한 1건 이상. 로그인 성공과 별개다.
     - SUBMISSION_FAILURE_REPEATED: 활동 윈도우(기본 15분) 내 제출 실패 관찰이
       임계(기본 2회) 이상, 그리고 마지막 복구(authenticated) 이후 것만 → 발동.
     - PREWARM_ANOMALY: 윈도우 내 나쁜 프리워밍 결과(auth_required/failed/
@@ -67,6 +73,7 @@
 `docker ps`로 확인해 주입한다):
     scripts/login_anomaly_scan.py \\
         --docker-container railwait-<hash>-korail-browser-adapter-1 \\
+        --docker-container railwait-<hash>-api-1 \\
         --docker-container railwait-<hash>-worker-1 \\
         --state-file logs/login-anomaly-scan/state.json
 """
@@ -82,7 +89,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +102,11 @@ RULE_SUBMISSION = "SUBMISSION_FAILURE_REPEATED"
 RULE_PREWARM = "PREWARM_ANOMALY"
 RULE_SESSION_LOST = "SESSION_LOST_PERSISTENT"
 RULE_GATE_HOLD = "GATE_HOLD_UNOBSERVED"
-RULE_ORDER = (RULE_SUBMISSION, RULE_PREWARM, RULE_SESSION_LOST, RULE_GATE_HOLD)
+RULE_OBSERVATION = "LOGIN_OBSERVATION_ABORTED"
+RULE_COLD = "COLD_SESSION_PROLONGED"
+RULE_REPLAY = "HTTP_REPLAY_8003"
+CONTAINER_RULES = (RULE_OBSERVATION, RULE_COLD, RULE_REPLAY)
+RULE_ORDER = (RULE_SUBMISSION, RULE_PREWARM, RULE_SESSION_LOST, RULE_GATE_HOLD, *CONTAINER_RULES)
 
 STATUS_FIRE = "FIRE"
 STATUS_SUPPRESSED = "SUPPRESSED_ONGOING"
@@ -149,6 +160,7 @@ class LogEvent:
     kind: str
     token: str = ""
     service: str = ""
+    korail_recovery: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,6 +274,21 @@ def _parse_timestamp(value: object) -> datetime | None:
 def classify(message: str) -> tuple[str, str] | None:
     """마커 라인면 (종류, 비민감 토큰)을, 무관 라면 None을 반환한다."""
 
+    if message.startswith("KORAIL login observation window ") and (
+        "result=aborted:BrowserSourceUnavailable" in message.split()
+    ):
+        return RULE_OBSERVATION, "BrowserSourceUnavailable"
+    if message == (
+        "Provider runtime cold session prolonged provider=KORAIL credential_generation=null"
+    ):
+        return RULE_COLD, "cold_unbound"
+    if message.startswith("KORAIL 운영사 조회를 중단합니다 ") and {
+        "event=provider_query_completed",
+        "outcome=provider_access_restricted",
+        "stage=http_replay",
+        "trigger=marker_code_8003",
+    }.issubset(message.split()):
+        return RULE_REPLAY, "marker_code_8003"
     if message.startswith(MARKER_SUBMISSION_FAILURE):
         layer = _FAILURE_LAYER.search(message)
         return KIND_SUBMISSION, layer.group(1) if layer else ""
@@ -315,7 +342,53 @@ class ParsedLog:
     ignored_text: int
 
 
-def parse_log_lines(lines: Iterable[str]) -> ParsedLog:
+def _classify_query(message: str) -> tuple[str, str] | None:
+    if not message.startswith("KORAIL 운영사 조회"):
+        return None
+    fields = message.split()
+    if "event=provider_query_completed" not in fields:
+        return None
+    if "outcome=provider_access_restricted" in fields:
+        trigger = next(
+            (
+                name
+                for name in ("marker_code_8002", "marker_code_8003", "marker_macro_err1")
+                if f"trigger={name}" in fields
+            ),
+            "other",
+        )
+        replay = classify(message) == (RULE_REPLAY, "marker_code_8003")
+        return (RULE_REPLAY if replay else "restricted"), trigger
+    if "outcome=success" in fields:
+        return "success", ""
+    if "outcome=rate_limited" in fields:
+        return "rate_limited", ""
+    return "other", ""
+
+
+def _daily_query_report(parsed: ParsedLog, day: date) -> dict[str, Any]:
+    kst = timezone(timedelta(hours=9))
+    events = [event for event in parsed.events if event.ts.astimezone(kst).date() == day]
+    triggers: dict[str, int] = {}
+    for event in events:
+        if event.kind in {RULE_REPLAY, "restricted"}:
+            triggers[event.token] = triggers.get(event.token, 0) + 1
+    return {
+        "day_kst": day.isoformat(),
+        "completed": len(events),
+        "success": sum(event.kind == "success" for event in events),
+        "rate_limited": sum(event.kind == "rate_limited" for event in events),
+        "restricted": sum(triggers.values()),
+        "http_replay_8003": sum(event.kind == RULE_REPLAY for event in events),
+        "restriction_triggers": triggers,
+        "first_utc": events[0].ts.isoformat() if events else None,
+        "last_utc": events[-1].ts.isoformat() if events else None,
+        "malformed": parsed.malformed,
+        "ignored_text": parsed.ignored_text,
+    }
+
+
+def parse_log_lines(lines: Iterable[str], *, query_only: bool = False) -> ParsedLog:
     """JSON 라인들을 이벤트로 변환한다.
 
     집계 장식을 나눈다(t_e0f58607): 아예 JSON이 아닌 라인(워커 컨테이너 플레인
@@ -345,7 +418,9 @@ def parse_log_lines(lines: Iterable[str]) -> ParsedLog:
         if timestamp is None or not isinstance(message, str):
             malformed += 1
             continue
-        classified = classify(message)
+        classified = classify(message) if not query_only else _classify_query(message)
+        if query_only and classified is None:
+            continue
         service = record.get("service")
         events.append(
             LogEvent(
@@ -353,6 +428,14 @@ def parse_log_lines(lines: Iterable[str]) -> ParsedLog:
                 kind=classified[0] if classified else "",
                 token=classified[1] if classified else "",
                 service=service if isinstance(service, str) else "",
+                korail_recovery=bool(
+                    classified
+                    and classified[0] == KIND_RECOVERY
+                    and (
+                        message.startswith("KORAIL ")
+                        or "provider=korail" in message.lower().split()
+                    )
+                ),
             )
         )
     events.sort(key=lambda event: event.ts)
@@ -807,7 +890,7 @@ def evaluate(
 
     previous = state or {}
     effective_previous = _open_episodes(previous)
-    candidates = (
+    candidates = [
         _candidate(
             RULE_SUBMISSION,
             submissions,
@@ -842,7 +925,7 @@ def evaluate(
             },
             healed=_healed(effective_previous.get(RULE_SESSION_LOST), recovery_after_lost),
         ),
-    )
+    ]
     gate_assessment = _gate_hold_assessment(
         events,
         [event for event in events if event.kind == KIND_RECOVERY],
@@ -850,7 +933,29 @@ def evaluate(
         now,
         config,
     )
-    candidates = (*candidates, gate_assessment.candidate)
+    candidates.append(gate_assessment.candidate)
+    korail_recovery = max(
+        (event.ts for event in act_window if event.korail_recovery),
+        default=None,
+    )
+    for rule in CONTAINER_RULES:
+        # A successful login cannot resolve a search restriction. Only a KORAIL
+        # recovery counts for the KORAIL-specific login and cold markers.
+        recovery = None if rule == RULE_REPLAY else korail_recovery
+        matches = [
+            event
+            for event in act_window
+            if event.kind == rule and (recovery is None or event.ts > recovery)
+        ]
+        candidate = _candidate(
+            rule,
+            matches,
+            threshold=1,
+            detail_prefix="marker",
+            tokens={event.token for event in matches},
+            healed=_healed(effective_previous.get(rule), recovery),
+        )
+        candidates.append(candidate)
 
     gate_span = _gate_span(events)
     now_iso = now.astimezone(UTC).isoformat()
@@ -1031,6 +1136,9 @@ def main(
     parser.add_argument("--log-file", action="append", default=[], metavar="PATH")
     parser.add_argument("--docker-container", action="append", default=[], metavar="NAME")
     parser.add_argument("--since-minutes", type=int, default=None)
+    parser.add_argument(
+        "--query-day", metavar="YYYY-MM-DD", help="KST 일별 조회 통계 JSON (로그 파일 전용)"
+    )
     parser.add_argument("--window-minutes", type=int, default=15)
     parser.add_argument("--submission-failure-threshold", type=int, default=2)
     parser.add_argument("--logged-out-persist-minutes", type=int, default=10)
@@ -1062,6 +1170,23 @@ def main(
         print("ERROR invalid --now timestamp", file=sys.stderr)
         return EXIT_CONFIG
 
+    day = None
+    if args.query_day is not None:
+        try:
+            day = date.fromisoformat(args.query_day)
+        except ValueError:
+            pass
+        if (
+            day is None
+            or day.isoformat() != args.query_day
+            or args.docker_container
+            or args.state_file is not None
+            or args.since_minutes is not None
+            or args.now is not None
+        ):
+            print("ERROR --query-day requires YYYY-MM-DD and log files only", file=sys.stderr)
+            return EXIT_CONFIG
+
     lines: list[str] = []
     for file_text in args.log_file:
         path = Path(file_text)
@@ -1071,6 +1196,10 @@ def main(
             print(f"ERROR unreadable log file {path}: {error}", file=sys.stderr)
             return EXIT_SOURCE
         lines.extend(content.splitlines())
+    if day is not None:
+        report = _daily_query_report(parse_log_lines(lines, query_only=True), day)
+        print(json.dumps(report, ensure_ascii=False))
+        return EXIT_OK
     since_minutes = args.since_minutes
     if since_minutes is None:
         since_minutes = args.window_minutes + args.logged_out_persist_minutes + 5

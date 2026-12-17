@@ -17,6 +17,8 @@ from typing import Protocol
 
 
 class LoginSubmissionPacer(Protocol):
+    async def check(self) -> None: ...
+
     async def admit_login_submission(self) -> None: ...
 
     async def record_login_submission(self) -> None: ...
@@ -27,7 +29,7 @@ class LoginSubmissionPurpose(StrEnum):
 
     # Startup prewarm and keepalive: deferrable, so the shared minimum interval applies.
     BACKGROUND = "background"
-    # Reservation or explicit user verification: never deferred, only recorded.
+    # Required logins skip interval pacing, never the shared protection hold.
     REQUIRED = "required"
 
 
@@ -104,6 +106,9 @@ async def admit_login_submission() -> None:
 async def record_login_submission() -> None:
     scope = _CURRENT_SCOPE.get()
     if scope is not None:
+        # A concurrent search can publish a shared hold while the form is being
+        # prepared. Stop before recording or dispatching, even for REQUIRED logins.
+        await scope.pacer.check()
         await scope.pacer.record_login_submission()
 
 

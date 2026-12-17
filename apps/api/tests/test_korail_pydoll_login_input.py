@@ -13,10 +13,15 @@ import pytest
 
 from rail_waitlist.korail_pydoll_browser import KorailCredentialInput, _PydollSession
 from rail_waitlist.korail_sidecar.browser_contracts import BrowserSourceUnavailable
+from rail_waitlist.korail_sidecar.provider_cooldown import (
+    MemoryProviderCooldown,
+    ProviderCooldownDeferred,
+)
 from rail_waitlist.korail_sidecar.pydoll.auth_contracts import KorailLoginMethod
 from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import (
     LoginSubmissionPurpose,
     login_submission_pacing,
+    observe_login_submission,
 )
 
 
@@ -224,9 +229,45 @@ async def test_live_input_script_rejects_changed_or_inactive_controls(changes, e
     assert captured == [expected]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", list(LoginSubmissionPurpose))
+async def test_shared_protection_during_form_preparation_stops_dispatch(monkeypatch, purpose):
+    session, _, controls = prepare(
+        monkeypatch, selected=True, identity=[True, True], password=[True, True]
+    )
+    hold = MemoryProviderCooldown(clock=lambda: 100.0, login_submission_min_interval_seconds=300)
+    await hold.check()
+
+    async def concurrent_query_restricted(*_args):
+        await hold.protection_detected(60)
+
+    monkeypatch.setattr(
+        session._login_driver, "_reattest_input_before_click", concurrent_query_restricted
+    )
+    with (
+        login_submission_pacing(hold, purpose),
+        observe_login_submission() as observation,
+        pytest.raises(ProviderCooldownDeferred) as deferred,
+    ):
+        await session._submit_login_form(
+            KorailCredentialInput("fixture-id", "fixture-password", "v4")
+        )
+    assert deferred.value.reason == "provider_access_restricted"
+    assert deferred.value.retry_after_seconds == 21_600
+    assert hold.login_submission_remaining() == 0
+    assert not observation.submission_dispatched
+    assert not observation.background_submission_started
+    controls[2].click.assert_not_awaited()
+    assert session._login_driver._submission is None
+    assert session._login_driver._submission_context is None
+
+
 class _RecordingPacer:
     def __init__(self, events: list[str]) -> None:
         self.events = events
+
+    async def check(self) -> None:
+        self.events.append("check")
 
     async def admit_login_submission(self) -> None:
         self.events.append("admit")
@@ -251,7 +292,7 @@ async def test_every_official_submission_is_recorded_before_the_click(monkeypatc
     finally:
         await session._login_driver.close_submission_observer()
     # The interval admission belongs to the caller before navigation, not to the form.
-    assert events == ["record", "click"]
+    assert events == ["check", "record", "click"]
 
 
 @pytest.mark.asyncio

@@ -264,6 +264,27 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 `pydoll/login_upstream_harness.py`는 보호 응답과 성공 응답을 모의로 재현한다. 이때 확인하는 것은
 응답에 따른 분류 결과이지 실제 계정의 로그인 성공 여부가 아니다.
 
+## 재로그인과 조회 제한을 구분하는 법
+
+로그인 관찰 창에서 `result=aborted:BrowserSourceUnavailable`이 나오면 먼저 `requests`와 `probes`를
+확인한다. 요청 근거 없이 관찰 기한이 끝나면 `missing`은 `failed`로 바뀐다. 이때 `requests=[]`와 `probes=0`은
+요청을 관찰하지 못했고 이 관찰 창에서는 공식 세션 확인도 시도하지 않았다는 뜻이다. 사이트의 로그인 거절이나 브라우저 종료를 입증하지 않는다.
+`KORAIL login prewarm unavailable at stage=login_response`는 예열 결과를 확정하지 못했다는 별도
+신호다.
+
+로그인 폼을 준비하는 동안 조회에서 보호 판정이 발생할 수 있다. 자동 예열과 필수 로그인 모두 제출 간격을 기록하기 직전에 공통 대기를 다시
+확인한다. 대기 중이면 제출을 기록하거나 버튼을 누르지 않는다. 검사와 클릭 사이에 새로 생기는 대기까지 막는 것은 아니다. 제출 시각을
+기록했더라도 전송을 입증하지는 않는다.
+
+API가 같은 저장 버전의 KORAIL 세션을 10분 동안 계속 `cold`로 관찰하고 세대 값이 없으면
+`Provider runtime cold session prolonged provider=KORAIL credential_generation=null`을
+남긴다. 이 상태가 이어지면 다시 10분이 지난 뒤 첫 표본에서 기록한다. API가 알고 있는 로그인 대기나 보호 정지, 상태 조회 실패, 다른
+상태, 세대 값 확인, 저장 버전 변경 또는 30초를 넘는 표본 간격은 연속 관찰을 끊는다. 경보 자체는 로그인이나 조회를 시작하지 않는다.
+
+`event=provider_query_completed outcome=provider_access_restricted`에
+`stage=http_replay trigger=marker_code_8003`이 함께 있으면 조회 제한으로 분류한다. 이때의
+`cooldown_seconds`는 조회 경로의 값이며, 공통 보호 대기의 잔여 시간이나 사이트가 허용하는 호출 간격이 아니다.
+
 ## 휴리스틱 면책
 
 스냅샷의 오류 텍스트·다이얼로그·오버레이 셀렉터는 이 코드베이스가 이미 신뢰하는

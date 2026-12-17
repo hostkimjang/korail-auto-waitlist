@@ -3438,6 +3438,68 @@ IDLE_ACCOUNT_ID = "b74b7077-0000-7000-8000-00000000000b"
 # ---------------------------------------------------------------------------
 
 
+async def test_cold_restart_waits_for_shared_hold_then_rewarms_once(app, monkeypatch) -> None:
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    provider = Provider.KORAIL
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    async def no_demand(_factory, _provider):
+        return False
+
+    monkeypatch.setattr(provider_runtime_module, "_has_session_keepalive_demand", no_demand)
+    verifier.verifications[provider] = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.FAILED,
+        failure_kind="provider_cooldown",
+        cooldown_reason="provider_access_restricted",
+        retry_after_seconds=43_200,
+    )
+    assert await _tick(app, verifier, registry) == 0
+    assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+    verifier.verifications.clear()
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(provider, 9)]
+    registry.provider_deferred_until[provider] = asyncio.get_running_loop().time() - 1
+    assert await _tick(app, verifier, registry) == 1
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(provider, 9), (provider, 9)]
+    async with app.state.test_session_factory() as session:
+        account = await session.scalar(select(RailProviderAccount))
+        assert account is not None and account.last_auth_status == "authenticated"
+
+
+async def test_unbound_cold_marker_requires_continuous_unheld_samples(app, caplog) -> None:
+    await _seed_account(app, auth_status="not_checked")
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    provider = Provider.KORAIL
+    cold = _cold_snapshot(provider)
+    registry = ProviderRuntimePrewarmRegistry(completed=True)
+    verifier = StubRuntimeVerifier(snapshots={provider: cold})
+    assert await _tick(app, verifier, registry) == 0
+    assert provider in registry.unbound_cold_samples
+    marker = "Provider runtime cold session prolonged provider=KORAIL credential_generation=null"
+    registry.forget_provider(provider)
+    registry.provider_deferred_until[provider] = 700.0
+    for now in range(0, 1300, 10):
+        registry.observe_unbound_cold(provider, 9, cold, now=now)
+    assert marker not in caplog.text
+    for now in range(1300, 1400, 10):
+        registry.observe_unbound_cold(provider, 9, cold, now=now)
+    assert caplog.messages.count(marker) == 1
+    for snapshot in (None, runtime_snapshot(provider), cold):
+        registry.observe_unbound_cold(provider, 9, snapshot, now=1400)
+    # A missing snapshot, a revision change or an observation gap starts over.
+    for now in range(1410, 2000, 10):
+        registry.observe_unbound_cold(provider, 9, cold, now=now)
+    registry.observe_unbound_cold(provider, 10, cold, now=2000)
+    registry.observe_unbound_cold(provider, 10, cold, now=3000)
+    assert caplog.messages.count(marker) == 1
+    assert verifier.prewarm_calls == []
+    registry.forget_provider(provider)
+    assert provider not in registry.unbound_cold_samples
+
+
 async def test_idle_login_budget_admits_one_cold_not_checked_login_with_demand_history(
     app, monkeypatch, caplog
 ) -> None:

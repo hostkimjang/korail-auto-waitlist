@@ -149,6 +149,112 @@ class TestParsing:
         assert events[0].ts.utcoffset() == timedelta(0)
 
 
+OBSERVATION_ABORT = (
+    "KORAIL login observation window flow=background "
+    "result=aborted:BrowserSourceUnavailable ticks=212 probes=0 last_poll_state=failed"
+)
+COLD_SESSION = "Provider runtime cold session prolonged provider=KORAIL credential_generation=null"
+REPLAY_RESTRICTED = (
+    "KORAIL 운영사 조회를 중단합니다 event=provider_query_completed "
+    "outcome=provider_access_restricted stage=http_replay trigger=marker_code_8003 "
+    "cooldown_seconds=60 provider_call_id=sensitive"
+)
+
+
+@pytest.mark.parametrize(
+    ("message", "rule", "cleared_by_login"),
+    [
+        (OBSERVATION_ABORT, "LOGIN_OBSERVATION_ABORTED", True),
+        (COLD_SESSION, "COLD_SESSION_PROLONGED", True),
+        (REPLAY_RESTRICTED, "HTTP_REPLAY_8003", False),
+    ],
+)
+def test_container_markers_are_independent_and_redacted(
+    script: ModuleType, message: str, rule: str, cleared_by_login: bool
+) -> None:
+    line = log_line(minutes_ago(4), message)
+    events = script.parse_log_lines([line]).events
+    config = script.ScanConfig()
+    first = script.evaluate(events, now=NOW, config=config, state=None)
+    assert first.fired
+    assert first.rule(rule).status == "FIRE"
+    assert first.rule(script.RULE_PREWARM).count == 0
+    assert "sensitive" not in json.dumps(first.to_dict())
+    assert "sensitive" not in json.dumps(first.new_state)
+    repeat = script.evaluate(events, now=NOW, config=config, state=first.new_state)
+    assert repeat.rule(rule).status == script.STATUS_SUPPRESSED
+    recovered = script.parse_log_lines([line, probe_line(minutes_ago(1), "authenticated")])
+    after = script.evaluate(recovered.events, now=NOW, config=config, state=None)
+    assert after.fired is not cleared_by_login
+    other = provider_prewarm_line(minutes_ago(1), "authenticated").replace("korail", "srt")
+    mixed = script.parse_log_lines([line, other])
+    assert script.evaluate(mixed.events, now=NOW, config=config, state=None).fired
+
+
+def test_container_markers_reject_near_matches_and_stale_events(script: ModuleType) -> None:
+    near = [
+        REPLAY_RESTRICTED.replace("8003", "80030"),
+        REPLAY_RESTRICTED.replace("http_replay", "login_response"),
+        REPLAY_RESTRICTED.replace("provider_access_restricted", "success"),
+        REPLAY_RESTRICTED.replace("KORAIL", "SRT"),
+        COLD_SESSION.replace("null", "4"),
+        OBSERVATION_ABORT.replace("Unavailable", "UnavailableOther"),
+    ]
+    parsed = script.parse_log_lines(
+        [log_line(minutes_ago(1), msg) for msg in near]
+        + [log_line(minutes_ago(16), REPLAY_RESTRICTED)]
+    )
+    verdict = script.evaluate(parsed.events, now=NOW, config=script.ScanConfig(), state=None)
+    assert not verdict.fired
+
+
+def test_daily_query_summary_uses_kst_and_never_emits_raw_tokens(
+    script: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    midnight = datetime(2026, 12, 14, 15, tzinfo=UTC)
+    second = timedelta(seconds=1)
+    success = "KORAIL 운영사 조회를 마쳤습니다 event=provider_query_completed outcome=success"
+    records = [
+        log_line(midnight - second, REPLAY_RESTRICTED),
+        log_line(midnight, success),
+        log_line(midnight + second, REPLAY_RESTRICTED),
+        log_line(midnight + 2 * second, REPLAY_RESTRICTED.replace("8003", "sensitive")),
+        log_line(midnight + 3 * second, REPLAY_RESTRICTED.replace("8003", "8002")),
+        log_line(midnight + 4 * second, REPLAY_RESTRICTED.replace("http_replay", "other")),
+        log_line(midnight + 5 * second, success.replace("KORAIL", "SRT")),
+        log_line(midnight + 6 * second, success.replace("completed", "started")),
+        log_line(
+            midnight + 7 * second,
+            REPLAY_RESTRICTED.replace("provider_access_restricted", "rate_limited"),
+        ),
+        log_line(midnight + timedelta(days=1), success),
+    ]
+    path = tmp_path / "current.log"
+    path.write_text("\n".join(records), encoding="utf-8")
+    args = ["--log-file", str(path), "--query-day", "2026-12-15"]
+    assert script.main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == {
+        "day_kst": "2026-12-15",
+        "completed": 6,
+        "success": 1,
+        "rate_limited": 1,
+        "restricted": 4,
+        "http_replay_8003": 1,
+        "restriction_triggers": {"marker_code_8002": 1, "marker_code_8003": 2, "other": 1},
+        "first_utc": midnight.isoformat(),
+        "last_utc": (midnight + 7 * second).isoformat(),
+        "malformed": 0,
+        "ignored_text": 0,
+    }
+    assert script.main([*args, "--state-file", str(tmp_path / "state")]) == script.EXIT_CONFIG
+    assert not (tmp_path / "state").exists()
+    assert script.main([*args[:-1], "2026-02-29"]) == script.EXIT_CONFIG
+    assert script.main([*args[:-1], "2026-12-18"]) == 0
+    empty = json.loads(capsys.readouterr().out)
+    assert empty["completed"] == 0 and empty["first_utc"] is None
+
+
 class TestSubmissionFailureRule:
     def test_quiet_window_is_ok(self, script: ModuleType) -> None:
         lines = [
@@ -157,12 +263,8 @@ class TestSubmissionFailureRule:
         ]
         verdict, _, _ = evaluate_lines(script, lines)
         assert not verdict.fired
-        assert [rule.status for rule in verdict.rules] == [
-            script.STATUS_OK,
-            script.STATUS_OK,
-            script.STATUS_OK,
-            script.STATUS_OK,  # GATE_HOLD_UNOBSERVED(t_e0f58607) 포함 전 룰.
-        ]
+        assert tuple(rule.rule for rule in verdict.rules) == script.RULE_ORDER
+        assert [rule.status for rule in verdict.rules] == [script.STATUS_OK] * 7
 
     def test_single_failure_is_below_threshold(self, script: ModuleType) -> None:
         lines = [submission_failure(minutes_ago(5))]
@@ -1369,7 +1471,8 @@ class TestVerdictStabilityMatrix:
                 state=state,
             )
             rules = verdict.rules
-            assert len(rules) == 4, "룰은 4종(기존 3+게이트)으로 고정"
+            assert len(rules) == 7
+            assert all(rule.status == script.STATUS_OK and rule.count == 0 for rule in rules[4:])
             gate = rules[3]
             assert gate.rule == script.RULE_GATE_HOLD
             assert gate.status == script.STATUS_OK and gate.count == 0

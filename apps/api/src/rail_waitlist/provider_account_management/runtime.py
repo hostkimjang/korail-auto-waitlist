@@ -161,6 +161,9 @@ class ProviderRuntimePrewarmRegistry:
     # line, or the most recent heartbeat); the next heartbeat is due one interval
     # after this (t_f6bce164). Pure observability: admission never reads this.
     prewarm_hold_heartbeat_at: dict[Provider, float] = field(default_factory=dict)
+    # Observation only: credential version, beginning of interval, most recent sample.
+    unbound_cold_samples: dict[Provider, tuple[int, float, float]] = field(default_factory=dict)
+    UNBOUND_COLD_REPORT_SECONDS = 600.0
     # provider -> persisted auth revision whose own keepalive login got a protection verdict
     protection_halted_revisions: dict[Provider, tuple[Provider, int, int]] = field(
         default_factory=dict
@@ -418,6 +421,38 @@ class ProviderRuntimePrewarmRegistry:
             provider_call_id=provider_call_id,
         )
 
+    def observe_unbound_cold(
+        self,
+        provider: Provider,
+        credential_version: int,
+        snapshot: _ProviderSessionRuntimeSnapshot | None,
+        *,
+        now: float,
+    ) -> None:
+        """Report persistent cold/null outside known holds without admitting a login."""
+        if (
+            provider is not Provider.KORAIL
+            or snapshot is None
+            or snapshot.state is not ProviderSessionRuntimeState.COLD
+            or snapshot.credential_generation is not None
+            or self.login_gate(provider, now) is not None
+            or provider in self.protection_halted_revisions
+        ):
+            self.unbound_cold_samples.pop(provider, None)
+            return
+        version, since, last = self.unbound_cold_samples.get(
+            provider, (credential_version, now, now)
+        )
+        max_sample_gap = 3 * PROVIDER_AUTH_RECOVERY_INTERVAL_SECONDS
+        if version != credential_version or now - last > max_sample_gap:
+            since = now
+        if now - since >= self.UNBOUND_COLD_REPORT_SECONDS:
+            LOGGER.warning(
+                "Provider runtime cold session prolonged provider=KORAIL credential_generation=null"
+            )
+            since = now
+        self.unbound_cold_samples[provider] = (credential_version, since, now)
+
     def _log_prewarm_rejection(
         self, provider: Provider, gate: _LoginGateName, deadline: float | None, now: float
     ) -> None:
@@ -638,6 +673,7 @@ class ProviderRuntimePrewarmRegistry:
             )
 
     def forget_provider(self, provider: Provider) -> None:
+        self.unbound_cold_samples.pop(provider, None)
         self.prewarm_in_flight.discard(provider)
         self.provider_deferred_until.pop(provider, None)
         self.provider_login_gate_details.pop(provider, None)
@@ -951,6 +987,9 @@ async def recover_provider_sessions_once(
         except Exception:  # noqa: BLE001 -- runtime telemetry is best-effort and redacted.
             snapshot = None
             LOGGER.warning("Provider runtime session snapshot failed provider=%s", provider.value)
+        registry.observe_unbound_cold(
+            provider, credential_version, snapshot, now=asyncio.get_running_loop().time()
+        )
         if snapshot is not None and snapshot.state is ProviderSessionRuntimeState.AUTHENTICATING:
             # Do not queue a keepalive behind a reservation or explicit verification.
             continue

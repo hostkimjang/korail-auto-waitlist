@@ -414,7 +414,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
             await self._provider_cooldown.check()
 
     def required_login_submissions(self) -> AbstractContextManager[None]:
-        """Record, never defer, logins a booking needs (including in-place logins).
+        """Skip interval pacing for booking logins, not the shared admission check.
 
         They still count toward the interval that paces the next background login.
         """
@@ -425,12 +425,12 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
         # ensure_authenticated_session checked admission before its synchronous
         # telemetry transition. No await intervenes before this official call.
         try:
-            # Callers without their own scope (a reservation) must log in; record only.
+            # Reservations skip the submission interval, not a shared provider hold.
             with login_submission_pacing(self._provider_cooldown, LoginSubmissionPurpose.REQUIRED):
                 authenticated = await session.ensure_authenticated(credential)
         except ProviderCooldownDeferred:
-            # A background login was paced before any credential left the process. Retire
-            # the unauthenticated browser so no caller mistakes it for a usable session.
+            # A login was deferred before dispatch. Retire the unauthenticated
+            # browser so no caller mistakes it for a usable session.
             await self.discard_with_state(KorailSessionActorState.STALE)
             raise
         except PydollLoginResponseUnavailable as error:

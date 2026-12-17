@@ -16,7 +16,7 @@
 
 ## 마커 카탈로그
 
-아래 열한 마커는 감시 스크립트가 읽는 로그의 첫 부분이다. 기존 여덟 마커의 줄 번호는 커밋
+아래 열네 마커는 감시 스크립트가 읽는 로그의 첫 부분이다. 기존 여덟 마커의 줄 번호는 커밋
 `9a387ad`에서, 게이트 마커의 줄 번호는 커밋 `424a37e`에서 각 문구가 실제로 나오는 위치다 —
 도입 시점은 마커마다 다르다: `login gate rejected`·`login gate deferred`는 t_8754df0e(커밋
 `59646aa`), `hold heartbeat`은 후속 t_f6bce164(커밋 `4503532`)에서 추가됐다. 경로는
@@ -35,17 +35,20 @@
 | `Provider runtime login gate rejected provider=` | `provider_account_management/runtime.py:446` | 로그인 게이트 진입 거부 — 상태 전환당 1회(`gate`·`reason`·`remaining_seconds`) |
 | `Provider runtime login gate hold heartbeat provider=` | `provider_account_management/runtime.py:477` | 로그인 게이트 홀드 지속 하트비트(같은 홀드 동안 시간당 ≤1회) |
 | `Provider runtime login gate deferred provider=` | `provider_account_management/runtime.py:1268` | 유휴 시도가 프로바이더 쿨다운에 defer — 인계 상관키(`provider_call_id`) 포함 |
+| `KORAIL login observation window` | `korail_sidecar/pydoll/login_driver.py` | `result=aborted:BrowserSourceUnavailable`이면 관찰 중단 |
+| `Provider runtime cold session prolonged` | `provider_account_management/runtime.py` | 대기나 보호 정지로 설명되지 않는 장기 `cold` 표본 |
+| `KORAIL 운영사 조회를 중단합니다` | `korail_sidecar/search_coordinator.py` | `provider_query_completed`의 제한 판정과 단계·코드를 함께 확인 |
 
 세션 조회에서 오류 코드가 나오면 `KORAIL login session probe response` 경고가 함께 남을 수 있다.
 같은 조회를 두 번 세지 않도록 감시 스크립트는 `session probe completed`만 읽는다.
 
 게이트 마커 세 개(`login gate` 계열)는 4번 규칙(`GATE_HOLD_UNOBSERVED`, 아래) 전용 증거다 —
-1~3번 규칙의 관측 집합에 합치지 않아 기존 판정을 바꾸지 않는다. 사이트 접근 빈도를 늘리지
-않고 기존 로그 수집 범위(어댑터·워커 컨테이너 로그) 안에서 읽는다.
+1~3번 규칙의 관측 집합에 합치지 않아 기존 판정을 바꾸지 않는다. 사이트에 추가로 접근하지 않는다.
+어댑터·워커만 수집하면 API의 게이트와 장기 `cold` 기록을 놓칠 수 있어 API 로그도 필요하다.
 
 ## 경보와 복구 기준
 
-시각은 UTC로 비교한다. 각 규칙은 해당 기간 안에서 **마지막 복구 이후**의 기록만 센다.
+시각은 UTC로 비교한다. 1~6번은 규칙별 관찰 기간 안에서 마지막 복구 이후의 기록을 센다.
 아래 시간과 제출 실패 횟수는 기본값이다.
 
 1. **제출 실패 반복**(`SUBMISSION_FAILURE_REPEATED`): 최근 15분 안에 `submission failure observation`이
@@ -64,9 +67,21 @@
    근거가 말라도 같은 런에서 복구 마커가 관측됐으면 닫힘 레이블은 `RECOVERED`다 —
    `STALE_CLOSED`는 복구 확인 없는 침묵 종료 전용이다(t_8886f5d9 소견 ③).
 
+5. **로그인 관찰 중단**(`LOGIN_OBSERVATION_ABORTED`): 최근 15분 안에 KORAIL 로그인 관찰 창이
+   `aborted:BrowserSourceUnavailable`로 끝난 기록이 한 번 이상 있으면 알린다.
+6. **세대 없는 세션 장기화**(`COLD_SESSION_PROLONGED`): 최근 15분 안에 API가 KORAIL의
+   `cold`와 `credential_generation=null`이 10분 이상 이어졌다고 한 번이라도 기록하면 알린다.
+   연속 관찰이 끊기는 조건은 [관찰 마커](OBSERVABILITY_MARKERS.md)를 참고한다.
+7. **조회 제한**(`HTTP_REPLAY_8003`): 최근 15분 안에 KORAIL 조회 완료 기록 한 건에
+   `outcome=provider_access_restricted`, `stage=http_replay`, `trigger=marker_code_8003`이
+   모두 있으면 알린다. 로그인 성공으로 조회 제한 경보를 해제하지 않는다.
+
+5~6번은 KORAIL 인증 복구만 인정한다. 세 규칙 모두 기존 규칙과 별개로 집계하고 중복 알림을 억제한다.
+조회 제한 경보가 관찰 창에서 사라진 것만으로 공통 보호 대기가 끝났다고 판단하지 않는다.
+
 **복구로 세는 것은 세션 프로브, 브라우저 어댑터 예열, 계정 관리 서비스 예열의 완료 마커에 남은
 `outcome=authenticated`뿐이다.** 제출 종료나 계정 저장 전 검증에서 같은 값이 나와도 이 세 가지에
-해당하지 않는다(`scripts/login_anomaly_scan.py`의 `classify()` 완료 분기 :285~299).
+해당하지 않는다(`scripts/login_anomaly_scan.py`의 `classify()` 완료 분기).
 
 ## 중복 방지 (상태 파일)
 
@@ -106,7 +121,7 @@
 `--log-file`(호스트 바인드 `logs/<service>/current.log`, JSON 라인) 또는
 `--docker-container`(`docker logs --since <분>m`, 기본값=윈도우+지속+5분)다.
 
-텍스트 출력에는 매 런 룰별 `SUMMARY` 줄(`rule`·`status`·`observed`·`reason`·`next_fire` —
+일반 스캔의 텍스트 출력에는 매번 규칙별로 총 7개의 `SUMMARY` 줄(`rule`·`status`·`observed`·`reason`·`next_fire` —
 닫힌 사유 어휘, 무음 런에도 남는다)과 게이트 근거가 있을 때의 `GATE_HOLD` 줄이 추가됐다 —
 형식은 마커 수·구간·경과 분·복구 관측 여부이고 필드는
 `markers`·`first`/`last`·`oldest_min`·`recovery_observed`다. 크론 래퍼 필터
@@ -117,19 +132,46 @@
 
 ## 감시 작업과 실행 예시
 
-운영에서는 별도 작업이 5분마다 스크립트를 실행한다. 아래는 로그를 읽을 두 컨테이너를 지정하는
+운영에서는 별도 작업이 5분마다 스크립트를 실행한다. 아래는 로그를 읽을 세 컨테이너를 지정하는
 예시다. `<hash>`는 해당 설치의 컨테이너 이름에 맞춘다. `datetime.UTC`를 쓰므로 Python 3.11 이상이
 필요하다. 예를 들어 `<인터프리터>` 자리에 `uv run --python 3.12`를 쓴다.
 
 ```
 <인터프리터> scripts/login_anomaly_scan.py \
     --docker-container railwait-<hash>-korail-browser-adapter-1 \
+    --docker-container railwait-<hash>-api-1 \
     --docker-container railwait-<hash>-worker-1 \
     --state-file logs/login-anomaly-scan/state.json
 ```
 
 이상이 감지되면(종료 코드 `10`) 조사를 시작한다. 정상 또는 중복 경보 억제 시에는 알림을 보내지
 않는다. 상태 파일은 Git에서 제외하는 `logs/` 아래에 둔다.
+
+## 일일 점검: 조회량과 제한 분포
+
+전날의 KST 날짜와 어댑터의 보존 파일을 지정한다. 회전 파일은 중복되지 않게 한 번씩만 포함하며, 동일한 로그를 다른 경로에서 중복 수집하지
+않는다. `--query-day`는 파일만 읽고 JSON 한 줄을 출력하며, 경보를 판정하거나 상태 파일에 기록하지 않는다.
+
+```sh
+# DAY_KST: 확인할 한국 날짜(YYYY-MM-DD), LOG_DIR: 어댑터 로그 디렉터리
+(
+set --
+for f in "$LOG_DIR"/current.log "$LOG_DIR"/current.log.1 "$LOG_DIR"/current.log.2 \
+         "$LOG_DIR"/current.log.3 "$LOG_DIR"/current.log.4; do
+    if [ -f "$f" ]; then set -- "$@" --log-file "$f"; fi
+done
+python3 scripts/login_anomaly_scan.py --query-day "$DAY_KST" "$@"
+)
+```
+
+`completed`는 해당 날짜에 기록된 조회 완료 행 수다. `success`, `rate_limited`, `restricted` 외의 다른
+종료 결과도 포함한다. `restriction_triggers`는 접근 제한 원인을 허용된 분류로만 집계하며, 나머지는 `other`로 묶는다.
+`http_replay_8003`은 그중 해당 단계와 코드가 모두 일치하는 건수다. `first_utc`와 `last_utc`는 첫 조회와 마지막
+조회의 완료 시각이며, 표본이 없으면 두 시각은 `null`로 표시된다.
+
+일별 비교에는 원문 대신 날짜별 집계와 수집 범위만 보관한다. `malformed`와 `ignored_text`는 입력 파일 전체의 품질 지표다.
+회전으로 일부 기록이 빠졌다면 하루 전체 수치로 보지 않는다. 열차 수가 같아도 좌석 재고가 같다는 뜻은 아니다. 조회량과 제한 건수만으로 사이트의
+제한 기준이나 정책 변경을 단정하지 않는다.
 
 ## 경보가 울렸을 때 확인할 로그
 

@@ -1,14 +1,11 @@
 import type { LoginCooldownReason, ProviderRuntimeStatus } from "../../api/providerRuntime";
 
-const cooldownExplanations: Record<LoginCooldownReason, string> = {
-  provider_access_restricted: "철도사 사이트에서 접속을 제한했습니다.",
-  provider_unavailable: "철도사 사이트에 연결할 수 없어 잠시 기다려야 합니다.",
-  cooldown_store_unavailable: "서버에서 로그인 제한 여부를 확인할 수 없어 잠시 기다려야 합니다.",
+// The same code covers provider restrictions and our own automatic login spacing.
+export const loginWaitReasons: Record<LoginCooldownReason, string> = {
+  provider_access_restricted: "접속 제한 또는 로그인 간격 조정",
+  provider_unavailable: "철도사 사이트 연결 실패",
+  cooldown_store_unavailable: "로그인 제한 여부 확인 실패",
 };
-
-export function loginWaitReason(reason: LoginCooldownReason | null | undefined): string {
-  return reason ? cooldownExplanations[reason] : "로그인 재시도를 기다리고 있습니다.";
-}
 
 export function waitDuration(seconds: number): string {
   if (seconds < 60) return `${Math.ceil(seconds)}초`;
@@ -25,19 +22,20 @@ const koreaTime = new Intl.DateTimeFormat("ko-KR", {
 function loginRetryTime(seconds: number, now: number): string {
   // Do not suggest a minute before the hold ends, even across midnight.
   const retryAt = Math.ceil((now + seconds * 1000) / 60_000) * 60_000;
-  return `대기 시간은 ${waitDuration(seconds)}입니다. 한국 시간으로 ${koreaTime.format(retryAt)} 이후에 다시 시도해 주세요.`;
+  return `다시 시도하기까지 ${waitDuration(seconds)} 남았습니다. 한국 시간으로 ${koreaTime.format(retryAt)} 이후에 다시 시도해 주세요.`;
 }
 
 export function accountSaveWaitMessage(
   seconds: number | null,
-  runtime: ProviderRuntimeStatus | undefined,
   now: number,
+  backgroundWait: ProviderRuntimeStatus | undefined,
+  ageMs: number,
 ): string {
-  // The PUT supplies the wait, not its cause. Ignore unrelated or outdated
-  // cooldowns (runtime polling is every 15 seconds).
-  const matches = seconds !== null && runtime?.nextLoginAttemptSeconds != null
-    && Math.abs(runtime.nextLoginAttemptSeconds - seconds) <= 30;
-  const reason = loginWaitReason(matches ? runtime?.loginCooldownReason : null);
   const retry = seconds === null ? "다시 시도할 시각을 확인할 수 없습니다." : loginRetryTime(seconds, now);
-  return `${reason} 로그인을 확인하지 않았고 계정도 저장하지 않았습니다. ${retry}`;
+  const message = `로그인 재시도 대기 중입니다. 로그인을 확인하지 않았고 계정도 저장하지 않았습니다. ${retry}`;
+  // PUT has no reason. Even an identical deadline (rounded up to Retry-After's
+  // whole seconds) only warrants a separately attributed background hint.
+  if (!seconds || !backgroundWait?.loginCooldownReason || !backgroundWait.nextLoginAttemptSeconds
+    || Math.ceil(backgroundWait.nextLoginAttemptSeconds - ageMs / 1000) !== seconds) return message;
+  return `${message} 참고: 최근 자동 로그인 대기 사유는 ${loginWaitReasons[backgroundWait.loginCooldownReason]}입니다.`;
 }

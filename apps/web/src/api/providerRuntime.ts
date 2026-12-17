@@ -26,7 +26,7 @@ export interface ProviderRuntimeStatus {
   prewarmOutcome: ProviderAuthStatus | null;
   /** The provider answered an automatic login with protection; logins and seat observation wait. */
   protectionHalted: boolean;
-  /** Seconds until the server admits the next automatic login; null when none is scheduled. */
+  /** Current wait for automatic login, not a scheduled retry; null if no wait is reported. */
   nextLoginAttemptSeconds: number | null;
 }
 
@@ -74,9 +74,10 @@ function normalizeProvider(value: unknown): RailProvider | null {
   return provider === "KORAIL" ? "KORAIL" : "SRT";
 }
 
-function cooldownReason(gate: unknown): LoginCooldownReason | null {
-  if (!isRecord(gate) || gate.gate !== "provider_cooldown"
-    || !isNullableNonNegativeNumber(gate.remaining_seconds) || !gate.remaining_seconds) return null;
+function cooldownReason(gate: unknown, waitSeconds: number | null): LoginCooldownReason | null {
+  // The server computes both fields from the same clock and longest deadline.
+  if (!waitSeconds || !isRecord(gate) || gate.gate !== "provider_cooldown"
+    || gate.remaining_seconds !== waitSeconds) return null;
   const reason = gate.reason;
   return reason === "provider_access_restricted" || reason === "provider_unavailable"
     || reason === "cooldown_store_unavailable" ? reason : null;
@@ -127,7 +128,7 @@ export function mapProviderRuntimeStatus(value: unknown): ProviderRuntimeStatus 
     prewarmOutcome,
     protectionHalted,
     nextLoginAttemptSeconds,
-    loginCooldownReason: nextLoginAttemptSeconds ? cooldownReason(value.login_gate) : null,
+    loginCooldownReason: cooldownReason(value.login_gate, nextLoginAttemptSeconds),
   };
 }
 

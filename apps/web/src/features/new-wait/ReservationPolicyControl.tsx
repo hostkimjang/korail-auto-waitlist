@@ -56,16 +56,13 @@ function unavailableReason(
   }
   const held = heldProtectionStatuses(selectedProviders, runtimeStatuses, unresolvedHolds);
   if (held.length > 0) {
-    // The server only retries automatically while scheduled demand exists: with no
-    // pending watch work (수요 소멸) `next_login_attempt_seconds` stays absent, so the
-    // promise "곧 자동으로 다시 로그인합니다" would be false. State the recovery route
-    // from explicit confirmation instead.
+    // A wait limits the next attempt. It never schedules one without demand.
     const heldStatuses = held.map((provider) => runtimeStatuses.find((item) => item.provider === provider));
-    const retryNote = heldStatuses.some((item) => item?.nextLoginAttemptSeconds)
-      ? "자동 로그인 재시도가 예정돼 있습니다."
-      : heldStatuses.includes(undefined)
-        ? "자동 로그인 일정을 확인할 수 없습니다."
-        : "현재 자동 로그인 일정이 없습니다.";
+    const retryNote = heldStatuses.includes(undefined)
+      ? "자동 로그인 대기 시간을 확인할 수 없습니다."
+      : heldStatuses.some((item) => item?.nextLoginAttemptSeconds)
+        ? "자동 로그인 대기 시간이 남아 있습니다."
+        : "자동 로그인은 필요한 경우에만 시도합니다.";
     return `${held.join(" · ")} 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다. ${retryNote} 설정 > 철도 계정에서 ‘로그인 확인 후 저장’을 누르세요. 보호 조치가 풀리면 이 옵션을 다시 선택하세요.`;
   }
   return `${providersNeedingAccountLogin(selectedProviders, accounts, runtimeStatuses, unresolvedHolds).join(" · ")} 계정 로그인을 확인해야 이 옵션을 사용할 수 있습니다.`;

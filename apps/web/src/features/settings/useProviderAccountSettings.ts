@@ -119,6 +119,13 @@ export function useProviderAccountSettings({
   const lifecycleRevisionRef = useRef(0);
   const accountRequestRevisionRef = useRef(0);
   const runtimeRequestRevisionRef = useRef(0);
+  // A save may finish after a newer poll or invalidation. Never reuse the
+  // callback's captured snapshot; only a completed current poll can add a hint.
+  const runtimeObservationRef = useRef<{
+    revision: number;
+    requestedAt: number;
+    statuses: ReadonlyArray<ProviderRuntimeStatus>;
+  } | null>(null);
   const runtimePollingEnabledRef = useRef(runtimePollingEnabled);
 
   useEffect(() => {
@@ -166,8 +173,10 @@ export function useProviderAccountSettings({
       setRuntimeStatusLoadState((current) => current === "ready" ? current : "loading");
     }
     try {
+      const requestedAt = Date.parse(now());
       const statuses = await loadRuntimeStatuses();
       if (!canCommit()) return;
+      runtimeObservationRef.current = { revision: requestRevision, requestedAt, statuses };
       setRuntimeStatuses(statuses);
       setRuntimeStatusLoadState("ready");
       // A successful read is the only event that can confirm a release: recompute
@@ -181,7 +190,7 @@ export function useProviderAccountSettings({
       }
       throw reason;
     }
-  }, [demo, loadRuntimeStatuses]);
+  }, [demo, loadRuntimeStatuses, now]);
 
   const onProviderAuthenticationTransition = useCallback((): void => {
     if (demo) return;
@@ -304,10 +313,14 @@ export function useProviderAccountSettings({
       pushToast(`${provider} 철도 계정을 저장했습니다.`);
     } catch (reason: unknown) {
       if (reason instanceof ProviderLoginCooldownError) {
-        const runtime = runtimeStatusLoadState === "ready"
-          ? runtimeStatuses.find((item) => item.provider === provider)
+        const receivedAt = Date.parse(now());
+        const observation = runtimeObservationRef.current;
+        const ageMs = observation ? receivedAt - observation.requestedAt : Infinity;
+        const backgroundWait = observation?.revision === runtimeRequestRevisionRef.current
+          && ageMs >= 0 && ageMs < RUNTIME_POLL_INTERVAL_MS
+          ? observation.statuses.find((item) => item.provider === provider)
           : undefined;
-        const message = accountSaveWaitMessage(reason.retryAfterSeconds, runtime, Date.parse(now()));
+        const message = accountSaveWaitMessage(reason.retryAfterSeconds, receivedAt, backgroundWait, ageMs);
         pushToast(message);
         throw new Error(message);
       }
@@ -316,8 +329,7 @@ export function useProviderAccountSettings({
     } finally {
       setPendingProvider(null);
     }
-  }, [demo, invalidateRuntimeStatuses, now, persistAccount, pushToast, refreshRuntimeStatuses,
-    runtimeStatuses, runtimeStatusLoadState]);
+  }, [demo, invalidateRuntimeStatuses, now, persistAccount, pushToast, refreshRuntimeStatuses]);
 
   const deleteAccount = useCallback(async (provider: RailProvider): Promise<void> => {
     setPendingProvider(provider);

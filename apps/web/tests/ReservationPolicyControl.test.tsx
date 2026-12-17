@@ -135,9 +135,8 @@ describe("reservation policy control", () => {
     if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
     expect(automaticButton.disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
-    // A scheduled retry exists in this fixture, so the retry note may say so…
-    expect(screen.getByText(/자동 로그인 재시도가 예정돼 있습니다/)).toBeTruthy();
-    // …but the release always comes from explicit confirmation, never a blind retry promise.
+    expect(screen.getByText(/자동 로그인 대기 시간이 남아 있습니다/)).toBeTruthy();
+    expect(screen.queryByText(/예정|자동으로 다시 로그인/)).toBeNull();
     expect(screen.getByText(/보호 조치가 풀리면 이 옵션을 다시 선택하세요/)).toBeTruthy();
     expect(screen.queryByText(/계정 로그인을 확인/)).toBeNull();
   });
@@ -155,7 +154,7 @@ describe("reservation policy control", () => {
     const automaticButton = screen.getByRole("button", { name: /자동 예매/ });
     if (!(automaticButton instanceof HTMLButtonElement)) throw new Error("예매 정책 버튼을 찾을 수 없습니다.");
     expect(automaticButton.disabled).toBe(true);
-    expect(screen.getByText(/현재 자동 로그인 일정이 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 로그인은 필요한 경우에만 시도합니다/)).toBeTruthy();
     expect(screen.getByText(/‘로그인 확인 후 저장’을/)).toBeTruthy();
     // The unconditional "서버가 잠시 뒤 자동으로 다시 로그인하며" promise is gone.
     expect(screen.queryByText(/잠시 뒤 자동으로 다시 로그인/)).toBeNull();
@@ -177,7 +176,7 @@ describe("reservation policy control", () => {
     expect(automaticButton.disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
     // Statuses are gone with the failed poll, so no retry-schedule claim is made.
-    expect(screen.getByText(/자동 로그인 일정을 확인할 수 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 로그인 대기 시간을 확인할 수 없습니다/)).toBeTruthy();
   });
 
   it("defaults to notifications while the installation switch is off or unknown", () => {

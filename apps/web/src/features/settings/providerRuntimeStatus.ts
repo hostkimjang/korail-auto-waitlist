@@ -15,15 +15,19 @@ export interface ProviderRuntimeStatusPresentation {
   tone: "ready" | "pending" | "warning" | "blocked";
 }
 
+export const runtimeLoadPresentation: Record<ProviderRuntimeStatusLoadState, ProviderRuntimeStatusPresentation> = {
+  idle: { label: "상태 확인 전", tone: "pending" },
+  loading: { label: "상태 확인 중", tone: "pending" },
+  ready: { label: "상태 정보 없음", tone: "warning" },
+  unavailable: { label: "상태 확인 실패", tone: "warning" },
+};
+
 export function providerRuntimeStatusPresentation(
   status: ProviderRuntimeStatus,
   currentCredentialVersion: number | null,
 ): ProviderRuntimeStatusPresentation {
   if (status.protectionHalted) {
     return { label: "운영사 보호 대기", tone: "blocked" };
-  }
-  if (status.nextLoginAttemptSeconds) {
-    return { label: "로그인 일시 중지", tone: "warning" };
   }
   if (status.state === "ready" && status.locallyReusable) {
     if (currentCredentialVersion === null) {
@@ -46,8 +50,14 @@ export function providerRuntimeStatusPresentation(
   if (status.state === "blocked") {
     return { label: "운영사 제한", tone: "blocked" };
   }
-  if (status.state === "stale" && status.localReuseRemainingSeconds === 0) {
-    return { label: "로그인 유지 시간 만료", tone: "warning" };
+  if (status.state === "stale") {
+    if (status.credentialGeneration !== null && currentCredentialVersion !== null
+      && status.credentialGeneration !== String(currentCredentialVersion)) {
+      return { label: "계정 변경 후 재확인", tone: "warning" };
+    }
+    // A failed snapshot also returns stale, without a clock. Only zero proves expiry.
+    if (status.localReuseRemainingSeconds === null) return { label: "상태 확인 불가", tone: "warning" };
+    if (status.localReuseRemainingSeconds === 0) return { label: "로그인 유지 시간 만료", tone: "warning" };
   }
   if (status.state === "cold") {
     return { label: "시작 전", tone: "pending" };
@@ -71,13 +81,12 @@ export function formatRuntimeVerifiedAge(seconds: number | null): string {
 }
 
 export function formatRuntimeLocalReuseWindow(seconds: number | null, reusable: boolean): string {
-  if (!reusable) return "서버에 유지 중인 로그인이 없습니다.";
-  if (seconds === null) return "서버 로그인 유지 시간: 확인 불가";
   if (seconds === 0) return "서버 로그인 유지 시간: 종료됨";
+  if (!reusable || seconds === null) return "서버 로그인 유지 시간: 확인 불가";
   return `서버 로그인 유지 시간: 약 ${formatRoundedDuration(seconds)} 남음`;
 }
 
 export function formatNextLoginAttempt(seconds: number | null): string {
-  if (!seconds) return "현재 자동 로그인 일정이 없습니다.";
-  return `${waitDuration(seconds)} 뒤에 다시 로그인을 시도할 수 있습니다.`;
+  if (!seconds) return "자동 로그인은 필요한 경우에만 시도합니다.";
+  return `자동 로그인 대기: ${waitDuration(seconds)} 남음`;
 }

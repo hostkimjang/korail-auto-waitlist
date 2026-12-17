@@ -198,10 +198,10 @@ async function installMockApi(page: Page, telemetry: BrowserTelemetry, loginWait
           local_reuse_remaining_seconds: loginWaitSeconds ? null : 240,
           locally_reusable: !loginWaitSeconds,
           prewarm_outcome: loginWaitSeconds ? "not_checked" : "authenticated",
-          next_login_attempt_seconds: loginWaitSeconds,
+          next_login_attempt_seconds: loginWaitSeconds ?? 300,
           login_gate: loginWaitSeconds ? {
             gate: "provider_cooldown", reason: "provider_access_restricted", remaining_seconds: loginWaitSeconds,
-          } : null,
+          } : { gate: "prewarm_backoff", reason: null, remaining_seconds: 300 },
         },
         {
           provider: "SRT",
@@ -488,6 +488,8 @@ async function expectProviderAccountWithinBounds(page: Page, viewport: ViewportC
   await expectWithinViewport(remove, viewport.width, "delete saved login");
   await expectWithinViewport(card, viewport.width, "provider account card");
   await expect(card.getByText("재사용 가능", { exact: true })).toBeVisible();
+  await expect(card.getByText("서버 로그인 유지 시간: 약 4분 남음")).toBeVisible();
+  await expect(card.getByText("자동 로그인 대기: 약 5분 남음")).toBeVisible();
   const edit = card.getByRole("button", { name: "로그인 정보 변경" });
   await expectVisibleActionTarget(edit, "provider account edit action");
   await edit.focus();
@@ -754,7 +756,7 @@ async function expectMobileReadingOrder(page: Page, viewportHeight: number): Pro
   }
 }
 
-test("320px account save explains a site hold and the Korean retry time without resubmitting", async ({ page }) => {
+test("320px account save explains the wait separately from background login and gives the Korean retry time without resubmitting", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.clock.setFixedTime(new Date("2026-12-17T10:14:00Z"));
   const telemetry = observeBrowser(page);
@@ -781,7 +783,9 @@ test("320px account save explains a site hold and the Korean retry time without 
   await password.fill("fixture");
   await card.getByRole("button", { name: "로그인 확인 후 저장" }).press("Enter");
   const alert = card.getByRole("alert");
-  await expect(alert).toContainText("철도사 사이트에서 접속을 제한했습니다.");
+  await expect(alert).toContainText("로그인을 확인하지 않았고 계정도 저장하지 않았습니다.");
+  await expect(alert).toContainText("참고: 최근 자동 로그인 대기 사유는 접속 제한 또는 로그인 간격 조정입니다.");
+  await expect(alert).not.toContainText("철도사 사이트에서 접속을 제한했습니다.");
   await expect(alert).toContainText("약 12시간");
   await expect(alert).toContainText("12월 18일 오전 7:14");
   await expect(alert).toContainText("한국 시간");

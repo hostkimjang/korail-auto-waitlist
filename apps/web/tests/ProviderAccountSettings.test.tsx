@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ProviderRuntimeStatus } from "../src/api/providerRuntime";
+import { mapProviderRuntimeStatus, type ProviderRuntimeStatus } from "../src/api/providerRuntime";
 import { ProviderAccountSettings } from "../src/features/settings/ProviderAccountSettings";
 
 describe("rail provider account settings", () => {
@@ -64,8 +64,14 @@ describe("rail provider account settings", () => {
       const history = card.getByText("이전 로그인 성공");
       expect(history.closest(".status-ready")).toBeNull();
       expect(card.queryByText("로그인 확인됨")).toBeNull();
-      expect(card.getByText("재확인 필요")).toBeTruthy();
-      expect(card.getByText(/서버에 유지 중인 로그인이 없습니다/)).toBeTruthy();
+      expect(card.getByText("상태 확인 불가")).toBeTruthy();
+      expect(card.getByText("서버 로그인 유지 시간: 확인 불가")).toBeTruthy();
+
+      rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+        ...runtime, localReuseRemainingSeconds: 0,
+      }]} />);
+      expect(card.getByText("로그인 유지 시간 만료")).toBeTruthy();
+      expect(card.getByText("서버 로그인 유지 시간: 종료됨")).toBeTruthy();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[]} />);
       expect(card.getByText("이전 로그인 성공")).toBeTruthy();
@@ -93,7 +99,14 @@ describe("rail provider account settings", () => {
       }]} />);
       expect(card.getByText("계정 변경 후 재확인")).toBeTruthy();
       expect(card.queryByText("재사용 가능")).toBeNull();
-      expect(card.getByText(/서버에 유지 중인 로그인이 없습니다/)).toBeTruthy();
+      expect(card.getByText("서버 로그인 유지 시간: 확인 불가")).toBeTruthy();
+      expect(card.queryByText(/최근 로그인 확인|로그인이 없습니다|2분 남음/)).toBeNull();
+
+      rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
+        ...runtime, credentialGeneration: "2", localReuseRemainingSeconds: 0,
+      }]} />);
+      expect(card.getByText("계정 변경 후 재확인")).toBeTruthy();
+      expect(card.queryByText(/만료|종료됨/)).toBeNull();
 
       rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
         ...runtime,
@@ -124,6 +137,60 @@ describe("rail provider account settings", () => {
         .toBeTruthy();
     },
   );
+
+  it("treats an unavailable session snapshot in a successful response as unknown, not expired", () => {
+    const snapshot = mapProviderRuntimeStatus({
+      provider: "korail", state: "stale", credential_generation: null, locally_reusable: false,
+      created_age_seconds: null, last_verified_age_seconds: null, last_used_age_seconds: null,
+      local_reuse_remaining_seconds: null, prewarm_outcome: "not_checked", protection_halted: false,
+    });
+    render(<ProviderAccountSettings accounts={[{
+      provider: "KORAIL", configured: true, enabled: true, loginMethod: "phone", maskedLoginId: null,
+      credentialVersion: 3, lastAuthStatus: "authenticated", lastAuthenticatedAt: null, updatedAt: null,
+    }]} runtimeStatuses={[snapshot]} onSave={vi.fn()} onDelete={vi.fn()} />);
+    const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(card.getByText("상태 확인 불가").closest(".status-warning")).toBeTruthy();
+    expect(card.getByText("서버 로그인 유지 시간: 확인 불가")).toBeTruthy();
+    expect(card.queryByText(/로그인이 없습니다|만료|재사용 가능|로그인 확인됨|기록 없음/)).toBeNull();
+  });
+
+  it("shows a verified login and its own lifetime separately from automatic login backoff", () => {
+    const runtime = mapProviderRuntimeStatus({
+      provider: "korail", state: "ready", credential_generation: "3", locally_reusable: true,
+      created_age_seconds: 120, last_verified_age_seconds: 5, last_used_age_seconds: 10,
+      local_reuse_remaining_seconds: 240, prewarm_outcome: "authenticated", protection_halted: false,
+      next_login_attempt_seconds: 300, login_gate: { gate: "prewarm_backoff", remaining_seconds: 300 },
+    });
+    const props = { accounts: [{
+      provider: "KORAIL" as const, configured: true, enabled: true, loginMethod: "phone" as const,
+      maskedLoginId: null, credentialVersion: 3, lastAuthStatus: "authenticated" as const,
+      lastAuthenticatedAt: null, updatedAt: null,
+    }], onSave: vi.fn(), onDelete: vi.fn() };
+    const { rerender } = render(<ProviderAccountSettings {...props} runtimeStatuses={[runtime]} />);
+    const card = within(screen.getByRole("region", { name: "KORAIL 계정" }));
+    expect(card.getByText("로그인 확인됨").closest(".status-ready")).toBeTruthy();
+    expect(card.getByText("재사용 가능")).toBeTruthy();
+    expect(card.getByText("서버 로그인 유지 시간: 약 4분 남음")).toBeTruthy();
+    expect(card.getByText("자동 로그인 대기: 약 5분 남음")).toBeTruthy();
+    expect(card.queryByText(/일시 중지|접속 제한|재시도 대기/)).toBeNull();
+
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{ ...runtime, prewarmOutcome: "not_checked" }]} />);
+    expect(card.getByText("세션 재확인 필요")).toBeTruthy();
+    expect(card.getByText("서버 로그인 유지 시간: 약 4분 남음")).toBeTruthy();
+    expect(card.getByText("자동 로그인 대기: 약 5분 남음")).toBeTruthy();
+    expect(card.queryByText("로그인 확인됨")).toBeNull();
+
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{ ...runtime, protectionHalted: true }]} />);
+    expect(card.getByText("운영사 보호 대기")).toBeTruthy();
+    expect(card.getByText("로그인 확인 보류")).toBeTruthy();
+    expect(card.queryByText(/재사용 가능|로그인 확인됨|4분 남음/)).toBeNull();
+
+    rerender(<ProviderAccountSettings {...props} runtimeStatuses={[runtime]} unresolvedProtectionHolds={["KORAIL"]} />);
+    expect(card.getByText("로그인 확인 보류")).toBeTruthy();
+    expect(card.getByText("보호 해제 미확인")).toBeTruthy();
+    expect(card.getByText(/보호 조치가 풀렸는지 확인하지 못해/)).toBeTruthy();
+    expect(card.queryByText(/재사용 가능|로그인 확인됨|4분 남음|5분 남음/)).toBeNull();
+  });
 
   it("saves a new account without retaining the password in the form", async () => {
     const user = userEvent.setup();
@@ -249,19 +316,20 @@ describe("rail provider account settings", () => {
     expect(card.getByText("운영사 보호 대기")).toBeTruthy();
     expect(card.queryByText("시작 전")).toBeNull();
     expect(card.getByText(/KORAIL이 자동 로그인을 제한해 좌석 확인을 잠시 멈췄습니다/)).toBeTruthy();
-    expect(card.getByText(/약 28분 뒤에 다시 로그인을 시도할 수 있습니다/)).toBeTruthy();
+    expect(card.getByText("자동 로그인 대기: 약 28분 남음")).toBeTruthy();
     rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{ ...runtime, nextLoginAttemptSeconds: null }]} />);
-    expect(card.getByText(/자동 로그인 일정이 없습니다/)).toBeTruthy();
+    expect(card.getByText(/자동 로그인은 필요한 경우에만 시도합니다/)).toBeTruthy();
     expect(card.queryByText(/자동으로 다시 시도합니다/)).toBeNull();
 
     rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
-      ...runtime, protectionHalted: false, loginCooldownReason: "provider_access_restricted",
+      ...runtime, protectionHalted: false, nextLoginAttemptSeconds: 1200,
+      loginCooldownReason: "provider_access_restricted",
     }]} />);
     expect(card.getByText("재시도 대기").closest(".status-pill")).toBeTruthy();
-    expect(card.queryByText("시작 전")).toBeNull();
-    expect(card.getByText("로그인 일시 중지")).toBeTruthy();
-    expect(card.getByText(/철도사 사이트에서 접속을 제한했습니다/)).toBeTruthy();
-    expect(card.getByText(/약 28분 뒤/)).toBeTruthy();
+    expect(card.getByText("시작 전")).toBeTruthy();
+    expect(card.getByText("자동 로그인 대기: 약 20분 남음")).toBeTruthy();
+    expect(card.getByText("대기 사유: 접속 제한 또는 로그인 간격 조정")).toBeTruthy();
+    expect(card.queryByText(/철도사 사이트에서 접속을 제한|운영사 보호 대기/)).toBeNull();
     rerender(<ProviderAccountSettings {...props} runtimeStatuses={[{
       ...runtime, protectionHalted: false, nextLoginAttemptSeconds: null,
     }]} />);

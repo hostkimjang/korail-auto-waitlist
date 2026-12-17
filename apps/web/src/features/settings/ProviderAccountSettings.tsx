@@ -13,6 +13,7 @@ import {
   formatRuntimeLocalReuseWindow,
   formatRuntimeVerifiedAge,
   providerRuntimeStatusPresentation,
+  runtimeLoadPresentation,
   type ProviderRuntimeStatusLoadState,
 } from "./providerRuntimeStatus";
 import {
@@ -22,7 +23,7 @@ import {
   protectionRequiresLogin,
 } from "../../shared/lib/providerProtection";
 import { StatusPill } from "../../shared/ui/StatusPill";
-import { loginWaitReason } from "./providerLoginWait";
+import { loginWaitReasons } from "./providerLoginWait";
 import "./providerRuntimeStatus.css";
 
 export interface ProviderAccountSettingsProps {
@@ -70,12 +71,12 @@ function accountStatus(
     return { label: "로그인 확인 보류", tone: "warning" };
   }
   if (!account.enabled) return { label: "계정 사용 중지", tone: "neutral" };
-  if (runtime?.nextLoginAttemptSeconds) return { label: "재시도 대기", tone: "warning" };
   // Stored success alone says nothing about the current server login.
   if (account.lastAuthStatus === "authenticated" && runtime
     && isRuntimeReusableForCredential(runtime, currentCredentialVersionOf(account))) {
     return { label: "로그인 확인됨", tone: "ready" };
   }
+  if (runtime?.nextLoginAttemptSeconds) return { label: "재시도 대기", tone: "warning" };
   return {
     label: statusLabels[account.lastAuthStatus],
     tone: account.lastAuthStatus === "authenticated" ? "neutral" : "warning",
@@ -256,16 +257,15 @@ export function ProviderAccountSettings({
         const verifiedRuntimeStatus = effectiveRuntimeLoadState === "ready"
           ? runtimeStatus
           : null;
-        const runtimePresentation = effectiveRuntimeLoadState === "unavailable"
-          ? { label: "상태 확인 실패", tone: "warning" as const }
+        const holdReleaseUnconfirmed = unresolvedProtectionHolds.includes(provider);
+        const releaseUnknown = holdReleaseUnconfirmed && !verifiedRuntimeStatus?.protectionHalted;
+        const runtimePresentation = releaseUnknown
+          ? { label: "보호 해제 미확인", tone: "warning" as const }
           : verifiedRuntimeStatus
             ? providerRuntimeStatusPresentation(verifiedRuntimeStatus, currentCredentialVersion)
-            : effectiveRuntimeLoadState === "loading"
-              ? { label: "상태 확인 중", tone: "pending" as const }
-              : effectiveRuntimeLoadState === "ready"
-                ? { label: "상태 정보 없음", tone: "warning" as const }
-                : { label: "상태 확인 전", tone: "pending" as const };
-        const holdReleaseUnconfirmed = unresolvedProtectionHolds.includes(provider);
+            : runtimeLoadPresentation[effectiveRuntimeLoadState];
+        const sameCredential = currentCredentialVersion !== null
+          && verifiedRuntimeStatus?.credentialGeneration === String(currentCredentialVersion);
         const status = accountStatus(account, verifiedRuntimeStatus, holdReleaseUnconfirmed);
         // The window row reports adapter-local telemetry only. A stale manager verification
         // verdict must not render an open reuse window as unusable.
@@ -294,7 +294,7 @@ export function ProviderAccountSettings({
                 <StatusPill status={runtimePresentation.tone}>{runtimePresentation.label}</StatusPill>
               </div>
               <p className="provider-runtime-status-details">
-                {holdReleaseUnconfirmed && !verifiedRuntimeStatus ? (
+                {releaseUnknown ? (
                   "운영사의 보호 조치가 풀렸는지 확인하지 못해 로그인 확인을 보류했습니다."
                 ) : effectiveRuntimeLoadState === "unavailable" ? (
                   "서버의 로그인 상태를 확인하지 못했습니다. 기존 로그인으로 예매할 수 있는지 알 수 없습니다."
@@ -303,17 +303,24 @@ export function ProviderAccountSettings({
                     <span>{providerSubjects[provider]} 자동 로그인을 제한해 좌석 확인을 잠시 멈췄습니다. 로그인에 성공하면 좌석 확인을 재개합니다.</span>
                     <span>{formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)}</span>
                   </>
-                ) : verifiedRuntimeStatus?.nextLoginAttemptSeconds ? (
-                  <>
-                    <span>{loginWaitReason(verifiedRuntimeStatus.loginCooldownReason)}</span>
-                    <span>{formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)}</span>
-                  </>
                 ) : verifiedRuntimeStatus ? (
                   <>
-                    <span>최근 로그인 확인: {formatRuntimeVerifiedAge(verifiedRuntimeStatus.lastVerifiedAgeSeconds)}</span>
+                    {sameCredential && (
+                      <span>최근 로그인 확인: {formatRuntimeVerifiedAge(verifiedRuntimeStatus.lastVerifiedAgeSeconds)}</span>
+                    )}
                     <span>{formatRuntimeLocalReuseWindow(
-                      verifiedRuntimeStatus.localReuseRemainingSeconds, runtimeLocalWindowOpen,
+                      sameCredential || verifiedRuntimeStatus.credentialGeneration === null
+                        ? verifiedRuntimeStatus.localReuseRemainingSeconds : null,
+                      runtimeLocalWindowOpen,
                     )}</span>
+                    {verifiedRuntimeStatus.nextLoginAttemptSeconds ? (
+                      <>
+                        <span>{formatNextLoginAttempt(verifiedRuntimeStatus.nextLoginAttemptSeconds)}</span>
+                        {verifiedRuntimeStatus.loginCooldownReason && (
+                          <span>대기 사유: {loginWaitReasons[verifiedRuntimeStatus.loginCooldownReason]}</span>
+                        )}
+                      </>
+                    ) : null}
                   </>
                 ) : effectiveRuntimeLoadState === "loading" ? (
                   "서버의 로그인 상태를 확인하고 있습니다."

@@ -92,6 +92,18 @@ describe("provider runtime API boundary", () => {
     expect(JSON.stringify(status)).not.toContain("not-for-display");
   });
 
+  it("drops a reason if the gate and the reported wait disagree in the same snapshot", () => {
+    const [status] = mapProviderRuntimeStatuses([
+      {
+        ...runtimeStatusDto, next_login_attempt_seconds: 60,
+        login_gate: { gate: "provider_cooldown", reason: "provider_access_restricted", remaining_seconds: 40 },
+      },
+      { ...runtimeStatusDto, provider: "srt" },
+    ]);
+    expect(status?.nextLoginAttemptSeconds).toBe(60);
+    expect(status?.loginCooldownReason).toBeNull();
+  });
+
   it("rejects malformed protection wait fields", () => {
     for (const malformed of [
       { protection_halted: "true" },

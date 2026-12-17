@@ -412,7 +412,7 @@ describe("App protection-hold runtime synchronization (new wait)", () => {
     // 상태목록은 비었지만 관측된 정지의 해제 미확인 대장이 자동 예매를 계속 막는다.
     expect(automaticOptionButton().disabled).toBe(true);
     expect(screen.getByText(/KORAIL 계정은 운영사 보호 대기 중이라 자동 예매를 사용할 수 없습니다/)).toBeTruthy();
-    expect(screen.getByText(/자동 로그인 일정을 확인할 수 없습니다/)).toBeTruthy();
+    expect(screen.getByText(/자동 로그인 대기 시간을 확인할 수 없습니다/)).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: /다음/ }));
     await screen.findByRole("article", { name: "KTX 901" });

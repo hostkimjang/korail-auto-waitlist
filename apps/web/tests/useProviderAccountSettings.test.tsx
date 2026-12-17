@@ -482,33 +482,64 @@ describe("useProviderAccountSettings", () => {
   });
 
   it.each([
-    ["KORAIL", "43200", "철도사 사이트에서 접속을 제한했습니다.", "약 12시간", "12월 18일 오전 7:14"],
-    ["KORAIL", "90", "로그인 재시도를 기다리고 있습니다.", "약 2분", "12월 17일 오후 7:16"],
-    ["SRT", "43200", "로그인 재시도를 기다리고 있습니다.", "약 12시간", "12월 18일 오전 7:14"],
-    ["SRT", null, "로그인 재시도를 기다리고 있습니다.", "다시 시도할 시각을 확인할 수 없습니다", null],
-  ] as const)("explains blocked saves for %s (Retry-After %s) without resubmitting", async (provider, header, why, wait, when) => {
+    ["KORAIL", "43200", 43_200, 0, true, "약 12시간", "12월 18일 오전 7:14"],
+    ["KORAIL", "90", 43_200, 0, false, "약 2분", "12월 17일 오후 7:16"],
+    ["KORAIL", "60", 40, 0, false, "약 1분", "12월 17일 오후 7:15"],
+    ["KORAIL", "60", 60, 5, false, "약 1분", "12월 17일 오후 7:15"],
+    ["KORAIL", "60", 64.7, 5, true, "약 1분", "12월 17일 오후 7:15"],
+    ["KORAIL", "60", 80, 20, false, "약 1분", "12월 17일 오후 7:15"],
+    ["SRT", "43200", 43_200, 0, false, "약 12시간", "12월 18일 오전 7:14"],
+    ["SRT", null, 43_200, 0, false, "다시 시도할 시각을 확인할 수 없습니다", null],
+  ] as const)("explains blocked saves for %s (Retry-After %s, previous wait %s, age %s) without resubmitting",
+    async (provider, header, previousWait, age, showHint, wait, when) => {
+      const dependencies = testDependencies();
+      const savedAt = Date.parse("2026-12-17T10:14:00Z");
+      dependencies.now.mockReturnValue(new Date(savedAt - age * 1000).toISOString());
+      dependencies.loadAccounts.mockResolvedValue([account(provider)]);
+      dependencies.loadRuntimeStatuses.mockResolvedValue([runtimeStatus("KORAIL", {
+        state: "cold", locallyReusable: false, nextLoginAttemptSeconds: previousWait,
+        loginCooldownReason: "provider_access_restricted",
+      })]);
+      dependencies.persistAccount.mockRejectedValue(new ProviderLoginCooldownError(header));
+      const { result, pushToast } = renderController(dependencies);
+      await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("ready"));
+      dependencies.now.mockReturnValue(new Date(savedAt).toISOString());
+      await act(async () => {
+        await expect(result.current.saveAccount(provider, credentialInput)).rejects.toThrow(wait);
+      });
+      const message = pushToast.mock.lastCall?.[0];
+      expect(message).toContain(wait);
+      expect(message).toContain("로그인 재시도 대기 중입니다. 로그인을 확인하지 않았고 계정도 저장하지 않았습니다");
+      if (when) expect(message).toContain(`한국 시간으로 ${when} 이후`);
+      else expect(message).not.toContain("한국 시간");
+      expect(message).not.toContain("접속을 제한했습니다");
+      if (showHint) expect(message).toContain("참고: 최근 자동 로그인 대기 사유는 접속 제한 또는 로그인 간격 조정입니다.");
+      else expect(message).not.toMatch(/접속 제한|로그인 간격|자동 로그인 대기 사유/);
+      expect(dependencies.persistAccount).toHaveBeenCalledOnce();
+      expect(dependencies.loadRuntimeStatuses).toHaveBeenCalledOnce();
+      expect(result.current.accounts).toEqual([account(provider)]);
+      expect(result.current.pendingProvider).toBeNull();
+    },
+  );
+
+  it("discards a background hint if a poll fails during the save", async () => {
     const dependencies = testDependencies();
-    dependencies.now.mockReturnValue("2026-12-17T10:14:00Z");
-    dependencies.loadAccounts.mockResolvedValue([account(provider)]);
-    dependencies.loadRuntimeStatuses.mockResolvedValue([runtimeStatus("KORAIL", {
-      state: "cold", locallyReusable: false, nextLoginAttemptSeconds: 43_200,
-      loginCooldownReason: "provider_access_restricted",
-    })]);
-    dependencies.persistAccount.mockRejectedValue(new ProviderLoginCooldownError(header));
-    const { result, pushToast } = renderController(dependencies);
+    const pending = deferred<ProviderAccount>();
+    dependencies.persistAccount.mockReturnValue(pending.promise);
+    dependencies.loadRuntimeStatuses.mockResolvedValueOnce([runtimeStatus("KORAIL", {
+      nextLoginAttemptSeconds: 1200, loginCooldownReason: "provider_access_restricted",
+    })]).mockRejectedValueOnce(new Error("unavailable"));
+    const { result, rerender } = renderController(dependencies);
     await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("ready"));
+    let save: Promise<void>;
+    act(() => { save = result.current.saveAccount("KORAIL", credentialInput); });
+    rerender({ ...defaultHookProps, runtimePollingEnabled: true });
+    await waitFor(() => expect(result.current.runtimeStatusLoadState).toBe("unavailable"));
     await act(async () => {
-      await expect(result.current.saveAccount(provider, credentialInput)).rejects.toThrow(why);
+      pending.reject(new ProviderLoginCooldownError("1200"));
+      await expect(save).rejects.toThrow("약 20분");
+      await expect(save).rejects.not.toThrow(/접속|로그인 간격|자동 로그인 대기 사유/);
     });
-    const message = pushToast.mock.lastCall?.[0];
-    expect(message).toContain(wait);
-    expect(message).toContain("로그인을 확인하지 않았고 계정도 저장하지 않았습니다");
-    if (when) expect(message).toContain(`한국 시간으로 ${when} 이후`);
-    else expect(message).not.toContain("한국 시간");
-    if (provider === "SRT") expect(message).not.toContain("접속을 제한했습니다");
-    expect(dependencies.persistAccount).toHaveBeenCalledOnce();
-    expect(result.current.accounts).toEqual([account(provider)]);
-    expect(result.current.pendingProvider).toBeNull();
   });
 
   it("rethrows a live save failure and always clears pending state", async () => {

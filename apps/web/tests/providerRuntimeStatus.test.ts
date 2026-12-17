@@ -93,10 +93,12 @@ describe("provider runtime status presentation", () => {
     expect(formatRuntimeVerifiedAge(null)).toBe("확인 기록 없음");
     expect(formatRuntimeLocalReuseWindow(130, true)).toBe("서버 로그인 유지 시간: 약 2분 남음");
     expect(formatRuntimeLocalReuseWindow(0, true)).toBe("서버 로그인 유지 시간: 종료됨");
-    expect(formatRuntimeLocalReuseWindow(240, false)).toBe("서버에 유지 중인 로그인이 없습니다.");
+    expect(formatRuntimeLocalReuseWindow(0, false)).toBe("서버 로그인 유지 시간: 종료됨");
+    expect(formatRuntimeLocalReuseWindow(null, false)).toBe("서버 로그인 유지 시간: 확인 불가");
+    expect(formatRuntimeLocalReuseWindow(240, false)).toBe("서버 로그인 유지 시간: 확인 불가");
   });
 
-  it("names a protection hold instead of a cold session and says when the next login comes", () => {
+  it("shows the wait separately without promising a login", () => {
     const held: ProviderRuntimeStatus = {
       ...readyRuntime,
       state: "cold",
@@ -108,9 +110,9 @@ describe("provider runtime status presentation", () => {
     // Local reuse cannot override a protection fence the manager has not cleared.
     expect(providerRuntimeStatusPresentation({ ...readyRuntime, protectionHalted: true }, 1))
       .toEqual({ label: "운영사 보호 대기", tone: "blocked" });
-    expect(formatNextLoginAttempt(null)).toBe("현재 자동 로그인 일정이 없습니다.");
-    expect(formatNextLoginAttempt(30)).toBe("30초 뒤에 다시 로그인을 시도할 수 있습니다.");
-    expect(formatNextLoginAttempt(1500)).toBe("약 25분 뒤에 다시 로그인을 시도할 수 있습니다.");
-    expect(formatNextLoginAttempt(5400)).toBe("약 1시간 30분 뒤에 다시 로그인을 시도할 수 있습니다.");
+    expect(formatNextLoginAttempt(null)).toBe("자동 로그인은 필요한 경우에만 시도합니다.");
+    expect(formatNextLoginAttempt(30)).toBe("자동 로그인 대기: 30초 남음");
+    expect(formatNextLoginAttempt(1500)).toBe("자동 로그인 대기: 약 25분 남음");
+    expect(formatNextLoginAttempt(5400)).toBe("자동 로그인 대기: 약 1시간 30분 남음");
   });
 });

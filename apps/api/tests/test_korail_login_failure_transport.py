@@ -136,15 +136,16 @@ class _DriverLogin(_LoginOnlyClient):
 @pytest.mark.parametrize("timeout", [5, 25])
 @pytest.mark.parametrize(
     "boundary",
-    ["immediate", "delayed", "timeout", "late_probe", "close", "rearm", "new_group", "429"],
+    ["immediate", "delayed", "timeout", "late_probe", "close", "rearm", "new_group", "403", "429"],
 )
+@pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
 def test_negative_probe_deadline_transport(
-    monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, boundary: str
+    monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, boundary: str, recovered: bool
 ) -> None:
     from test_korail_pydoll_login_driver import prepare_negative_probe_deadline
 
     session, tab, submit, probe = prepare_negative_probe_deadline(
-        monkeypatch, timeout=timeout, boundary=boundary
+        monkeypatch, timeout=timeout, boundary=boundary, recovered=recovered
     )
     response = _post_login(path, _DriverLogin(session))
     submit.assert_awaited_once()
@@ -159,7 +160,7 @@ def test_negative_probe_deadline_transport(
         expected: dict[str, object] = {"outcome": "auth_required"}
         if path == "/v1/prewarm-login":
             expected["submission_dispatched"] = True
-    elif boundary == "429":
+    elif boundary in {"403", "429"}:
         expected = {"outcome": "provider_blocked"}
         if path == "/v1/prewarm-login":
             expected["background_submission_blocked"] = True
@@ -173,6 +174,30 @@ def test_negative_probe_deadline_transport(
     assert response.headers.get("retry-after") == (
         "300" if expected["outcome"] == "failed" else None
     )
+
+
+@pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
+@pytest.mark.parametrize("expiry", ["before_read", "during_read", "after_read"])
+def test_negative_probe_poll_expiry_transport(
+    monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, recovered: bool, expiry: str
+) -> None:
+    from test_korail_pydoll_login_driver import prepare_negative_probe_poll
+
+    session, verify = prepare_negative_probe_poll(
+        monkeypatch, timeout=timeout, recovered=recovered, expiry=expiry
+    )
+    response = _post_login(path, _DriverLogin(session))
+    verify()
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == (
+        {"outcome": "auth_required", "submission_dispatched": True}
+        if path == "/v1/prewarm-login"
+        else {"outcome": "auth_required"}
+    )
+    assert "retry-after" not in response.headers
 
 
 def _post_login(path: str, login: _ReservationClient) -> Response:

@@ -1676,15 +1676,27 @@ class PydollLoginDomDriver:
         except Exception:  # noqa: BLE001 -- evidence must never change the login verdict.
             pass
 
-    def _require_retry_group(
+    def _can_continue_login_poll(
         self,
-        owner: _submission_owner.PydollLoginSubmission,
-        group: tuple[int, int],
-    ) -> None:
-        submission = owner.snapshot()
-        self._raise_if_submission_protected(submission)
-        if self._submission is not owner or owner.active_group != group:
-            raise self._login_response_failure(submission)
+        owner: _submission_owner.PydollLoginSubmission | None,
+        retry_group: tuple[int, int] | None,
+        probe_group: tuple[int, int] | None,
+    ) -> bool:
+        if owner is None or (retry_group is None and probe_group is None):
+            return True
+        # The observer can expire during either the sleep or a successful read.
+        # Stop collecting evidence; only the final checks can retain a prior probe.
+        active_group = owner.active_group
+        if retry_group is not None:
+            submission = owner.snapshot()
+            self._raise_if_submission_protected(submission)
+            if self._submission is not owner:
+                raise self._login_response_failure(submission)
+            if active_group is None and probe_group is None:
+                raise self._login_response_failure(submission)
+            if active_group is not None and active_group != retry_group:
+                raise self._login_response_failure(submission)
+        return active_group is not None
 
     async def _read_login_snapshot(self, *, allow_retry: bool) -> PydollPageSnapshot | None:
         owner = self._submission
@@ -1716,16 +1728,8 @@ class PydollLoginDomDriver:
         observed_submission = self._submission
         epoch = observed_submission.window_epoch if observed_submission is not None else None
         while self._monotonic() < deadline:
-            # The observer starts before the click, so it can expire first. Only
-            # the final checks below can use an already received negative result.
-            if (
-                probe_group is not None
-                and observed_submission is not None
-                and observed_submission.active_group is None
-            ):
+            if not self._can_continue_login_poll(observed_submission, retry_group, probe_group):
                 break
-            if retry_group is not None and observed_submission is not None:
-                self._require_retry_group(observed_submission, retry_group)
             window.record_tick()
             snapshot = await self._observed_login_step(
                 "login_result_snapshot", self._read_login_snapshot(allow_retry=retry_group is None)
@@ -1769,8 +1773,8 @@ class PydollLoginDomDriver:
             if submission is None:
                 raise BrowserSourceUnavailable("login_response")
             self._raise_if_submission_protected(submission)
-            if retry_group is not None and observed_submission is not None:
-                self._require_retry_group(observed_submission, retry_group)
+            if not self._can_continue_login_poll(observed_submission, retry_group, probe_group):
+                break
             if submission.state in {"failed", "ambiguous"}:
                 if verification_mode == "pending":
                     await self._sleep(0.1)

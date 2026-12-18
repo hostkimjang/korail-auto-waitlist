@@ -1357,11 +1357,13 @@ def test_non_exact_payload_never_claims_login_role_or_retains_values(
 
 
 def _completed_json_login_owner(
+    owner: PydollLoginSubmission | None = None,
     *,
     recognized: bool = True,
     encoded_data_length: object = 512,
 ) -> PydollLoginSubmission:
-    owner = PydollLoginSubmission(10)
+    if owner is None:
+        owner = PydollLoginSubmission(10)
     owner.arm()
     owner.on_request_will_be_sent(
         request(post_data=json.dumps(LOGIN_PAYLOAD) if recognized else "{}")
@@ -1585,6 +1587,39 @@ async def test_base64_response_body_is_classified_without_retaining_material() -
         }
 
     assert await owner.classify_completed_response(execute) == "accepted"
+    assert "fixture-private-customer" not in repr(vars(owner))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize("expired", [False, True], ids=["before_deadline", "at_deadline"])
+async def test_expired_completed_response_is_unavailable_without_body_read(
+    timeout: int, expired: bool
+) -> None:
+    clock = Clock(0.0)
+    owner = _completed_json_login_owner(PydollLoginSubmission(timeout, monotonic=clock))
+    revision = owner.group_revision
+    commands: list[dict[str, object]] = []
+    body = '{"strResult":"SUCC","h_msg_cd":"","hc14100En":{"strCustNo":"fixture-private-customer"}}'
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": body, "base64Encoded": False}}
+
+    clock.now = timeout if expired else timeout - 0.001
+    outcome = await owner.classify_completed_response(execute)
+    snapshot = owner.snapshot()
+    # Expiry keeps the completed group's evidence but drops the private request IDs.
+    assert (snapshot.state, snapshot.status) == ("completed", 200)
+    assert owner.authentication_verification_mode() == "standard"
+    assert owner.group_revision == revision
+    assert owner.window_epoch == 1
+    assert len(owner.diagnostics()) == 1
+    assert outcome == ("unavailable" if expired else "accepted")
+    assert len(commands) == int(not expired)
+    assert owner.diagnostics()[0].response_auth_outcome == (
+        "not_observed" if expired else "accepted"
+    )
     assert "fixture-private-customer" not in repr(vars(owner))
 
 

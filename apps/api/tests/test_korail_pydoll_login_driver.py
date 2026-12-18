@@ -1783,21 +1783,36 @@ def prepare_negative_probe_deadline(
     session, tab, submit = prepare_observed_login(monkeypatch, timeout_ms=timeout * 1000)
     driver = session._login_driver
     now = 0.0
-    driver._monotonic = lambda: now
+    # After the probe, mode, active group and diagnostic entry sample the same clock.
+    lead_us = {"group_check": 2, "diagnostic_entry": 3, "after_entry": 4}.get(boundary)
+
+    def monotonic() -> float:
+        nonlocal now
+        if lead_us is not None and probe.await_count and now < timeout:
+            now = round(now + 0.000001, 6)
+        return now
+
+    driver._monotonic = monotonic
     monkeypatch.setattr(
         session,
         "_observe_login_submission_context",
-        partial(session._observe_login_submission_context, monotonic=lambda: now),
+        partial(session._observe_login_submission_context, monotonic=monotonic),
     )
 
     async def submitted() -> None:
+        nonlocal now
         tab.request(post_data=_login_post_data())
         tab.response(mime="application/json")
         tab.finish()
+        if lead_us is not None:
+            now = 1.55
 
     async def logged_out() -> bool:
         nonlocal now
-        now = timeout + 0.01 if boundary == "late_probe" else timeout - 0.02
+        if lead_us is not None:
+            now = timeout - lead_us / 1_000_000
+        else:
+            now = timeout + 0.01 if boundary == "late_probe" else timeout - 0.02
         return False
 
     page = PydollPageSnapshot("", (), url="https://www.korail.com/ticket/login")
@@ -1806,7 +1821,11 @@ def prepare_negative_probe_deadline(
 
     async def advance(_: float) -> None:
         nonlocal now
-        now = 0.1 if recovered and read.await_count == 1 else timeout + 0.1
+        if recovered and read.await_count == 1:
+            # The replacement read stays inside the observer window either way.
+            now = 0.1 if lead_us is None else 1.65
+        else:
+            now = timeout + (0.1 if lead_us is None else 2)
 
     execute = tab._execute_command
 
@@ -1866,6 +1885,32 @@ async def test_negative_probe_deadline_during_diagnostic_read(
     assert sum(c.get("method") == "Network.getResponseBody" for c in tab.command_calls) == (
         0 if boundary == "late_probe" else 1
     )
+    assert not tab.callbacks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_place", [False, True], ids=["initial", "in_place"])
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
+@pytest.mark.parametrize("boundary", ["group_check", "diagnostic_entry", "after_entry"])
+async def test_negative_probe_diagnostic_entry_expiry(
+    monkeypatch: pytest.MonkeyPatch, boundary: str, recovered: bool, timeout: int, in_place: bool
+) -> None:
+    session, tab, submit, probe = prepare_negative_probe_deadline(
+        monkeypatch, timeout=timeout, boundary=boundary, recovered=recovered
+    )
+    login = session._authenticate_in_place if in_place else session.ensure_authenticated
+    if boundary == "group_check":
+        # Expiry before the group check means the probe was never accepted.
+        with pytest.raises(PydollLoginResponseUnavailable) as failure:
+            await login(_credential())
+        assert failure.value.retry_after_seconds == 300
+    else:
+        assert await login(_credential()) is False
+    submit.assert_awaited_once()
+    probe.assert_awaited_once()
+    body_reads = sum(c.get("method") == "Network.getResponseBody" for c in tab.command_calls)
+    assert body_reads == int(boundary == "after_entry")
     assert not tab.callbacks
 
 

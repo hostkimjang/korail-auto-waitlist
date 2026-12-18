@@ -179,6 +179,42 @@ def test_negative_probe_deadline_transport(
 @pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
 @pytest.mark.parametrize("timeout", [5, 25])
 @pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
+@pytest.mark.parametrize("boundary", ["group_check", "diagnostic_entry", "after_entry"])
+def test_negative_probe_diagnostic_entry_transport(
+    monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, boundary: str, recovered: bool
+) -> None:
+    from test_korail_pydoll_login_driver import prepare_negative_probe_deadline
+
+    session, tab, submit, probe = prepare_negative_probe_deadline(
+        monkeypatch, timeout=timeout, boundary=boundary, recovered=recovered
+    )
+    response = _post_login(path, _DriverLogin(session))
+    submit.assert_awaited_once()
+    probe.assert_awaited_once()
+    body_reads = sum(c.get("method") == "Network.getResponseBody" for c in tab.command_calls)
+    assert body_reads == int(boundary == "after_entry")
+    assert not tab.callbacks
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    if boundary == "group_check":
+        assert response.json() == {
+            "outcome": "failed",
+            "failure_kind": "provider_submission_failed",
+            "retry_after_seconds": 300,
+        }
+        assert response.headers.get("retry-after") == "300"
+    else:
+        assert response.json() == (
+            {"outcome": "auth_required", "submission_dispatched": True}
+            if path == "/v1/prewarm-login"
+            else {"outcome": "auth_required"}
+        )
+        assert "retry-after" not in response.headers
+
+
+@pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
+@pytest.mark.parametrize("timeout", [5, 25])
+@pytest.mark.parametrize("recovered", [False, True], ids=["normal", "recovered"])
 @pytest.mark.parametrize("expiry", ["before_read", "during_read", "after_read"])
 def test_negative_probe_poll_expiry_transport(
     monkeypatch: pytest.MonkeyPatch, path: str, timeout: int, recovered: bool, expiry: str

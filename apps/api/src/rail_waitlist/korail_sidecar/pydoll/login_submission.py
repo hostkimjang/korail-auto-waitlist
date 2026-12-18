@@ -1086,8 +1086,12 @@ class PydollLoginSubmission:
         """
 
         self._expire_if_due()
+        # Natural expiry drops the private request IDs but keeps the diagnostic rows,
+        # so a closed window stops here before pairing them and never reads a body.
+        if not self._active:
+            return "unavailable"
         request_ids = self._policy_request_ids()
-        if not self._active or self._pending_initiators or len(request_ids) != 1:
+        if self._pending_initiators or len(request_ids) != 1:
             return "unavailable"
         request_id = request_ids[0]
         snapshot = self._requests[request_id]

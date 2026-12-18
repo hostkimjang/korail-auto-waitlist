@@ -34,6 +34,7 @@ from rail_waitlist.provider_account_management.application import (
     record_provider_protection_halt,
     update_provider_auth_status,
 )
+from rail_waitlist.provider_account_management.idle_login_budget import MemoryIdleLoginBudgetStore
 from rail_waitlist.provider_account_management.login_verification import (
     ProviderLoginVerification,
     ProviderLoginVerificationOutcome,
@@ -314,6 +315,7 @@ async def test_create_is_rejected_after_only_the_halt_commit_fails(
     watch_id = await _seed_eligible_watch(factory)
     verifier = _blocked_verifier()
     registry = app.state.provider_runtime_prewarm_registry
+    registry.idle_login_budget = MemoryIdleLoginBudgetStore()
     with monkeypatch.context() as patch:
         _fail_next_halt_commit(patch)
         assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
@@ -360,6 +362,7 @@ async def test_pending_halt_retry_cas_preserves_generation_rotated_after_tick_re
     await _seed_eligible_watch(factory)
     verifier = _blocked_verifier()
     registry = app.state.provider_runtime_prewarm_registry
+    registry.idle_login_budget = MemoryIdleLoginBudgetStore()
     with monkeypatch.context() as patch:
         _fail_next_halt_commit(patch)
         assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
@@ -489,6 +492,7 @@ async def test_last_eligible_watch_loss_requires_explicit_verification_to_reopen
     watch_id = await _seed_eligible_watch(factory)
     verifier = _blocked_verifier()
     registry = app.state.provider_runtime_prewarm_registry
+    registry.idle_login_budget = MemoryIdleLoginBudgetStore()
     assert await runtime.recover_provider_sessions_once(factory, verifier, registry) == 1
 
     if cancel:

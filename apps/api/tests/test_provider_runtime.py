@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx2
 import pytest
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 
 import rail_waitlist.provider_account_management.runtime as provider_runtime_module
 from rail_waitlist.domain import Provider, ReservationPolicy, WatchStatus
@@ -2004,6 +2005,128 @@ async def test_srt_long_lived_session_keeps_the_fixed_refresh_window(app) -> Non
         == 0
     )
     assert verifier.prewarm_calls == []
+
+
+@pytest.mark.parametrize("startup", [True, False], ids=["startup", "periodic"])
+@pytest.mark.parametrize("fault", [None, "demotion", "settlement", "account_check"])
+async def test_session_manager_recovers_once_after_transient_db_error(
+    app, db_engine, caplog, startup, fault
+) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    refunds: list[str] = []
+    calls: list[int] = []
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    class Verifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider):
+            calls.append(len(self.prewarm_calls))
+            if len(calls) == 5:
+                raise asyncio.CancelledError
+            return await super().session_snapshot(provider)
+
+    store = Budget()
+    verifier = Verifier(snapshots={provider: _cold_snapshot(provider)})
+    app.state.provider_login_verifier = verifier
+    if fault != "account_check":
+        # A previous verified login owns the marker when evidence is lost.
+        previous = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+        prior_registry = ProviderRuntimePrewarmRegistry(idle_login_budget=store)
+        assert await _tick(app, previous, prior_registry) == 1
+    old = await store.budget_owner(*key)
+    assert (old is None) == (fault == "account_check")
+    registry = ProviderRuntimePrewarmRegistry(completed=not startup, idle_login_budget=store)
+    target = {
+        "demotion": "UPDATE idempotency_records",
+        "settlement": "DELETE FROM idempotency_records",
+        "account_check": "SELECT rail_provider_accounts.id FROM rail_provider_accounts",
+    }.get(fault)
+    injected = False
+
+    def fail_once(conn, cursor, statement, params, context, many):
+        nonlocal injected
+        if target and not injected and " ".join(statement.split()).startswith(target):
+            injected = True
+            raise OperationalError("fixture statement", (), OSError("fixture database detail"))
+
+    caplog.set_level(logging.INFO, logger=provider_runtime_module.__name__)
+    entry = (
+        provider_runtime_module.run_provider_session_manager
+        if startup
+        else maintain_provider_sessions
+    )
+    event.listen(db_engine.sync_engine, "before_cursor_execute", fail_once)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(10):
+                await entry(
+                    app.state.test_session_factory,
+                    app.state.provider_login_verifier,
+                    registry,
+                    interval_seconds=0,
+                )
+    finally:
+        event.remove(db_engine.sync_engine, "before_cursor_execute", fail_once)
+
+    assert injected == (fault is not None)
+    assert registry.completed and not registry.prewarm_in_flight
+    # A rolled-back demotion needs one extra tick to publish not_checked.
+    assert calls == ([0, 0, 0, 1, 1] if fault == "demotion" else [0, 0, 1, 1, 1])
+    assert verifier.prewarm_calls == [(provider, 9)]
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
+    assert await store.budget_owner(*key) not in (None, old)
+    assert len(refunds) == 1
+    if old is not None:
+        assert refunds == [old]
+    else:
+        # The failed row check used neither the idle nor the rolling budget.
+        assert await store.reserve_automatic(*key[:2], "second") == 0
+        await store.finish_automatic(*key[:2], "second", refund=False)
+    assert await store.reserve_automatic(*key[:2], "third") == 0
+    await store.finish_automatic(*key[:2], "third", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and delay > 10
+    assert "fixture statement" not in caplog.text and "fixture database detail" not in caplog.text
+    assert "maintenance heartbeat ticks=1" in caplog.text
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == provider_runtime_module.__name__ and r.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == int(injected)
+    if injected:
+        phase = "startup prewarm" if startup else "maintenance tick"
+        assert warnings[0].getMessage() == f"Provider runtime {phase} failed"
+        assert warnings[0].exc_info is None
+
+
+async def test_session_manager_propagates_cancellation_during_first_prewarm(
+    app, monkeypatch
+) -> None:
+    entered = asyncio.Event()
+
+    async def pause(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(provider_runtime_module, "recover_provider_sessions_once", pause)
+    registry = ProviderRuntimePrewarmRegistry()
+    task = asyncio.create_task(
+        provider_runtime_module.run_provider_session_manager(
+            app.state.test_session_factory, app.state.provider_login_verifier, registry
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    assert registry.completed
 
 
 async def test_maintenance_tick_failure_is_redacted_and_does_not_stop_manager(

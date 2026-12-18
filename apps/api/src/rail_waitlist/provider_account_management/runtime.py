@@ -1537,6 +1537,12 @@ async def run_provider_session_manager(
             await prewarm_provider_sessions(session_factory, verifier, registry)
     except _MaintenanceClosed:
         pass
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 -- database/provider details stay redacted.
+        # Lifespan starts this manager only once. Leave recovery to the next
+        # scheduled tick, with the same admission gates and attempt budgets.
+        LOGGER.warning("Provider runtime startup prewarm failed")
     await maintain_provider_sessions(
         session_factory,
         verifier,

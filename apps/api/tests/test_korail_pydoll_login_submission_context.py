@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import subprocess
 import sys
@@ -27,6 +28,23 @@ from rail_waitlist.korail_sidecar.pydoll.login_submission_raw_capture import Raw
 
 if TYPE_CHECKING:
     from pydoll.protocol.base import CDPEvent
+
+
+# Exact closed wire field set. Since card t_4f4bb04c review round this content identity
+# (not a removed callsite fingerprint) is what marks a request as the login submission.
+_LOGIN_WIRE_BODY = json.dumps(
+    {
+        "UserId": "fixture-account",
+        "selInputFlg": "2",
+        "hidMemberFlg": "1",
+        "txtDv": "2",
+        "encUserId": "fixture-encrypted-account",
+        "keyname": "fixture-key",
+        "encUserPwd": "fixture-encrypted-password",
+        "useKeySec": "N",
+        "deviceId": "fixture-device",
+    }
+)
 
 
 class Tab:
@@ -139,7 +157,11 @@ async def test_callbacks_observe_completion_without_sending_requests() -> None:
                 "params": {
                     "requestId": "login",
                     "type": "XHR",
-                    "request": {"method": "POST", "url": "https://www.korail.com/opaque-login"},
+                    "request": {
+                        "method": "POST",
+                        "url": "https://www.korail.com/opaque-login",
+                        "postData": _LOGIN_WIRE_BODY,
+                    },
                 }
             },
         )
@@ -486,13 +508,16 @@ def _observation_lines(caplog: pytest.LogCaptureFixture, marker: str) -> list[st
     ]
 
 
-def _request_entry(request_id: str, url: str) -> dict[str, Any]:
+def _request_entry(request_id: str, url: str, *, post_data: str | None = None) -> dict[str, Any]:
+    request: dict[str, str] = {"method": "POST", "url": url}
+    if post_data is not None:
+        request["postData"] = post_data
     return {
         "method": "Network.requestWillBeSent",
         "params": {
             "requestId": request_id,
             "type": "XHR",
-            "request": {"method": "POST", "url": url},
+            "request": request,
         },
     }
 
@@ -533,7 +558,9 @@ async def test_vendor_burst_keeps_each_terminal_event(
     url = "https://www.korail.com/opaque-login"
     async with observe_login_submission(tab.observation_tab(), 10) as owner:
         owner.arm()
-        await tab.emit(_request_entry("r1", url), let_callback_run=False)
+        await tab.emit(
+            _request_entry("r1", url, post_data=_LOGIN_WIRE_BODY), let_callback_run=False
+        )
         if status is not None:
             await tab.emit(
                 {

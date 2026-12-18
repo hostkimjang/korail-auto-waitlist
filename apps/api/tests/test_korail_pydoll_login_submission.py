@@ -96,7 +96,9 @@ def test_probe_is_blocked_until_unique_submission_body_finishes(resource_type: s
     owner.arm()
     assert owner.snapshot().state == "missing"
     assert owner.snapshot().safe_to_probe is False
-    owner.on_request_will_be_sent(request(resource_type=resource_type))
+    owner.on_request_will_be_sent(
+        request(resource_type=resource_type, post_data=json.dumps(LOGIN_PAYLOAD))
+    )
     clock.now += 2
     assert owner.snapshot().state == "posted"
     assert owner.snapshot().safe_to_probe is False
@@ -182,13 +184,13 @@ def test_deadline_and_late_completion_never_authorize_probe(stage: str) -> None:
     owner = PydollLoginSubmission(1, monotonic=clock)
     owner.arm()
     if stage != "missing":
-        owner.on_request_will_be_sent(request())
+        owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     if stage == "in_flight":
         owner.on_response_received(response())
     clock.now += 1
     assert owner.snapshot().state == "failed"
     assert owner.snapshot().failure == ("missing" if stage == "missing" else "timeout")
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     owner.on_loading_finished(terminal())
     assert owner.snapshot().safe_to_probe is False
@@ -236,7 +238,7 @@ def test_pre_window_and_mismatched_callbacks_do_not_attest_login() -> None:
     owner.on_loading_finished(terminal("old"))
     owner.on_loading_failed(terminal("old"))
     assert owner.snapshot().state == "missing"
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response(500, request_id="other"))
     owner.on_loading_finished(terminal("other"))
     owner.on_loading_failed(terminal("other"))
@@ -252,11 +254,11 @@ def test_incomplete_second_post_waits_then_times_out_even_after_first_completion
     clock = Clock()
     owner = PydollLoginSubmission(10, monotonic=clock)
     owner.arm()
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     if completed_first:
         owner.on_response_received(response())
         owner.on_loading_finished(terminal())
-    owner.on_request_will_be_sent(request("login-2"))
+    owner.on_request_will_be_sent(request("login-2", post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     owner.on_loading_finished(terminal())
     assert owner.snapshot().safe_to_probe is False
@@ -269,12 +271,14 @@ def test_incomplete_second_post_waits_then_times_out_even_after_first_completion
 def test_two_official_posts_require_every_header_and_completion(late_second: bool) -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     if late_second:
         owner.on_loading_finished(terminal())
         assert owner.snapshot().safe_to_probe is True
-    owner.on_request_will_be_sent(request("login-2", resource_type="Fetch"))
+    owner.on_request_will_be_sent(
+        request("login-2", resource_type="Fetch", post_data=json.dumps(LOGIN_PAYLOAD))
+    )
     assert owner.snapshot().safe_to_probe is False
     owner.on_loading_finished(terminal())
     assert owner.snapshot().safe_to_probe is False
@@ -288,10 +292,10 @@ def test_two_official_posts_require_every_header_and_completion(late_second: boo
 def test_second_post_response_and_completion_control_aggregate_safety(status: int) -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     owner.on_loading_finished(terminal())
-    owner.on_request_will_be_sent(request("login-2"))
+    owner.on_request_will_be_sent(request("login-2", post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response(status, request_id="login-2"))
     assert owner.snapshot().safe_to_probe is False
     owner.on_loading_finished(terminal("login-2"))
@@ -395,8 +399,8 @@ def test_multiple_unfinished_requests_expire_and_clear_private_ids_on_close() ->
     clock = Clock()
     owner = PydollLoginSubmission(1, monotonic=clock)
     owner.arm()
-    owner.on_request_will_be_sent(request())
-    owner.on_request_will_be_sent(request("login-2"))
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
+    owner.on_request_will_be_sent(request("login-2", post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     owner.on_response_received(response(request_id="login-2"))
     clock.now += 1
@@ -440,8 +444,8 @@ def test_private_group_revision_changes_only_for_accepted_distinct_members() -> 
 def test_duplicate_request_callback_does_not_create_a_second_submission() -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(request())
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     owner.on_loading_finished(terminal())
     assert owner.snapshot().safe_to_probe is True
@@ -520,7 +524,9 @@ def test_missing_candidate_request_id_stays_ambiguous() -> None:
 def test_explicit_official_tls_port_is_accepted_and_close_ignores_late_events() -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(request(url="https://www.korail.com:443/login"))
+    owner.on_request_will_be_sent(
+        request(url="https://www.korail.com:443/login", post_data=json.dumps(LOGIN_PAYLOAD))
+    )
     owner.on_response_received(response())
     owner.on_loading_finished(terminal())
     owner.close()
@@ -632,8 +638,15 @@ def test_request_diagnostics_combine_closed_path_and_callsite_without_material(
 def test_exact_public_callsite_spans_use_integer_utf16_columns(column, callsite) -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
+    # Content identity (card t_4f4bb04c review round): a real submission probe carries
+    # the exact wire field set, while the bootstrap callsite parameters stay payload-free
+    # like the production key exchange, so candidacy follows the content again.
+    post_data = None if callsite == "login_bootstrap" else json.dumps(LOGIN_PAYLOAD)
     owner.on_request_will_be_sent(
-        with_initiator(request(), {"stack": {"callFrames": [frame(column, name="callApi")]}})
+        with_initiator(
+            request(post_data=post_data),
+            {"stack": {"callFrames": [frame(column, name="callApi")]}},
+        )
     )
     row = owner.diagnostics()[0]
     assert row.public_callsite == callsite
@@ -721,7 +734,9 @@ def test_public_key_bootstrap_cannot_authorize_probe_before_login_submission(
     )
     owner.on_request_will_be_sent(
         with_initiator(
-            request("login", url=login_url, resource_type="Fetch"),
+            request(
+                "login", url=login_url, resource_type="Fetch", post_data=json.dumps(LOGIN_PAYLOAD)
+            ),
             {"type": "script", "stack": {"callFrames": [frame(30620, name="callApi")]}},
         )
     )
@@ -760,7 +775,9 @@ def test_malformed_or_truncated_initiators_remain_bounded_and_unresolved(kind) -
         stack["callFrames"] = [frame(name="fixture-private-name" * 100)]
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(with_initiator(request(), initiator))
+    owner.on_request_will_be_sent(
+        with_initiator(request(post_data=json.dumps(LOGIN_PAYLOAD)), initiator)
+    )
     row = owner.diagnostics()[0]
     assert row.initiator_complete is False
     assert row.public_callsite == "unresolved"
@@ -836,7 +853,7 @@ def test_invalid_response_does_not_supply_a_transport_terminal(status: object) -
 def test_unknown_observation_evidence_is_explicit_without_changing_verdict(kind) -> None:
     owner = PydollLoginSubmission(10)
     owner.arm()
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     if kind == "redirect":
         redirect = request()
         params = redirect["params"]
@@ -864,7 +881,7 @@ def test_safe_diagnostics_remain_available_at_deadline_before_close() -> None:
     clock = Clock()
     owner = PydollLoginSubmission(1, monotonic=clock)
     owner.arm()
-    owner.on_request_will_be_sent(request())
+    owner.on_request_will_be_sent(request(post_data=json.dumps(LOGIN_PAYLOAD)))
     owner.on_response_received(response())
     clock.now += 1
     assert owner.snapshot().failure == "timeout"
@@ -988,7 +1005,9 @@ def test_invalid_public_coordinates_remain_unresolved_and_incomplete(line, colum
     owner.arm()
     public_frame = {**frame(), "lineNumber": line, "columnNumber": column}
     owner.on_request_will_be_sent(
-        with_initiator(request(), {"stack": {"callFrames": [public_frame]}})
+        with_initiator(
+            request(post_data=json.dumps(LOGIN_PAYLOAD)), {"stack": {"callFrames": [public_frame]}}
+        )
     )
     row = owner.diagnostics()[0]
     assert row.public_callsite == "unresolved"
@@ -1437,13 +1456,13 @@ def _completed_json_login_owner(
             '"errCode":"macro_err1","errEngMsg":"fixture-private-english",'
             '"errMsg":"fixture-private-message","globalFlag":"fixture-private-flag",'
             '"requestId":"fixture-private-request"}',
-            False,
+            True,
             "protection",
             id="macro-protection",
         ),
         pytest.param(
-            '{"strResult":"SUCC","h_msg_cd":""}',
-            False,
+            '{"transport":"fixture-private-generic"}',
+            True,
             "not_login_result",
             id="generic-success",
         ),
@@ -1549,7 +1568,7 @@ async def test_json_response_nesting_has_a_platform_independent_limit(
 
 @pytest.mark.asyncio
 async def test_unknown_json_retains_only_bounded_field_shape_and_discards_values() -> None:
-    owner = _completed_json_login_owner(recognized=False)
+    owner = _completed_json_login_owner(recognized=True)
     body = json.dumps(
         {
             "alpha": "fixture-private-top-level",
@@ -2058,3 +2077,119 @@ async def test_spa_multipart_login_body_alone_recognizes_the_login_response(
         "fixture-private-result",
     ):
         assert value not in encoded
+
+
+def _json_response_event(
+    request_id: str,
+    url: str,
+) -> dict[str, object]:
+    event = response(request_id=request_id, url=url)
+    params = event["params"]
+    assert isinstance(params, dict)
+    response_data = params["response"]
+    assert isinstance(response_data, dict)
+    response_data["mimeType"] = "application/json; charset=utf-8"
+    return event
+
+
+@pytest.mark.asyncio
+async def test_confirmed_login_payload_selects_the_policy_row_among_degraded_transports() -> None:
+    # t_4f4bb04c review round (option b, D1): without the CDP Debugger the
+    # wrapper-routed bootstrap row degrades to ``unresolved`` and the role
+    # exclusion can no longer remove it. Policy candidacy follows the confirmed
+    # wire field set instead, so the one exact login payload row is selected and
+    # its body stays readable while the degraded bootstrap row coexists.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    bootstrap_url = "https://www.korail.com/fixture-bootstrap-transport"
+    owner.on_request_will_be_sent(
+        request(
+            "bootstrap",
+            url=bootstrap_url,
+            post_data=json.dumps({"stage": "key-exchange"}),
+        )
+    )
+    owner.on_response_received(_json_response_event("bootstrap", bootstrap_url))
+    owner.on_loading_finished(terminal("bootstrap"))
+    login_url = "https://www.korail.com/fixture-wrapped-login-transport"
+    owner.on_request_will_be_sent(
+        request("login-1", url=login_url, post_data=json.dumps(LOGIN_PAYLOAD))
+    )
+    owner.on_response_received(_json_response_event("login-1", login_url))
+    owner.on_loading_finished(terminal("login-1"))
+
+    snapshot = owner.snapshot()
+    assert snapshot.state == "completed"
+    assert snapshot.safe_to_probe is True
+
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": '{"errCode":"macro_err1"}', "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "protection"
+    assert len(commands) == 1
+    params = commands[0]["params"]
+    assert isinstance(params, dict)
+    # The body read targets the confirmed login row, never the degraded bootstrap.
+    assert params == {"requestId": "login-1"}
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_only_corner_keeps_missing_semantics_and_skips_body_read() -> None:
+    # t_4f4bb04c review round (option b, D2): only bootstrap transports arrive
+    # (the degraded wrapper row included). Content-based candidacy keeps the
+    # policy set empty, so the window retains the pre-debugger ``missing``
+    # semantics: the snapshot never becomes probe-safe and no body is read.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    bootstrap_url = "https://www.korail.com/fixture-bootstrap-transport"
+    owner.on_request_will_be_sent(
+        request(
+            "bootstrap",
+            url=bootstrap_url,
+            post_data=json.dumps({"stage": "key-exchange"}),
+        )
+    )
+    owner.on_response_received(_json_response_event("bootstrap", bootstrap_url))
+    owner.on_loading_finished(terminal("bootstrap"))
+
+    snapshot = owner.snapshot()
+    assert snapshot.state == "missing"
+    assert snapshot.safe_to_probe is False
+
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": "{}", "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "unavailable"
+    assert commands == []
+
+
+@pytest.mark.asyncio
+async def test_two_confirmed_login_rows_stay_unavailable_without_body_read() -> None:
+    # Ambiguity stays fail-closed under content-based candidacy: two exact
+    # field-set rows select nothing, so the guard keeps the body unread even
+    # though the snapshot transition itself still follows the confirmed rows.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    url = "https://www.korail.com/fixture-wrapped-login-transport"
+    for request_id in ("login-1", "login-2"):
+        owner.on_request_will_be_sent(
+            request(request_id, url=url, post_data=json.dumps(LOGIN_PAYLOAD))
+        )
+        owner.on_response_received(_json_response_event(request_id, url))
+        owner.on_loading_finished(terminal(request_id))
+
+    assert owner.snapshot().state == "completed"
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": "{}", "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "unavailable"
+    assert commands == []

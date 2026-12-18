@@ -11,7 +11,12 @@ from test_korail_pydoll_login_input_humanization import (
     _reconnecting_world,
     _silent_cdp_handler,
 )
-from test_korail_pydoll_login_submission_context import Tab, _SocketlessVendorTab, invoke
+from test_korail_pydoll_login_submission_context import (
+    _LOGIN_WIRE_BODY,
+    Tab,
+    _SocketlessVendorTab,
+    invoke,
+)
 
 from rail_waitlist.korail_sidecar.pydoll import login_submission as submission
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as context
@@ -350,6 +355,7 @@ async def test_inline_classification_does_not_hide_early_response(
                     "request": {
                         "method": "POST",
                         "url": "https://www.korail.com/fixture-private",
+                        "postData": _LOGIN_WIRE_BODY,
                     },
                     "initiator": {
                         "type": "script",

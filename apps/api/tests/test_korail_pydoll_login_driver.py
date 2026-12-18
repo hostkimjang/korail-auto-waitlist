@@ -555,12 +555,13 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
     caplog.set_level("INFO")
 
-    # Card t_4f4bb04c: the production observer no longer enables the CDP Debugger
-    # domain, so async-parent column fingerprints (the bootstrap/submit call sites)
-    # are unreachable here — those transports now degrade to unresolved candidates
-    # with ``parent_id`` completion instead of pinned roles. What must survive:
-    # the pblk path family still excludes the key bootstrap, synchronous bundle
-    # frame evidence is still collected, and no fixture-private body leaks.
+    # Card t_4f4bb04c (review round): the production observer no longer enables the
+    # CDP Debugger domain, so async-parent column fingerprints (the bootstrap/submit
+    # call sites) are unreachable and those transports degrade to ``unresolved`` rows
+    # with ``parent_id`` completion. Policy candidacy follows the exact wire field set
+    # instead of roles: the payload-free bootstrap transport stays outside the candidate
+    # set (the window keeps its pre-Debugger ``missing`` semantics), while the login
+    # POST below carries it and its response body becomes readable again.
 
     async def submitted() -> None:
         key_url = "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk"
@@ -613,10 +614,10 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
             mime="application/json",
         )
         tab.finish("bootstrap", encoded_data_length=64)
-        # The degraded row joins policy candidacy (a confirmed bootstrap exclusion
-        # needs the path family), so the window reports completion instead of the
-        # old fingerprint-excluded "missing". No authentication meaning changes.
-        assert session._login_driver._submission.snapshot().state == "completed"
+        # Content identity (review round): the payload-free bootstrap transport is not
+        # a policy candidate, so the window keeps the pre-Debugger "missing" semantics
+        # and the probe gate stays shut until the confirmed login row arrives.
+        assert session._login_driver._submission.snapshot().state == "missing"
 
         tab.stack_traces["login-parent"] = {
             "callFrames": [
@@ -634,7 +635,11 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
             {
                 "requestId": "login",
                 "type": "Fetch",
-                "request": {"method": "POST", "url": login_url},
+                "request": {
+                    "method": "POST",
+                    "url": login_url,
+                    "postData": _login_post_data(),
+                },
                 "initiator": {
                     "type": "script",
                     "stack": {
@@ -686,7 +691,10 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
     ]
     assert rows[0]["response_auth_outcome"] == "not_observed"
     assert rows[1]["response_auth_outcome"] == "not_observed"
-    assert rows[2]["response_auth_outcome"] == "not_observed"
+    # The confirmed login row is the sole policy candidate again, so the negative
+    # probe's body read runs and reduces the envelope to the closed outcome.
+    assert rows[2]["response_auth_outcome"] == "not_login_result"
+    assert rows[2]["response_schema_fields"] == ["transport"]
     assert [row["initiator_completion_reason"] for row in rows[1:]] == [
         "parent_id",
         "parent_id",
@@ -695,6 +703,121 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
     assert len(rows[1]["initiator_public_frames"]) == 8
     assert rows[2]["initiator_public_frames_truncated"] is False
     assert "fixture-private-envelope" not in observation
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_only_corner_never_opens_the_probe_gate(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # t_4f4bb04c review round (scenario A, D2): key bootstrap plus one degraded
+    # wrapper transport, no login submission. Content-based candidacy keeps the
+    # policy set empty, so the window retains the pre-debugger ``missing``
+    # semantics: the session probe never fires and the attempt ends as an
+    # unavailable source instead of an authentication direction verdict.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        key_url = "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk"
+        tab.request("key", url=key_url, method="GET", resource_type="Fetch")
+        tab.response(200, request_id="key", url=key_url, resource_type="Fetch")
+        tab.finish("key")
+        bootstrap_url = "https://www.korail.com/fixture-bootstrap-transport"
+        tab.request(
+            "bootstrap",
+            url=bootstrap_url,
+            post_data=json.dumps({"stage": "key-exchange"}),
+        )
+        tab.response(
+            200,
+            request_id="bootstrap",
+            url=bootstrap_url,
+            resource_type="Fetch",
+            mime="application/json",
+        )
+        tab.finish("bootstrap", encoded_data_length=64)
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserSourceUnavailable) as caught:
+        await session.ensure_authenticated(_credential())
+    assert caught.value.stage == "login_response"
+    probe.assert_not_awaited()
+    window_line = next(
+        row.getMessage()
+        for row in caplog.records
+        if "KORAIL login observation window" in row.getMessage()
+    )
+    assert "probes=0" in window_line
+    assert "last_poll_state=missing" in window_line
+
+
+@pytest.mark.asyncio
+async def test_wrapper_bootstrap_and_confirmed_login_restore_protection_detection(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # t_4f4bb04c review round (scenario B, D1): the standard wrapper shape — a
+    # degraded bootstrap transport, then the login POST whose body carries the
+    # exact closed field set. Content-based candidacy selects that one
+    # confirmed row, so the negative probe's body read runs again and the
+    # protection envelope (errCode macro_err1) is detected instead of silently
+    # degrading to ``unavailable``; the raw private message stays out of logs.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        bootstrap_url = "https://www.korail.com/fixture-bootstrap-transport"
+        tab.request(
+            "bootstrap",
+            url=bootstrap_url,
+            post_data=json.dumps({"stage": "key-exchange"}),
+        )
+        tab.response(
+            200,
+            request_id="bootstrap",
+            url=bootstrap_url,
+            resource_type="Fetch",
+            mime="application/json",
+        )
+        tab.finish("bootstrap", encoded_data_length=64)
+        login_url = "https://www.korail.com/fixture-wrapped-login-transport"
+        tab.request("login", url=login_url, post_data=_login_post_data())
+        tab.response(
+            200,
+            request_id="login",
+            url=login_url,
+            resource_type="Fetch",
+            mime="application/json",
+        )
+        tab.finish("login", encoded_data_length=64)
+        tab.response_bodies["login"] = {
+            "result": {
+                "body": '{"errCode":"macro_err1","errMsg":"fixture-private-message"}',
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        await session.ensure_authenticated(_credential())
+    assert caught.value.trigger == "marker_macro_err1"
+    assert caught.value.stage == "login_response"
+    probe.assert_awaited_once()
+    joined = "\n".join(row.getMessage() for row in caplog.records)
+    assert "fixture-private-message" not in joined
 
 
 @pytest.mark.asyncio
@@ -1273,7 +1396,7 @@ async def test_slow_pacing_preserves_the_submission_window(
 
     async def submitted() -> None:
         nonlocal now
-        tab.request()
+        tab.request(post_data=_login_post_data())
         now += response_delay
         tab.response(status)
         if status == 200:
@@ -1414,7 +1537,7 @@ async def test_protection_survives_submission_boundary(
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         if boundary == "click_error":
             tab.response(status)
             raise BrowserSourceUnavailable("login_submit")
@@ -1462,7 +1585,7 @@ async def test_wait_cannot_cross_the_original_submission_window(
     )
 
     def complete(key: str) -> None:
-        tab.request(key)
+        tab.request(key, post_data=_login_post_data())
         tab.response(request_id=key)
         tab.finish(key)
 
@@ -1535,7 +1658,7 @@ async def test_submission_poll_transition(
         "_observe_login_submission_context",
         partial(session._observe_login_submission_context, monotonic=driver._monotonic),
     )
-    submit.side_effect = tab.request
+    submit.side_effect = lambda: tab.request(post_data=_login_post_data())
 
     async def snapshot() -> PydollPageSnapshot:
         if recovered and read.await_count == 1:
@@ -1589,7 +1712,7 @@ async def test_submission_poll_expired_recovery_has_no_official_result(
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
@@ -1639,7 +1762,7 @@ async def test_submission_poll_cannot_reuse_stale_evidence(
     )
 
     def complete(key: str) -> None:
-        tab.request(key)
+        tab.request(key, post_data=_login_post_data())
         tab.response(request_id=key)
         tab.finish(key)
 
@@ -1850,7 +1973,7 @@ def prepare_negative_probe_deadline(
             if boundary == "rearm":
                 owner.arm()
         if boundary in {"rearm", "new_group", "403", "429"}:
-            tab.request("second")
+            tab.request("second", post_data=_login_post_data())
             tab.response(int(boundary) if boundary in {"403", "429"} else 200, request_id="second")
             tab.finish("second")
         if boundary != "immediate":
@@ -1936,7 +2059,7 @@ async def test_closed_window_cannot_confirm_late_evidence(
         driver._submission.close()
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
@@ -1976,7 +2099,7 @@ async def test_context_retry_cannot_adopt_a_new_submission_group(
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     def complete(key: str) -> None:
-        tab.request(key)
+        tab.request(key, post_data=_login_post_data())
         tab.response(request_id=key)
         tab.finish(key)
 
@@ -2035,7 +2158,7 @@ async def test_navigation_context_loss_keeps_one_submission_window(
     read = AsyncMock(side_effect=[lost] * lost_reads + [{"result": {"result": {"value": page}}}])
     monkeypatch.setattr(session._search_driver, "_execute_script", read)
     monkeypatch.setattr(driver, "_snapshot", session._search_driver.snapshot)
-    submit.side_effect = tab.request
+    submit.side_effect = lambda: tab.request(post_data=_login_post_data())
 
     async def advance(delay: float) -> None:
         assert delay == 0.1
@@ -2074,7 +2197,7 @@ async def test_normal_login_never_probes_until_submission_loading_finished(
     session, tab, submit = prepare_observed_login(monkeypatch)
     probe = AsyncMock(return_value=True)
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
-    submit.side_effect = tab.request
+    submit.side_effect = lambda: tab.request(post_data=_login_post_data())
     stages: list[str] = []
 
     async def advance(_: float) -> None:
@@ -2120,7 +2243,7 @@ async def test_existing_header_is_not_accepted_while_submission_is_pending(
     monkeypatch.setattr(session, "_has_authenticated_header", header)
     probe = AsyncMock(return_value=True)
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
-    submit.side_effect = tab.request
+    submit.side_effect = lambda: tab.request(post_data=_login_post_data())
 
     async def finish(_: float) -> None:
         assert header.await_count == 1
@@ -2147,9 +2270,9 @@ async def test_two_completed_login_posts_still_require_independent_authenticatio
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
-        tab.request("second")
+        tab.request("second", post_data=_login_post_data())
         tab.finish()
 
     submit.side_effect = submitted
@@ -2201,7 +2324,7 @@ async def test_late_post_during_authentication_evidence_blocks_success_until_fin
             return False
         if header_reads == 2:
             if arrival_during == "header":
-                tab.request("second")
+                tab.request("second", post_data=_login_post_data())
                 return True
             return False
         return True
@@ -2210,14 +2333,14 @@ async def test_late_post_during_authentication_evidence_blocks_success_until_fin
     monkeypatch.setattr(session, "_has_authenticated_header", header)
 
     async def read_probe() -> bool:
-        tab.request("second")
+        tab.request("second", post_data=_login_post_data())
         return True
 
     probe = AsyncMock(side_effect=read_probe)
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
@@ -2258,14 +2381,14 @@ async def test_changed_probe_group_never_attests_authentication_or_rejection(
     session, tab, submit = prepare_observed_login(monkeypatch)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
     submit.side_effect = submitted
 
     async def probe_session() -> bool:
-        tab.request("second")
+        tab.request("second", post_data=_login_post_data())
         if completion == "during_probe":
             tab.response(request_id="second")
             tab.finish("second")
@@ -2308,7 +2431,7 @@ async def test_late_completed_group_after_negative_probe_cannot_reuse_rejection(
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
@@ -2316,7 +2439,7 @@ async def test_late_completed_group_after_negative_probe_cannot_reuse_rejection(
 
     async def arrive_after_probe(_: float) -> None:
         probe.assert_awaited_once()
-        tab.request("second")
+        tab.request("second", post_data=_login_post_data())
         tab.response(request_id="second")
         tab.finish("second")
 
@@ -2341,7 +2464,7 @@ async def test_completed_late_post_during_header_read_invalidates_old_positive_h
         nonlocal reads
         reads += 1
         if reads == 2:
-            tab.request("second")
+            tab.request("second", post_data=_login_post_data())
             tab.response(request_id="second")
             tab.finish("second")
             return True
@@ -2352,7 +2475,7 @@ async def test_completed_late_post_during_header_read_invalidates_old_positive_h
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         tab.response()
         tab.finish()
 
@@ -2445,7 +2568,7 @@ async def test_confirmed_integration_failure_requires_two_independent_auth_signa
     integration_url = "https://www.korail.com/ebizweb/integrate/srCheck.do"
 
     async def submitted() -> None:
-        tab.request(url=login_url)
+        tab.request(url=login_url, post_data=_login_post_data())
         tab.response(url=login_url)
         tab.finish()
         tab.request("integration", url=integration_url)
@@ -2537,13 +2660,13 @@ async def test_submission_failure_is_source_unavailable_and_never_auth_required(
     async def fail() -> None:
         if failure == "missing":
             return
-        tab.request()
+        tab.request(post_data=_login_post_data())
         if failure == "http_500":
             tab.response(500)
         elif failure == "network":
             tab.emit("failed", {"requestId": "login", "errorText": "fixture-error"})
         else:
-            tab.request("second")
+            tab.request("second", post_data=_login_post_data())
             # 두 번째 정상 요청은 허용하지만 미완료 제출 창은 timeout으로 닫힌다.
             assert session._login_driver._submission is not None
             session._login_driver._submission._monotonic = lambda: float("inf")
@@ -2750,7 +2873,7 @@ async def test_login_timeout_requires_explicit_negative_proof_to_return_auth_req
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         if phase != "posted":
             tab.response()
         if phase in {"unavailable_probe", "logged_out"}:
@@ -2817,7 +2940,7 @@ async def test_dom_observation_failure_after_dispatch_keeps_provider_retry_metad
     session, tab, submit = prepare_observed_login(monkeypatch)
 
     async def submitted() -> None:
-        tab.request()
+        tab.request(post_data=_login_post_data())
         if phase == "completed":
             tab.response()
             tab.finish()

@@ -108,8 +108,10 @@ _LOGIN_PAYLOAD_BASE_FIELDS = frozenset(
         "deviceId",
     }
 )
-# The letsKorail SPA adds Device and Version to its wire form. Recognize the exact
-# field-name set in diagnostics only; it must not affect the login verdict.
+# The letsKorail SPA adds Device and Version to its wire form. The exact field-name set
+# is the content identity of a login submission: since card t_4f4bb04c review round it
+# also selects the policy candidate row (it replaces the removed callsite role pin),
+# while the response-body verdict mapping itself stays unchanged.
 _SPA_LOGIN_INJECTED_FIELDS = frozenset({"Device", "Version"})
 _LOGIN_PAYLOAD_FIELD_SETS = frozenset(
     {
@@ -1231,12 +1233,25 @@ class PydollLoginSubmission:
         return tuple(self._requests).index(request_id)
 
     def _policy_request_ids(self) -> tuple[str, ...]:
-        """Return requests that may affect authentication, excluding confirmed key bootstrap."""
+        """Return the confirmed login-payload request(s) that may affect authentication.
 
+        Card t_4f4bb04c review round (option b): without the CDP Debugger the callsite
+        role pin is gone, so a wrapper-routed bootstrap row degrades to ``unresolved``
+        and a role exclusion can no longer separate it. The exact closed wire field
+        set recorded at send time is the callsite-independent identity of the login
+        submission, so policy candidacy follows the content for every consumer alike
+        (the single-candidate guard, its recheck, and the snapshot refresh). Rows
+        outside the confirmed set -- degraded bootstrap transports included -- are
+        never candidates: a bootstrap-only window keeps the pre-debugger ``missing``
+        semantics, and zero or multiple confirmed rows stay fail-closed
+        ``unavailable`` instead of picking one row arbitrarily.
+        """
+
+        confirmed = self._confirmed_login_payload_sequences
         return tuple(
             request_id
             for request_id, diagnostic in zip(self._requests, self._diagnostics, strict=True)
-            if diagnostic.request_role != "login_bootstrap"
+            if diagnostic.sequence in confirmed
         )
 
     def _mark_diagnostics_incomplete(self) -> None:
@@ -1287,8 +1302,11 @@ class PydollLoginSubmission:
                 else ("unresolved", "absent")
             )
             if payload_role == "login_submission":
-                # The exact wire field set alone lets the completed-response classifier
-                # read this request's body, independently of transport or callsite pin.
+                # The exact wire field set is the content identity of the login
+                # submission (card t_4f4bb04c review round): it selects the policy
+                # candidate row shared by the guard, the recheck and the snapshot
+                # refresh, and lets the completed-response classifier read this
+                # request's body independently of transport or callsite pin.
                 self._confirmed_login_payload_sequences.add(len(self._diagnostics) + 1)
             index = len(self._diagnostics)
             self._diagnostics.append(
@@ -1311,9 +1329,12 @@ class PydollLoginSubmission:
             self._group_revision += 1
             self._telemetry_accepted += 1
             if defer_initiator:
-                # Card t_4f4bb04c: the production observer no longer defers (no
-                # Debugger domain to resolve async parents with); the deferred
-                # path remains for resolver-based diagnostic callers.
+                # Reserved diagnostic seam with zero callers in the tree: the
+                # production observer classifies inline and the mock harness
+                # resolves synthetic stacks through the module-level resolver,
+                # so every pending-set gate below currently sees an empty set.
+                # Revival belongs to a future resolver-based caller, not to the
+                # production observer (card t_4f4bb04c review round).
                 self._pending_initiators.add(index)
                 self._refresh()
                 return self._armed_window_epoch, index
@@ -1496,6 +1517,9 @@ class PydollLoginSubmission:
         if self._pending_initiators:
             self._snapshot = LoginSubmissionSnapshot("posted")
             return
+        # Content identity (card t_4f4bb04c review round): degraded bootstrap rows
+        # are not policy candidates, so a bootstrap-only window keeps ``missing``
+        # and the probe gate stays shut exactly as before the Debugger removal.
         policy_ids = self._policy_request_ids()
         if not policy_ids:
             self._snapshot = LoginSubmissionSnapshot("missing")

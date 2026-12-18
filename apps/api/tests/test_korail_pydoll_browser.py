@@ -40,10 +40,7 @@ from rail_waitlist.korail_pydoll_browser import (
     _set_chromium_binary,
 )
 from rail_waitlist.korail_search_bootstrap import KorailStationIdentity
-from rail_waitlist.korail_sidecar.provider_cooldown import (
-    MemoryProviderCooldown,
-    ProviderCooldownDeferred,
-)
+from rail_waitlist.korail_sidecar.provider_cooldown import MemoryProviderCooldown
 
 
 def search_request() -> BrowserSeatSearchRequest:
@@ -378,7 +375,7 @@ class MacroJsonEmptyScheduleSession(FixtureSession):
 
 
 @pytest.mark.asyncio
-async def test_direct_search_macro_json_is_protection_without_retry_or_ui_fallback() -> None:
+async def test_direct_search_macro_json_protection_without_shared_hold_or_ui_fallback() -> None:
     session = MacroJsonEmptyScheduleSession(_fixture_snapshot())
     hold = MemoryProviderCooldown(clock=lambda: 0)
     client = PydollKorailBrowserClient(
@@ -395,13 +392,15 @@ async def test_direct_search_macro_json_is_protection_without_retry_or_ui_fallba
     assert raised.value.trigger == "marker_macro_err1"
     assert raised.value.stage == "wait_result"
 
-    # The shared provider hold now refuses another official lookup before navigation.
-    with pytest.raises(ProviderCooldownDeferred):
+    # 12-19 정책 개정(t_3d9c9b56): 조회 단계 보호 판정은 공유 로그인 홀드를 열지
+    # 않는다 — 예전 "다음 조회가 내비게이션 전 defer된다" 계약은 승격 0회 계약으로
+    # 대체됐다. 두 번째 조회도 빈 스케줄 UI 폴백이 아닌 동일한 보호 판정으로 끝나고
+    # 공유 홀드는 비어 있다. 재시도 페이싱은 프로덕션 배선에서 코디네이터의 프로세스
+    # 로컬 조회 쿨다운이 전담한다(test_korail_query_stage_restriction_policy.py와
+    # test_korail_browser_automation.py의 회귀로 고정).
+    with pytest.raises(BrowserProtectionDetected):
         await client.search(search_request())
-    assert session.events.count("navigate") == 1
-    assert session.events.count("wait") == 1
-    assert "open" not in session.events
-    assert "submit" not in session.events
+    assert hold.remaining() == 0
 
 
 @pytest.mark.asyncio

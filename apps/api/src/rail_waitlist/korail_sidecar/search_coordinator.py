@@ -380,7 +380,6 @@ class KorailBrowserAutomation:
         started_at = self._monotonic()
         query_started = False
         provider_unavailable_cooldown_opened = False
-        provider_protection_hold_published = False
         try:
             with bind_provider_call_id(provider_call_id):
                 remaining = deadline - self._monotonic()
@@ -457,16 +456,19 @@ class KorailBrowserAutomation:
                                 self._provider_unavailable_cooldown_seconds
                             ) from None
                         except (BrowserProtectionDetected, BrowserRateLimited) as error:
-                            if self._provider_cooldown is not None:
-                                await self._provider_cooldown.protection_detected(
-                                    self._rate_limit_cooldown_seconds
-                                    if isinstance(error, BrowserRateLimited)
-                                    else self._protection_cooldown_seconds
-                                )
-                                # The outer handler still opens the process-local hold but
-                                # must not publish the shared gate a second time for the
-                                # same verdict (t_cedde08c double-escalation).
-                                provider_protection_hold_published = True
+                            # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19
+                            # 정책 개정): 로그인 홀드·에스컬레이션 사다리는 로그인 제출
+                            # 실패와 로그인 시도 중 보호 신호가 전담한다. 브라우저 게이트
+                            # 가 풀리기 전에 프로세스 로컬 쿨다운을 먼저 열어, 제한 판정
+                            # 직후 대기열의 후속 조회가 같은 창에 Chromium에 재진입하지
+                            # 못하게 한다(버스트 방지). 외부 핸들러의 동일 오픈은 멱등이다.
+                            protection = isinstance(error, BrowserProtectionDetected)
+                            await self._open_cooldown(
+                                "provider_access_restricted" if protection else "rate_limited",
+                                self._protection_cooldown_seconds
+                                if protection
+                                else self._rate_limit_cooldown_seconds,
+                            )
                             raise
             async with self._state_lock:
                 inflight = self._inflight.get(key)
@@ -531,7 +533,6 @@ class KorailBrowserAutomation:
             await self._open_cooldown(
                 "rate_limited",
                 self._rate_limit_cooldown_seconds,
-                provider_hold_published=provider_protection_hold_published,
             )
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
@@ -548,7 +549,6 @@ class KorailBrowserAutomation:
             await self._open_cooldown(
                 "provider_access_restricted",
                 self._protection_cooldown_seconds,
-                provider_hold_published=provider_protection_hold_published,
             )
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
@@ -635,16 +635,14 @@ class KorailBrowserAutomation:
         seconds: int,
         *,
         provider_unavailable_trigger: ProviderUnavailableTrigger | None = None,
-        provider_hold_published: bool = False,
     ) -> None:
-        # provider_hold_published marks a shared-gate publish the inner handler already
-        # made for this same verdict; re-publishing would bump the protection ladder
-        # again inside one provider call (t_cedde08c).
-        if self._provider_cooldown is not None and not provider_hold_published:
-            if provider_unavailable_trigger is not None:
-                await self._provider_cooldown.query_failed(seconds)
-            elif reason in {"provider_access_restricted", "rate_limited"}:
-                await self._provider_cooldown.protection_detected(seconds)
+        # 조회 단계 제한(provider_access_restricted/rate_limited)은 프로세스 로컬
+        # 쿨다운만 연다. 공유 로그인 홀드·에스컬레이션 사다리 승격은 조회 경로가
+        # 아니라 로그인 제출 실패와 로그인 시도 중 보호 신호가 전담한다(12-19 정책
+        # 개정). 장애(outage) 홀드만 공유 게이트를 계속 사용한다 — 로그인 실패
+        # 페이싱과 쿼터 백오프가 함께 의존하는 유일한 공유 신호이기 때문이다.
+        if self._provider_cooldown is not None and provider_unavailable_trigger is not None:
+            await self._provider_cooldown.query_failed(seconds)
         async with self._state_lock:
             candidate = _Cooldown(
                 reason,

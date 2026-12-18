@@ -1400,9 +1400,11 @@ class _RecordingProviderCooldown:
 
 
 @pytest.mark.asyncio
-async def test_one_protection_verdict_publishes_one_provider_hold() -> None:
-    # One failure reaches the coordinator once but passed the inner and outer
-    # handlers; the shared gate must be published exactly once (t_cedde08c).
+async def test_query_protection_verdict_does_not_publish_a_shared_hold() -> None:
+    # 12-19 정책 개정(t_3d9c9b56): 조회 단계 제한은 조회 쿨다운+재시도로만 처리하고
+    # 공유 로그인 홀드·에스컬레이션 사다리는 올리지 않는다. 구 계약인 "한 판정이
+    # 정확히 한 번 게시"(t_cedde08c 이중 승격 방지)는 게시 0회 계약으로 대체되어
+    # 이중 승격 자체가 구조적으로 불가능해졌다.
     client = FakeClient(failure=BrowserProtectionDetected())
     cooldown = _RecordingProviderCooldown()
     automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
@@ -1410,11 +1412,16 @@ async def test_one_protection_verdict_publishes_one_provider_hold() -> None:
     with pytest.raises(BrowserProtectionDetected):
         await automation.search(request())
 
-    assert cooldown.protection_durations == [60]
+    assert cooldown.protection_durations == []
+    # 프로세스 로컬 조회 쿨다운은 그대로 열린다: 창 안의 재시도는 브라우저
+    # 두 번째 호출 없이 같은 제한으로 거절된다.
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 1
 
 
 @pytest.mark.asyncio
-async def test_one_rate_limit_verdict_publishes_one_provider_hold() -> None:
+async def test_query_rate_limit_verdict_does_not_publish_a_shared_hold() -> None:
     client = FakeClient(failure=BrowserRateLimited())
     cooldown = _RecordingProviderCooldown()
     automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
@@ -1422,11 +1429,17 @@ async def test_one_rate_limit_verdict_publishes_one_provider_hold() -> None:
     with pytest.raises(BrowserRateLimited):
         await automation.search(request())
 
-    assert cooldown.protection_durations == [300]
+    assert cooldown.protection_durations == []
+    with pytest.raises(BrowserRateLimited):
+        await automation.search(request())
+    assert client.calls == 1
 
 
 @pytest.mark.asyncio
-async def test_one_protection_verdict_escalates_the_ladder_only_once() -> None:
+async def test_query_protection_verdict_does_not_escalate_the_ladder() -> None:
+    # 개정 전에는 조회 보호 판정 하나가 공유 사다리를 step 1(21_600초)까지 올려
+    # 관측 목표가 수 시간 밀렸다(12-19 새벽 실측). 이제 공유 게이트를 전혀
+    # 만지지 않으므로 홀드가 없고 계정도 동결되지 않는다.
     client = FakeClient(failure=BrowserProtectionDetected())
     cooldown = MemoryProviderCooldown(protection_seconds=90)
     automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
@@ -1434,9 +1447,8 @@ async def test_one_protection_verdict_escalates_the_ladder_only_once() -> None:
     with pytest.raises(BrowserProtectionDetected):
         await automation.search(request())
 
-    with pytest.raises(ProviderCooldownDeferred) as caught:
-        await cooldown.check()
-    assert caught.value.retry_after_seconds == 21_600
+    await cooldown.check()
+    assert cooldown.remaining() == 0
 
 
 @pytest.mark.asyncio

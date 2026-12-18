@@ -238,7 +238,9 @@ class PydollReadOnlySearchActor:
                 await self.observe_provider_unavailable(error)
                 raise
             except (BrowserProtectionDetected, BrowserRateLimited):
-                await self.observe_provider_protection()
+                # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19 정책
+                # 개정). 쿨다운·재시도 페이싱은 코디네이터의 프로세스 로컬 게이트가
+                # 전담하고, 공유 에스컬레이션은 로그인 경로만 사용한다.
                 raise
             if replayed is not None:
                 return replayed
@@ -326,7 +328,8 @@ class PydollReadOnlySearchActor:
                         await self._discard_active_session()
                     raise
                 except (BrowserProtectionDetected, BrowserRateLimited):
-                    await self.observe_provider_protection()
+                    # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19 정책
+                    # 개정): 세션 정리와 재발생만 유지하고 쿨다운은 코디네이터가 담당한다.
                     if lease is not None and lease.persistent:
                         await self._discard_active_session()
                     raise

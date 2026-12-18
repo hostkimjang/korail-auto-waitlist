@@ -1294,6 +1294,8 @@ manager, provider worker와 sidecar를 포함해 해당 환경의 provider I/O �
   30분 → 1시간 → 2시간 정책을 따릅니다. 공식 인증 성공으로 단계를 초기화합니다. 자격증명 거부는 기존대로
   60~900초 및 동일 revision 최대 5회, 로컬 실패는 5~60초를 적용합니다.
 - **사이드카 `ProviderCooldown`:** 공통 보호 쿨다운과 마지막 제출 이후의 BACKGROUND 제출 간격 하한을 소유합니다.
+  조회/replay 단계의 제한 판정은 이 공통 홀드를 열지 않고 프로세스 로컬 조회 쿨다운으로만 처리한다(12-19
+  개정, t_3d9c9b56 — 공유 승격은 로그인 제출 실패·로그인 시도 중 보호 신호·장애 홀드가 전담).
   `KORAIL_LOGIN_SUBMISSION_MIN_INTERVAL_SECONDS`(기본 1800초, 0~7200, 0이면 끔)는 그대로입니다. 제출 시각은
   Redis에 계정 정보 없이 보존됩니다. 사이드카의 `provider_access_restricted`와 `Retry-After`는 해당 요청에 대한
   하한이며 관리자 계단을 뜻하지 않습니다. 관리자는 사이드카에서 받은 대기와 자체 대기 중 더 늦은 시각을 적용합니다.
@@ -1633,8 +1635,10 @@ KORAIL은 SRT처럼 대기열 token을 주고받는 흐름이 아니지만, 접�
 `서비스 연결대기 중입니다` 안내를 띄우고 잠시 뒤 자동으로 연결합니다. 이 안내는 보호조치나 점검이
 아니므로 cooldown을 열지 않고 기다립니다. 실제 cache-miss 조회는 `event=provider_query_started`와
 `event=provider_query_completed`로 경계를 확인합니다. NetFunnel 등 보호 표면이 감지되면
-`outcome=provider_access_restricted`로 조회를 중단하고 provider-wide cooldown을 적용하며, 보호 화면을
-우회하거나 같은 요청에서 계속 진행하지 않습니다. 두 sidecar의 이 구조화 로그는 서비스별 파일과
+`outcome=provider_access_restricted`로 조회를 중단하고 프로세스 로컬 조회 쿨다운(기본 60초)을
+적용하며, 보호 화면을 우회하거나 같은 요청에서 계속 진행하지 않습니다. 조회 단계 제한은 공유
+로그인 대기(`provider-admission`)와 보호 승격 계단을 열지 않는다(12-19 개정, t_3d9c9b56 —
+'인증·조회·예약의 공통 대기' 단락의 개정 경계 참조). 두 sidecar의 이 구조화 로그는 서비스별 파일과
 Docker stdout/stderr에 함께 남습니다.
 분류되지 않은 내부 예외는 `outcome=source_unavailable stage=unexpected_backend_error`로 끝나며, 로그 끝에
 `error_type=<예외 클래스>`만 남깁니다. 예외 문구는 운영사 응답을 담을 수 있어 남기지 않습니다. 2026년 11월
@@ -2195,8 +2199,13 @@ API·worker와 공유 KORAIL 브라우저는 같은 Redis key
 `rail-waitlist:korail:provider-admission:v1`를 확인합니다. 계정값·쿠키·응답 본문은 저장하지 않으며
 닫힌 이유·UTC 종료 시각·실제 로그인 실패 횟수만 보존합니다. Redis 시각과 원자 갱신으로 더 늦은
 종료 시각을 유지합니다. 실제 로그인 업무 5xx는 300→600→900초, 조회의 공식 서버 오류는 최소
-300초입니다. 보호 응답은 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`(기본·최소 60초)로 시작하며, 매
-보호·레이트리밋 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다. 로그인·조회·예약
+300초입니다. 로그인 제출 실패·로그인 시도 중 보호 판정·예약 흐름의 보호 판정만 공통 대기를
+열며, 매 승격 판정에는 KORAIL 공통 대기에 6시간→12시간→24시간 상승 하한을 적용합니다. 조회/
+replay 단계의 보호·레이트리밋 판정은 공통 대기를 전혀 열지 않고 프로세스 로컬 조회 쿨다운
+(보호 `SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS`, 기본·최소 60초 / 호출 제한
+`SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS`, 기본 300초)과 재시도로만 처리한다(12-19 개정,
+t_3d9c9b56 — 조회 성공과 제한이 교대로 재발해도 계정 동결·에스컬레이션·관측 목표 연기가
+없어야 한다. 로그인 자체의 보호 신호 handling은 기존 계약 유지). 로그인·예약
 진입점은 운영사 호출 한 건마다 `provider_call_id`를 각각 바인딩하므로 같은 운영사 호출 이벤트는 최대 한
 단계만 상승하고 이미 상승한 단계를 내리지 않습니다(이중 게시는 더 긴 대기만 병합). 승격 단계는
 `rail-waitlist:korail:protection-escalation:v1`에 7일간 영속되며 새 공식 인증 성공만 리셋합니다. 철도 계정을

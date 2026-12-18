@@ -1,0 +1,302 @@
+"""조회 단계 제한 승격 분리 회귀 (t_3d9c9b56, 12-19 정책 개정).
+
+코레일 조회/replay 단계의 제한 마커(-8003/http_replay 등)는 12-19 새벽 실측에서
+인증 유지 세션(login_failures=0)인데도 계정 차원 동결로 승격됐다: 조회 단계
+보호 신호가 공유 로그인 홀드(provider-admission)를 열어 보호 에스컬레이션 사다리
+(step 1 = 수 시간)까지 올랐고, 관측 목표와 UI '자동 로그인 대기' 표시가 함께 밀렸다.
+
+개정된 계약:
+- 조회/replay 단계 제한 신호는 조회 쿨다운(프로세스 로컬 60초급)+재시도로만 처리한다.
+  공유 로그인 홀드·에스컬레이션 사다리·계정 강등을 올리지 않는다.
+- 로그인 홀드/에스컬레이션 승격은 로그인 제출 실패(login_failed) 또는 로그인 시도
+  중 보호 신호(auth_actor/reservation_actor 경로)일 때만 유지한다.
+- 조회 단계 제한이 반복되어도 계정이 동결되지 않고, 어댑터가 보고하는 60초급
+  쿨다운 이후 재시도가 브라우저 조회에 그대로 성립한다(12-19 리드 추가 기준 ⑩).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time
+
+import pytest
+
+from rail_waitlist.korail_browser_automation import (
+    BrowserProtectionDetected,
+    BrowserRateLimited,
+    BrowserSeatSearchRequest,
+    BrowserSeatSearchResult,
+    BrowserTrainSnapshot,
+    KorailBrowserAutomation,
+)
+from rail_waitlist.korail_pydoll_contracts import PydollPageSnapshot
+from rail_waitlist.korail_sidecar.provider_cooldown import (
+    MemoryProviderCooldown,
+    ProviderCooldownDeferred,
+)
+from rail_waitlist.korail_sidecar.pydoll.search_actor import PydollReadOnlySearchActor
+
+
+def request() -> BrowserSeatSearchRequest:
+    return BrowserSeatSearchRequest(
+        origin="서울",
+        destination="부산",
+        travel_date=date(2026, 8, 3),
+        departure_from=time(14),
+        departure_to=time(18),
+        passenger_count=1,
+    )
+
+
+def result() -> BrowserSeatSearchResult:
+    return BrowserSeatSearchResult(
+        origin="서울",
+        destination="부산",
+        travel_date=date(2026, 8, 3),
+        passenger_count=1,
+        observed_at=datetime(2026, 8, 1, 4, tzinfo=UTC),
+        trains=[
+            BrowserTrainSnapshot(
+                train_number="43",
+                train_type="KTX",
+                departure_at=datetime.fromisoformat("2026-08-03T15:45:00+09:00"),
+                arrival_at=datetime.fromisoformat("2026-08-03T18:30:00+09:00"),
+                standard="standing_plus_seat",
+                first="sold_out",
+            ),
+        ],
+    )
+
+
+class _Clock:
+    """테스트가 앞당길 수 있는 단조 시계 — 쿨다운/홀드 만료 재현용."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class FakeClient:
+    def __init__(self, *, failure: Exception | None = None) -> None:
+        self.calls = 0
+        self.failure = failure
+
+    async def search(self, data: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+        self.calls += 1
+        if self.failure is not None:
+            raise self.failure
+        return result()
+
+
+async def assert_no_shared_hold(hold: MemoryProviderCooldown) -> None:
+    """조회 단계 제한이 공유 로그인 홀드를 열지 않았는지 검증한다."""
+
+    try:
+        await hold.check()
+    except ProviderCooldownDeferred as error:
+        pytest.fail(
+            "조회 단계 제한이 로그인 홀드를 열었다: "
+            f"{error.reason} retry_after={error.retry_after_seconds}s"
+        )
+    assert hold.remaining() == 0
+    # 계정 로그인 실패 누적과 보호 에스컬레이션 사다리도 움직이면 안 된다.
+    assert hold._login_failures == 0
+    assert hold._protection_step == 0
+
+
+async def test_query_stage_protection_does_not_open_shared_login_hold() -> None:
+    # 12-19 실측 재현: 인증 유지 세션에서 조회 단계 marker_code_8003(stage=http_replay).
+    clock = _Clock()
+    client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "http_replay"))
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+
+    await assert_no_shared_hold(hold)
+
+
+async def test_query_stage_protection_keeps_only_query_cooldown_and_retry_recovers() -> None:
+    clock = _Clock()
+    client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "http_replay"))
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 1
+
+    # 쿨다운 창 안의 재시도는 브라우저 두 번째 호출 없이 같은 제한으로 거절된다.
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 1
+
+    # 60초급 쿨다운 만료 후 재시도가 브라우저 조회에 그대로 성립해야 한다
+    # (관측 목표가 수 시간으로 밀리지 않는 계약).
+    clock.now = 61.0
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 2
+
+
+async def test_repeated_query_stage_restrictions_never_freeze_the_account() -> None:
+    # 리드 추가 기준 ⑩: 조회 성공과 제한이 교대로 재발해도 계정 동결이 없어야 한다.
+    clock = _Clock()
+    client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "http_replay"))
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+
+    for cycle in range(3):
+        with pytest.raises(BrowserProtectionDetected):
+            await automation.search(request())
+        await assert_no_shared_hold(hold)
+        # 매 사이클 정확히 한 번의 브라우저 조회가 재시도 경로로 통과한다.
+        assert client.calls == cycle + 1
+        clock.now += 61.0
+
+
+async def test_query_stage_rate_limit_does_not_open_shared_login_hold() -> None:
+    clock = _Clock()
+    client = FakeClient(failure=BrowserRateLimited())
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(
+        client,
+        provider_cooldown=hold,
+        monotonic=clock,
+        rate_limit_cooldown_seconds=300,
+    )
+
+    with pytest.raises(BrowserRateLimited):
+        await automation.search(request())
+
+    await assert_no_shared_hold(hold)
+    with pytest.raises(BrowserRateLimited):
+        await automation.search(request())
+    assert client.calls == 1
+    clock.now = 301.0
+    with pytest.raises(BrowserRateLimited):
+        await automation.search(request())
+    assert client.calls == 2
+
+
+async def test_login_hold_still_gates_queries_after_separation() -> None:
+    # 분리가 로그인 경로를 죽이지 않았다는 특성 테스트(수정 전·후 모두 통과).
+    clock = _Clock()
+    client = FakeClient()
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+
+    await hold.login_failed(500, "http_error")
+    with pytest.raises(ProviderCooldownDeferred) as deferred:
+        await automation.search(request())
+    assert deferred.value.reason == "provider_unavailable"
+    assert client.calls == 0
+
+
+# ---------------------------------------------------------------------------
+# 액터(사이드카 내부 조회 경로) 수준 — 프로세스 로컬 게이트 앞단에서도
+# 조회 단계 보호 신호가 공유 홀드를 올리지 않아야 한다.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _ReadOnlySession:
+    events: list[str] = field(default_factory=list)
+
+    async def open(self) -> PydollPageSnapshot:
+        self.events.append("open")
+        return PydollPageSnapshot(body_text="KORAIL 열차 조회", rows=())
+
+    async def navigate(self, _url: str) -> PydollPageSnapshot:
+        raise AssertionError("direct navigation is not expected")
+
+    async def navigate_fresh(self, _url: str) -> PydollPageSnapshot:
+        raise AssertionError("direct navigation is not expected")
+
+    async def choose_station(self, kind: str, station: str) -> None:
+        self.events.append(f"station:{kind}:{station}")
+
+    async def choose_schedule(self, travel_date: date, departure_hour: int) -> None:
+        self.events.append(f"schedule:{travel_date.isoformat()}:{departure_hour}")
+
+    async def current_station(self, kind: str) -> str:
+        return ""
+
+    async def current_schedule(self) -> tuple[date, int]:
+        return date(2026, 8, 3), 14
+
+    async def current_passenger(self) -> str:
+        return "총 1명"
+
+    def reset_search_state(self) -> None:
+        return None
+
+    async def begin_http_replay_capture(self) -> None:
+        raise AssertionError("reuse is disabled")
+
+    async def export_http_replay_plan(self, **_kwargs: object) -> object:
+        raise AssertionError("reuse is disabled")
+
+    async def submit_once(self) -> None:
+        self.events.append("submit")
+
+    async def wait_for_result(self) -> PydollPageSnapshot:
+        self.events.append("wait")
+        raise AssertionError("result is not reached: the guard fires first")
+
+    async def expand_results(
+        self, snapshot: PydollPageSnapshot, _max_actions: int
+    ) -> PydollPageSnapshot:
+        return snapshot
+
+
+class _SessionContext:
+    def __init__(self, session: _ReadOnlySession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> _ReadOnlySession:
+        self.session.events.append("enter")
+        return self.session
+
+    async def __aexit__(self, _exc_type, _exc_value, _traceback) -> None:
+        self.session.events.append("exit")
+
+
+async def _cleanup(awaitable) -> None:
+    await awaitable
+
+
+def _protection_guard(_snapshot: PydollPageSnapshot, _stage: str) -> None:
+    raise BrowserProtectionDetected("marker_code_8003", "wait_result")
+
+
+async def test_actor_query_stage_protection_does_not_promote_account_hold() -> None:
+    hold = MemoryProviderCooldown(clock=lambda: 0)
+    session = _ReadOnlySession()
+    actor = PydollReadOnlySearchActor(
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=0,
+        session_reuse_max_searches=1,
+        station_identity_resolver=None,
+        monotonic=lambda: 0,
+        cleanup=_cleanup,
+        response_safety_guard=_protection_guard,
+        http_replay_client_factory=lambda *_args, **_kwargs: object(),
+        http_replay_route_cache_size=4,
+        event_logger=logging.getLogger(__name__),
+        provider_cooldown=hold,
+    )
+
+    with pytest.raises(BrowserProtectionDetected):
+        await actor.search(request())
+
+    await assert_no_shared_hold(hold)
+    # 세션 정리는 기존 계약을 유지한다.
+    assert "exit" in session.events

@@ -273,6 +273,7 @@ async def update_provider_auth_status(
     status: RailProviderAuthStatus,
     *,
     expected_credential_version: int | None = None,
+    expected_account_id: str | None = None,
     commit: bool = True,
 ) -> RailProviderAccountRead | None:
     """Persist sanitized auth metadata for the credential generation that produced it."""
@@ -285,6 +286,12 @@ async def update_provider_auth_status(
         .with_for_update()
     )
     if account is None:
+        return None
+    # A relink can reuse version 1. Reject the stale result under the row lock
+    # before changing protection, or exposing a replacement's previous success.
+    if expected_account_id is not None and (
+        account.id != expected_account_id or not account.enabled
+    ):
         return None
 
     if (
@@ -324,14 +331,16 @@ async def mark_provider_session_not_checked(
     session: AsyncSession,
     provider: Provider,
     *,
+    expected_account_id: str,
     expected_credential_version: int,
     expected_updated_at: datetime,
 ) -> bool:
-    """Only the winner of this revision's demotion may release the idle claim."""
+    """The caller commits the winning demotion together with its pending release."""
     changed = await session.scalar(
         update(RailProviderAccount)
         .where(
             RailProviderAccount.provider == provider,
+            RailProviderAccount.id == expected_account_id,
             RailProviderAccount.enabled.is_(True),
             RailProviderAccount.credential_version == expected_credential_version,
             RailProviderAccount.updated_at == expected_updated_at,
@@ -340,7 +349,6 @@ async def mark_provider_session_not_checked(
         .values(last_auth_status="not_checked", updated_at=expected_updated_at)
         .returning(RailProviderAccount.id)
     )
-    await session.commit()
     return changed is not None
 
 

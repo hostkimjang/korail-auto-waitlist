@@ -47,9 +47,6 @@ from .idle_login_budget import (
 from .idle_login_budget import (
     resettle_idle_login_claim as _resettle_idle_login_claim,
 )
-from .idle_login_budget import (
-    snapshot_idle_login_claim as _snapshot_idle_login_claim,
-)
 from .login_verification import (
     ProviderLoginVerificationOutcome,
     ProviderLoginVerifier,
@@ -86,6 +83,20 @@ class _EnabledAccountRuntime:
     auth_status: RailProviderAuthStatus
     updated_at: datetime
     protection_halted: bool = False
+
+    async def still_enabled(self, session: AsyncSession) -> bool:
+        """Revalidate identity after waiting for admission, without decrypting again."""
+        current = await session.scalar(
+            select(RailProviderAccount.id)
+            .where(
+                RailProviderAccount.provider == self.provider,
+                RailProviderAccount.id == self.account_id,
+                RailProviderAccount.enabled.is_(True),
+                RailProviderAccount.credential_version == self.credentials.credential_version,
+            )
+            .with_for_update()
+        )
+        return current is not None
 
     @property
     def recovery_revision(self) -> tuple[Provider, int, int]:
@@ -845,6 +856,7 @@ async def _prewarm_account(
                     provider,
                     "authenticated",
                     expected_credential_version=credentials.credential_version,
+                    expected_account_id=account_runtime.account_id,
                     commit=False,
                 )
                 if (
@@ -914,6 +926,7 @@ async def _restore_authenticated_account(
                 provider,
                 "authenticated",
                 expected_credential_version=credentials.credential_version,
+                expected_account_id=account_runtime.account_id,
                 commit=False,
             )
             if (
@@ -1094,48 +1107,28 @@ async def recover_provider_sessions_once(
                     if snapshot is None or snapshot.last_verified_age_seconds is None
                     else int(snapshot.last_verified_age_seconds),
                 )
-                # Snapshot the old claim *before* publishing not_checked. After
-                # commit a second manager can already own the next episode.
-                store = registry.idle_login_budget
-                claim = None
-                owner_unreadable = False
-                if store is not None:
-                    try:
-                        claim = await _snapshot_idle_login_claim(
-                            session_factory,
-                            store,
-                            provider,
-                            account_runtime.account_id,
-                            credential_version,
-                        )
-                    except OSError:
-                        # #1298 ②: an unreadable owner is not an absent one. Demote
-                        # anyway (stale evidence is never authenticated) and leave
-                        # the release to the next tick; admission stays closed.
-                        owner_unreadable = True
-                async with session_factory() as session:
-                    demoted = await _mark_provider_session_not_checked(
+                # Publish not_checked and the verified owner's pending release
+                # together. A restart can finish the release without guessing
+                # which request produced a READY snapshot or a Redis marker.
+                account_id = account_runtime.account_id
+                async with session_factory.begin() as session:
+                    if not await _mark_provider_session_not_checked(
                         session,
                         provider,
+                        expected_account_id=account_id,
                         expected_credential_version=credential_version,
                         expected_updated_at=account_runtime.updated_at,
+                    ):
+                        continue
+                    owner = await _defer_idle_login_release(
+                        session, provider, account_id, credential_version
                     )
-                if not demoted:
-                    # Another tick or an explicit save already changed the row.
-                    continue
-                if owner_unreadable:
-                    await _defer_idle_login_release(
-                        session_factory, provider, account_runtime.account_id, credential_version
-                    )
-                elif claim is not None and store is not None:
-                    await _release_idle_login_claim(
-                        session_factory,
-                        store,
-                        provider,
-                        account_runtime.account_id,
-                        credential_version,
-                        claim,
-                    )
+                store = registry.idle_login_budget
+                if owner is not None and store is not None:
+                    if not await _release_idle_login_claim(
+                        session_factory, store, provider, account_id, credential_version, owner
+                    ):
+                        continue
         keepalive_demand: bool | None = None
         idle_budget_admitted = False
         if recovery_attempt or account_runtime.auth_status == "not_checked":
@@ -1187,9 +1180,8 @@ async def recover_provider_sessions_once(
                 and account_runtime.auth_status == "not_checked"
                 and registry.idle_login_budget is not None
             ):
-                # #1298 ②: a demotion winner that could not read the claim owner
-                # deferred its release here. Settle only the verified attempt, or
-                # keep every demand-less entry closed while the owner is unreadable.
+                # Settle an interrupted demotion before demand-less admission.
+                # A failed owner read is not evidence of a free slot.
                 try:
                     resettled = await _resettle_idle_login_claim(
                         session_factory,
@@ -1358,6 +1350,13 @@ async def recover_provider_sessions_once(
                 ):
                     continue
                 idle_budget_claimed = True
+            # Either reservation can outlive an unlink or a credential rotation.
+            # Never hold the account lock over a provider call; check again on write.
+            if provider is Provider.KORAIL:
+                async with session_factory() as session:
+                    if not await account_runtime.still_enabled(session):
+                        continue
+            if idle_budget_claimed:
                 LOGGER.info(
                     "Provider runtime idle login admitted provider=%s credential_version=%d "
                     "provider_call_id=%s",
@@ -1447,7 +1446,11 @@ async def recover_provider_sessions_once(
                 registry.protection_halt_pending[provider] = revision
                 if await _persist_protection_halt(session_factory, account_runtime, revision):
                     registry.protection_halt_pending.pop(provider, None)
-            if idle_budget_claimed and store is not None and not keep_idle_budget_claim:
+            if (
+                idle_budget_claimed
+                and store is not None
+                and (not started or not keep_idle_budget_claim)
+            ):
                 await store.refund_budget(
                     provider, account_id, credential_version, attempt_provider_call_id
                 )

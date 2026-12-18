@@ -4604,6 +4604,146 @@ async def test_idle_login_settlement_survives_demotion_interruption(
     assert delay is not None and delay > 0
 
 
+@pytest.mark.parametrize("phase", ["startup", "periodic", "pending"])
+@pytest.mark.parametrize("case", ["commit_error", "success", "refund_unknown", "error_only"])
+async def test_session_manager_shutdown_during_idle_settlement(
+    app, monkeypatch, caplog, phase, case
+) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    factory = app.state.test_session_factory
+    refunds: list[str] = []
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    next_cycles = asyncio.Event()
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            if self.offline:
+                raise TimeoutError
+            return await super().budget_owner(provider, account_id, credential_version)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            if case == "refund_unknown":
+                raise TimeoutError("fixture refund detail")
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    class Verifier(StubRuntimeVerifier):
+        reads = 0
+
+        async def session_snapshot(self, provider):
+            self.reads += 1
+            if self.reads == 4:
+                next_cycles.set()
+                await asyncio.Event().wait()
+            return await super().session_snapshot(provider)
+
+    store = Budget()
+    previous = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        return await _tick(app, previous, ProviderRuntimePrewarmRegistry(idle_login_budget=store))
+
+    assert await tick() == 1
+    old = await store.budget_owner(*key)
+    assert old
+    previous.snapshots[provider] = _cold_snapshot(provider)
+    if phase == "pending":
+        # Leave the verified claim pending for the demand-less recheck path.
+        store.offline = True
+        assert await tick() == 0
+        store.offline = False
+        assert (await _halt_row(app)).last_auth_status == "not_checked"
+
+    commit = factory.class_.commit
+    failed = False
+
+    async def pause_first_commit(session):
+        nonlocal failed
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+            if case in {"commit_error", "error_only"}:
+                failed = True
+                raise OperationalError("fixture commit detail", (), OSError())
+        await commit(session)
+
+    verifier = Verifier(snapshots={provider: _cold_snapshot(provider)})
+    monkeypatch.setattr(app.state, "provider_login_verifier", verifier)
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=phase == "periodic", idle_login_budget=store
+    )
+    entry = (
+        maintain_provider_sessions
+        if phase == "periodic"
+        else provider_runtime_module.run_provider_session_manager
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(factory.class_, "commit", pause_first_commit)
+        manager = asyncio.create_task(
+            entry(factory, app.state.provider_login_verifier, registry, interval_seconds=0)
+        )
+        observed = asyncio.create_task(next_cycles.wait())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert (await _halt_row(app)).last_auth_status == "not_checked"
+            assert not refunds and await store.budget_owner(*key) == old
+            if case != "error_only":
+                assert manager.cancel("shutdown")
+                await asyncio.sleep(0)
+                assert not manager.done()
+            resume.set()
+            # Unlike wait_for(manager), this cannot issue a second cancellation.
+            done, _ = await asyncio.wait(
+                (manager, observed), return_when=asyncio.FIRST_COMPLETED, timeout=5
+            )
+            assert failed == (case in {"commit_error", "error_only"})
+            assert "fixture commit detail" not in caplog.text
+            assert "fixture refund detail" not in caplog.text
+            if case == "error_only":
+                assert done == {observed} and not manager.done()
+                assert verifier.prewarm_calls == [(provider, 9)] and refunds == [old]
+                assert (await _halt_row(app)).last_auth_status == "authenticated"
+                return
+            assert done == {manager} and manager.cancelled()
+            with pytest.raises(asyncio.CancelledError, match="shutdown"):
+                await manager
+            assert verifier.reads == 1 and not verifier.prewarm_calls
+        finally:
+            resume.set()
+            for task in (manager, observed):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(manager, observed, return_exceptions=True)
+
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    async with factory() as session:
+        records = await session.execute(
+            select(IdempotencyRecord.scope, IdempotencyRecord.resource_id)
+        )
+        expected = [("korail-idle-login-release-pending", old)] if failed else []
+        assert records.all() == expected
+    assert refunds == ([] if failed else [old])
+    assert await store.budget_owner(*key) == (None if case == "success" else old)
+    # Only a new manager may resume recovery. Never replay an uncertain refund.
+    recover = case != "refund_unknown"
+    assert sum(await asyncio.gather(tick(), tick())) == int(recover)
+    assert await tick() == 0
+    assert refunds == [old]
+    assert previous.prewarm_calls == [(provider, 9)] * (1 + int(recover))
+    owner = await store.budget_owner(*key)
+    assert owner is not None and (owner != old) is recover
+    expected_status = "authenticated" if recover else "not_checked"
+    assert (await _halt_row(app)).last_auth_status == expected_status
+    assert await store.reserve_automatic(*key[:2], "next") == 0
+    await store.finish_automatic(*key[:2], "next", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and (delay > 0) is recover
+
+
 async def test_idle_login_cancellation_during_committed_release_finishes_once(
     app, monkeypatch
 ) -> None:

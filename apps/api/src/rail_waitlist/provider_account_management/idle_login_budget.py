@@ -535,7 +535,9 @@ async def release_idle_login_claim(
         try:
             await asyncio.shield(handoff)
         except asyncio.CancelledError:
-            await handoff
+            # A late commit or refund error must not replace shutdown with a
+            # retryable tick failure. Drain this handoff, never start another.
+            await asyncio.gather(handoff, return_exceptions=True)
             raise
     return True
 

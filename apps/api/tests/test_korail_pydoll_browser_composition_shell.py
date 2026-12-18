@@ -417,7 +417,10 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # passthrough through the factory/session/client signatures and the driver
     # kwarg wiring (unwrap logic itself lives in login_transport_unwrap).
     # Login observation adds 4 lines of constructor-local wiring only.
-    assert len(source.splitlines()) <= 1_629
+    # Replay pacing guards add 6 lines (card t_3d9c9b56): the two constructor
+    # passthrough flags for the replay pacing guards and their wiring comments
+    # into the search actor call (guard logic lives in the replay manager).
+    assert len(source.splitlines()) <= 1_635
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

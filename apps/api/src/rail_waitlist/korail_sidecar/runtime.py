@@ -170,6 +170,21 @@ def build_browser_client(
         session_reuse_max_searches=integer_setting(
             "KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES", 100, minimum=2, maximum=100
         ),
+        # Card t_3d9c9b56 (12-19): pace the non-browser replay shortcut so the
+        # first business replay after a cold start and tight same-route bursts
+        # stop drawing KORAIL access scores (forensics forms A/B). A paced call
+        # defers to the user-equivalent browser flow instead of freezing the
+        # account; 0 disables a guard.
+        http_replay_first_replay_min_age_seconds=float(
+            integer_setting(
+                "KORAIL_BROWSER_REPLAY_FIRST_SEARCH_MIN_AGE_SECONDS", 30, minimum=0, maximum=600
+            )
+        ),
+        http_replay_min_call_interval_seconds=float(
+            integer_setting(
+                "KORAIL_BROWSER_REPLAY_MIN_CALL_INTERVAL_SECONDS", 10, minimum=0, maximum=300
+            )
+        ),
         # Rebuilds login credential typing and the login click as human-paced raw
         # CDP Input events (per-character jitter, key hold, curved cursor path).
         # Only the exact value false restores the vendor humanize paths.

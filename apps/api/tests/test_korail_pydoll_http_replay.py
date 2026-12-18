@@ -295,3 +295,142 @@ def test_manager_does_not_reverse_depend_on_pydoll_browser_facade() -> None:
     }
 
     assert "korail_pydoll_browser" not in imported_modules
+
+
+class _MutableClock:
+    """테스트가 당길 수 있는 단조 시계 — 리플레이 페이싱 가드 검증용."""
+
+    def __init__(self, now: float = 1_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _paced_manager(
+    *,
+    clock: _MutableClock,
+    factory,
+    first_replay_min_age_seconds: float,
+    min_call_interval_seconds: float,
+) -> PydollHttpReplayManager:
+    return PydollHttpReplayManager(
+        timeout_seconds=25,
+        reuse_ttl_seconds=60,
+        reuse_max_searches=3,
+        route_cache_size=4,
+        monotonic=clock,
+        client_factory=factory,
+        cleanup=_cleanup,
+        first_replay_min_age_seconds=first_replay_min_age_seconds,
+        min_call_interval_seconds=min_call_interval_seconds,
+    )
+
+
+async def _install_lease(
+    manager: PydollHttpReplayManager,
+    session: KorailHttpReplayCaptureSession,
+    request: BrowserSeatSearchRequest,
+    *,
+    created_at: float,
+) -> None:
+    assert await manager.begin_capture(session) is True
+    assert (
+        await manager.install_capture(
+            session=session,
+            request=request,
+            created_at=created_at,
+            searches_started=0,
+        )
+        is True
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_replay_after_cold_start_install_is_paced_to_the_browser_flow(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 형태 A(12-19 포렌식): 콜드 스타트 브라우저 조회가 성공하고 리스가 설치된 직후
+    # 2~9초 뒤 첫 비브라우저 리플레이가 -8003으로 제한되던 패턴. 가드는 첫 리플레이를
+    # 최소 연령 이후로 지연하고, 그 전에는 리플레이 호출 없이 None을 반환해 호출자
+    # (액터)가 사용자 동급의 브라우저 흐름으로 폴백하게 한다 — 계정은 동결되지 않는다.
+    request = _request()
+    session: KorailHttpReplayCaptureSession = _CaptureSession()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+    )
+    caplog.set_level(logging.INFO)
+    await _install_lease(manager, session, request, created_at=clock.now)
+
+    assert await manager.try_search(request) is None
+    assert replay.requests == []
+    assert "event=replay_paced" in caplog.text
+    assert len(manager.active_leases) == 1  # 페이싱은 리스를 보존한다
+
+    clock.advance(30.0)
+    assert await manager.try_search(request) == _result(request)
+    assert len(replay.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_consecutive_replays_on_the_same_route_respect_the_minimum_interval(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 형태 B(12-19 포렌식): 동일 리스 위 ~2초 간격 연쇄 조회 중 간격이 좁은 호출이
+    # 간헐적으로 -8003에 걸리던 패턴. 직전 호출 대비 최소 간격 미달 시 리플레이를
+    # 보류하고 브라우저 폴백을 허용한다.
+    request = _request()
+    session: KorailHttpReplayCaptureSession = _CaptureSession()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+    )
+    caplog.set_level(logging.INFO)
+    await _install_lease(manager, session, request, created_at=clock.now)
+
+    clock.advance(30.0)
+    assert await manager.try_search(request) == _result(request)
+    assert len(replay.requests) == 1
+
+    # 직전 리플레이 직후 재시도: 최소 간격(10초) 미달 → 페이싱, 리플레이 미호출.
+    assert await manager.try_search(request) is None
+    assert len(replay.requests) == 1
+    assert "event=replay_paced" in caplog.text
+
+    clock.advance(10.0)
+    assert await manager.try_search(request) == _result(request)
+    assert len(replay.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_replay_pacing_guards_disabled_preserve_immediate_reuse() -> None:
+    # 가드를 0으로 끄면 기존 즉시 재사용 동작이 그대로다(운영 기본값 30/10초는
+    # 런타임 환경변수 배선이 담당 — 매니저 기본은 비활성이라 기존 테스트 계약 불변).
+    request = _request()
+    session: KorailHttpReplayCaptureSession = _CaptureSession()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=0.0,
+        min_call_interval_seconds=0.0,
+    )
+    await _install_lease(manager, session, request, created_at=clock.now)
+
+    assert await manager.try_search(request) == _result(request)
+    clock.advance(1.0)
+    assert await manager.try_search(request) == _result(request)
+    assert len(replay.requests) == 2

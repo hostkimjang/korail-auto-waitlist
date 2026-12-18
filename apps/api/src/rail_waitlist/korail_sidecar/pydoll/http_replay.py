@@ -86,6 +86,10 @@ class _ActiveHttpReplayLease:
     created_at: float
     captured_request_count: int
     searches_started: int = 0
+    # t_3d9c9b56(12-19): 비브라우저 리플레이 호출 페이싱 상태 — 첫 리플레이 연령과
+    # 직전 호출 시각을 리스 단위로 앵커링한다(교차 제한 포렌식 형태 A/B 대응).
+    replay_calls: int = 0
+    last_call_at: float = 0.0
 
 
 class PydollHttpReplayManager:
@@ -104,11 +108,17 @@ class PydollHttpReplayManager:
         event_logger: logging.Logger | None = None,
         capture_suspension_threshold: int = _DEFAULT_CAPTURE_SUSPENSION_THRESHOLD,
         capture_suspension_seconds: float = _DEFAULT_CAPTURE_SUSPENSION_SECONDS,
+        first_replay_min_age_seconds: float = 0.0,
+        min_call_interval_seconds: float = 0.0,
     ) -> None:
         if capture_suspension_threshold < 1:
             raise ValueError("capture_suspension_threshold must be at least 1")
         if capture_suspension_seconds < 0:
             raise ValueError("capture_suspension_seconds must be non-negative")
+        if first_replay_min_age_seconds < 0:
+            raise ValueError("first_replay_min_age_seconds must be non-negative")
+        if min_call_interval_seconds < 0:
+            raise ValueError("min_call_interval_seconds must be non-negative")
         self._timeout_seconds = timeout_seconds
         self._reuse_ttl_seconds = reuse_ttl_seconds
         self._reuse_max_searches = reuse_max_searches
@@ -122,6 +132,10 @@ class PydollHttpReplayManager:
         self._capture_suspension_seconds = capture_suspension_seconds
         self._consecutive_replay_failures = 0
         self._capture_suspended_until: float | None = None
+        # 기본값 0은 비활성(기존 계약 보존) — 운영 기본값(30/10초)은 사이드카 런타임의
+        # 환경변수 배선이 주입한다(t_3d9c9b56, 12-19).
+        self._first_replay_min_age_seconds = first_replay_min_age_seconds
+        self._min_call_interval_seconds = min_call_interval_seconds
 
     @property
     def active_leases(self) -> Mapping[_RouteKey, object]:
@@ -151,6 +165,24 @@ class PydollHttpReplayManager:
             )
             await self.discard(route_key)
             return None
+        # t_3d9c9b56(12-19): 콜드 스타트 직후 첫 리플레이(형태 A)와 동일 경로의 좁은
+        # 간격 연속 호출(형태 B)이 코레일 접근 스코어링에 걸리기 쉽다. 미달 시 리플레이
+        # 호출을 보류하고 None을 반환해 호출자를 사용자 동급의 브라우저 흐름으로
+        # 폴백시킨다 — 조회는 성공하고 계정은 동결되지 않는다(시간 단위 스로틀 금지).
+        first_replay = lease.replay_calls == 0
+        required_delay = (
+            self._first_replay_min_age_seconds if first_replay else self._min_call_interval_seconds
+        )
+        anchor = lease.created_at if first_replay else lease.last_call_at
+        if required_delay > 0 and now - anchor < required_delay:
+            self._logger.info(
+                "KORAIL HTTP replay event=replay_paced reason=%s fallback=browser wait_seconds=%g",
+                "first_replay_too_early" if first_replay else "call_interval",
+                required_delay - (now - anchor),
+            )
+            return None
+        lease.replay_calls += 1
+        lease.last_call_at = now
         self._active_leases.move_to_end(route_key)
         lease.searches_started += 1
         try:
@@ -297,6 +329,7 @@ class PydollHttpReplayManager:
             created_at=created_at,
             captured_request_count=plan.captured_request_count,
             searches_started=searches_started,
+            last_call_at=created_at,
         )
         self._active_leases.move_to_end(route_key)
         return True

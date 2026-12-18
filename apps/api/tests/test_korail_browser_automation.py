@@ -301,6 +301,10 @@ def test_pydoll_engine_factory_and_probe_are_selected_without_network(
             "allow_fullstack_fixture": False,
             "session_reuse_ttl_seconds": 1800,
             "session_reuse_max_searches": 100,
+            # Replay pacing guards (card t_3d9c9b56): runtime env defaults are
+            # injected here (no override in this test); 0 would disable a guard.
+            "http_replay_first_replay_min_age_seconds": 30.0,
+            "http_replay_min_call_interval_seconds": 10.0,
             "manual_session_only": False,
             # Only a dedicated automatic profile can restore an official session cookie.
             "probe_restored_session": False,

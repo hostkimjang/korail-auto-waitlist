@@ -332,6 +332,8 @@ class PydollKorailBrowserClient:
         session_factory: PydollSessionFactory | None = None,
         session_reuse_ttl_seconds: float = 0,
         session_reuse_max_searches: int = 1,
+        http_replay_first_replay_min_age_seconds: float = 0.0,
+        http_replay_min_call_interval_seconds: float = 0.0,
         station_identity_resolver: KorailStationIdentityResolver | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         auto_handle_dialogs: bool = False,
@@ -411,6 +413,10 @@ class PydollKorailBrowserClient:
             response_safety_guard=self._assert_response_allowed,
             http_replay_client_factory=KorailHttpReplayClient,
             http_replay_route_cache_size=_HTTP_REPLAY_ROUTE_CACHE_SIZE,
+            # t_3d9c9b56(12-19): 리플레이 페이싱 가드 — 기본값 0(비활성)이며 사이드카
+            # 런타임의 환경변수 배선이 운영 값(30/10초)을 주입한다.
+            http_replay_first_replay_min_age_seconds=http_replay_first_replay_min_age_seconds,
+            http_replay_min_call_interval_seconds=http_replay_min_call_interval_seconds,
             event_logger=logger,
             provider_cooldown=provider_cooldown,
         )

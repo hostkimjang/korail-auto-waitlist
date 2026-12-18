@@ -188,6 +188,8 @@ class PydollReadOnlySearchActor:
         response_safety_guard: ResponseSafetyGuard,
         http_replay_client_factory: KorailHttpReplayClientFactory,
         http_replay_route_cache_size: int,
+        http_replay_first_replay_min_age_seconds: float = 0.0,
+        http_replay_min_call_interval_seconds: float = 0.0,
         event_logger: logging.Logger,
         provider_cooldown: ProviderCooldown | None = None,
     ) -> None:
@@ -214,6 +216,10 @@ class PydollReadOnlySearchActor:
             client_factory=http_replay_client_factory,
             cleanup=cleanup,
             event_logger=event_logger,
+            # t_3d9c9b56(12-19): 비브라우저 리플레이 페이싱 가드 — 콜드 스타트 직후
+            # 첫 리플레이 지연과 동일 경로 최소 간격(운영 기본값은 런타임이 주입).
+            first_replay_min_age_seconds=http_replay_first_replay_min_age_seconds,
+            min_call_interval_seconds=http_replay_min_call_interval_seconds,
         )
 
     @property

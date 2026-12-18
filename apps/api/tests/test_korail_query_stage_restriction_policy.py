@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -30,7 +32,12 @@ from rail_waitlist.korail_browser_automation import (
     BrowserTrainSnapshot,
     KorailBrowserAutomation,
 )
-from rail_waitlist.korail_pydoll_contracts import PydollPageSnapshot
+from rail_waitlist.korail_http_replay import KorailHttpReplayPlan
+from rail_waitlist.korail_pydoll_contracts import (
+    PydollPageSnapshot,
+    PydollSeatBox,
+    PydollTrainRow,
+)
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
@@ -300,3 +307,132 @@ async def test_actor_query_stage_protection_does_not_promote_account_hold() -> N
     await assert_no_shared_hold(hold)
     # 세션 정리는 기존 계약을 유지한다.
     assert "exit" in session.events
+
+
+# ---------------------------------------------------------------------------
+# 리드 ②(12-19 05:05): 콜드 스타트 직후 첫 리플레이 지연 + 동일 경로 최소 간격
+# 가드 — '동결 안 함'만이 아니라 '좌석 조회가 실제로 성공'하는 것까지 완료 기준.
+# 페이싱은 리플레이 호출을 보류하고 호출자를 브라우저 흐름으로 폴백시킨다.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _CapturingSuccessSession:
+    """콜드 스타트 브라우저 조회가 성공하고 리플레이 캡처/설치가 가능한 세션 모의."""
+
+    events: list[str] = field(default_factory=list)
+    stations: dict[str, str] = field(default_factory=lambda: {"departure": "", "arrival": ""})
+    schedule: tuple[date, int] = (date(2026, 8, 3), 14)
+    submitted: bool = False
+
+    async def open(self) -> PydollPageSnapshot:
+        self.events.append("open")
+        return PydollPageSnapshot(body_text="KORAIL 열차 조회", rows=())
+
+    async def navigate(self, _url: str) -> PydollPageSnapshot:
+        raise AssertionError("direct navigation is not expected")
+
+    async def navigate_fresh(self, _url: str) -> PydollPageSnapshot:
+        raise AssertionError("direct navigation is not expected")
+
+    async def choose_station(self, kind: str, station: str) -> None:
+        self.events.append(f"station:{kind}:{station}")
+        self.stations[kind] = station
+
+    async def choose_schedule(self, travel_date: date, departure_hour: int) -> None:
+        self.events.append(f"schedule:{travel_date.isoformat()}:{departure_hour}")
+        self.schedule = travel_date, departure_hour
+
+    async def current_station(self, kind: str) -> str:
+        return self.stations[kind]
+
+    async def current_schedule(self) -> tuple[date, int]:
+        return self.schedule
+
+    async def current_passenger(self) -> str:
+        return "총 1명"
+
+    def reset_search_state(self) -> None:
+        self.submitted = False
+
+    async def begin_http_replay_capture(self) -> None:
+        self.events.append("capture_begin")
+
+    async def export_http_replay_plan(self, **_kwargs: object) -> object:
+        return cast(KorailHttpReplayPlan, SimpleNamespace(captured_request_count=1))
+
+    async def submit_once(self) -> None:
+        self.submitted = True
+        self.events.append("submit")
+
+    async def wait_for_result(self) -> PydollPageSnapshot:
+        self.events.append("wait")
+        return PydollPageSnapshot(
+            body_text="KORAIL 열차 조회 결과",
+            rows=(
+                PydollTrainRow(
+                    kind_text="KTX 43",
+                    train_number="0043",
+                    route_text="서울 → 부산(14:30 ~ 17:00)",
+                    seats=(
+                        PydollSeatBox("예약 가능", frozenset()),
+                        PydollSeatBox("매진", frozenset()),
+                    ),
+                ),
+            ),
+        )
+
+    async def expand_results(
+        self, snapshot: PydollPageSnapshot, _max_actions: int
+    ) -> PydollPageSnapshot:
+        return snapshot
+
+
+class _CountingReplayClient:
+    def __init__(self) -> None:
+        self.search_calls = 0
+
+    async def search(self, request: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+        self.search_calls += 1
+        return result()
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_actor_young_lease_paces_first_replay_and_still_succeeds_via_browser() -> None:
+    clock = _Clock()
+    clock.now = 1_000.0
+    session = _CapturingSuccessSession()
+    replay_client = _CountingReplayClient()
+    hold = MemoryProviderCooldown(clock=clock)
+    actor = PydollReadOnlySearchActor(
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=600,
+        session_reuse_max_searches=10,
+        station_identity_resolver=None,
+        monotonic=clock,
+        cleanup=_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+        http_replay_client_factory=lambda *_args, **_kwargs: replay_client,
+        http_replay_route_cache_size=4,
+        event_logger=logging.getLogger(__name__),
+        provider_cooldown=hold,
+        http_replay_first_replay_min_age_seconds=30.0,
+        http_replay_min_call_interval_seconds=10.0,
+    )
+
+    # 첫 조회: 콜드 스타트 브라우저 조회가 성공하고 리플레이 리스가 설치된다.
+    first = await actor.search(request())
+    assert [train.train_number for train in first.trains] == ["43"]
+    assert len(actor.active_http_replays) == 1
+
+    # 두 번째 조회(리스가 아직 얇음): 첫 리플레이는 페이싱되어 리플레이 호출 없이
+    # 브라우저 흐름으로 통과하고 조회는 성공해야 한다 — '좌석 조회가 실제로 성공'.
+    second = await actor.search(request())
+    assert [train.train_number for train in second.trains] == ["43"]
+    assert replay_client.search_calls == 0
+    await assert_no_shared_hold(hold)

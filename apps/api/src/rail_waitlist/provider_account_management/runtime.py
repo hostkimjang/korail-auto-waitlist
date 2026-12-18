@@ -33,7 +33,19 @@ from .idle_login_budget import (
     IdleLoginBudgetStore as _IdleLoginBudgetStore,
 )
 from .idle_login_budget import (
+    defer_idle_login_release as _defer_idle_login_release,
+)
+from .idle_login_budget import (
     idle_login_budget_consumes as _idle_login_budget_consumes,
+)
+from .idle_login_budget import (
+    record_verified_idle_login_owner as _record_verified_idle_login_owner,
+)
+from .idle_login_budget import (
+    release_idle_login_claim as _release_idle_login_claim,
+)
+from .idle_login_budget import (
+    resettle_idle_login_claim as _resettle_idle_login_claim,
 )
 from .login_verification import (
     ProviderLoginVerificationOutcome,
@@ -71,6 +83,20 @@ class _EnabledAccountRuntime:
     auth_status: RailProviderAuthStatus
     updated_at: datetime
     protection_halted: bool = False
+
+    async def still_enabled(self, session: AsyncSession) -> bool:
+        """Revalidate identity after waiting for admission, without decrypting again."""
+        current = await session.scalar(
+            select(RailProviderAccount.id)
+            .where(
+                RailProviderAccount.provider == self.provider,
+                RailProviderAccount.id == self.account_id,
+                RailProviderAccount.enabled.is_(True),
+                RailProviderAccount.credential_version == self.credentials.credential_version,
+            )
+            .with_for_update()
+        )
+        return current is not None
 
     @property
     def recovery_revision(self) -> tuple[Provider, int, int]:
@@ -143,6 +169,9 @@ class ProviderRuntimePrewarmRegistry:
     )
     prewarm_in_flight: set[Provider] = field(default_factory=set)
     prewarm_retry_state: dict[Provider, tuple[int, int, float]] = field(default_factory=dict)
+    # One enabled row per provider. A save rotates the revision, not the daily limit.
+    account_ids: dict[Provider, str] = field(default_factory=dict)
+    automatic_budget_until: dict[Provider, float] = field(default_factory=dict)
     # provider -> (credential generation, minimum official-submission retry interval)
     provider_submission_failures: dict[Provider, tuple[int, int]] = field(default_factory=dict)
     # provider -> (credential generation, confirmed background protection stage)
@@ -183,9 +212,8 @@ class ProviderRuntimePrewarmRegistry:
     # Option B (t_b74b7077): finite idle-login budget store. None keeps the
     # demand-less path closed (default registries and store-less tests); production
     # wires the Redis-backed store so the per-version spend survives restarts.
-    # t_258a204a: the evidence-loss demotion releases the claim, so each cold
-    # episode (evidence loss or adapter restart) re-arms exactly one bounded
-    # rebuild.
+    # Each cold episode (evidence loss or adapter restart) permits at most
+    # one idle submission, also subject to the account's rolling 24h limit.
     idle_login_budget: _IdleLoginBudgetStore | None = None
 
     def __post_init__(self) -> None:
@@ -260,7 +288,7 @@ class ProviderRuntimePrewarmRegistry:
         the session evidence is gone and the protection window is closed; the
         24h demand observation no longer gates admission (it is still recorded
         for operations), and the evidence-loss demotion releases the claim so
-        each redeploy re-arms exactly one rebuild. Every condition fails closed:
+        the next episode may rebuild within the daily limit. Fail closed:
         no store, a read error, a spent budget, a ready or blocked snapshot, or
         an open halt all deny admission.
         """
@@ -375,7 +403,10 @@ class ProviderRuntimePrewarmRegistry:
         """
 
         halted = provider in self.protection_halted_revisions
-        waits = [self.provider_deferred_until.get(provider, 0.0) - now]
+        waits = [
+            self.provider_deferred_until.get(provider, 0.0) - now,
+            self.automatic_budget_until.get(provider, 0.0) - now,
+        ]
         retry = self.prewarm_retry_state.get(provider)
         if retry is not None:
             waits.append(retry[2] - now)
@@ -398,6 +429,9 @@ class ProviderRuntimePrewarmRegistry:
         retry = self.prewarm_retry_state.get(provider)
         if retry is not None and retry[2] > now:
             waits.append(("prewarm_backoff", retry[2] - now))
+        budget_until = self.automatic_budget_until.get(provider, 0.0)
+        if budget_until > now:
+            waits.append(("prewarm_backoff", budget_until - now))
         if not waits:
             if provider in self.prewarm_in_flight:
                 return ProviderLoginGate(
@@ -548,10 +582,38 @@ class ProviderRuntimePrewarmRegistry:
         ):
             self._log_prewarm_rejection(provider, "prewarm_backoff", retry[2], now)
             return False
+        budget_until = self.automatic_budget_until.get(provider, 0.0)
+        if now < budget_until:
+            self._log_prewarm_rejection(provider, "prewarm_backoff", budget_until, now)
+            return False
         self.prewarm_in_flight.add(provider)
         self.logged_prewarm_rejections.pop(provider, None)
         self.prewarm_hold_heartbeat_at.pop(provider, None)
         return True
+
+    def observe_account(self, provider: Provider, account_id: str) -> None:
+        # Unlink and relink may both happen between ticks, even at the same version.
+        # Do not call forget_provider: shared holds and in-flight work must survive.
+        if self.account_ids.setdefault(provider, account_id) != account_id:
+            self.account_ids[provider] = account_id
+            self.automatic_budget_until.pop(provider, None)
+            self.outcomes.pop(provider, None)
+
+    def defer_automatic_budget(
+        self, provider: Provider, account_id: str, delay: int | None, now: float
+    ) -> None:
+        if self.account_ids.get(provider) != account_id:
+            return  # A late reservation reply for the removed row.
+        # A local wait is not a provider failure and must not advance its ladder.
+        deadline = now + (60 if delay is None else delay)
+        self.automatic_budget_until[provider] = deadline
+        LOGGER.info(
+            "Provider runtime automatic login deferred provider=%s reason=%s "
+            "retry_after_seconds=%d",
+            provider.value,
+            "store_unavailable" if delay is None else "budget_wait",
+            int(deadline - now),
+        )
 
     def defer_prewarm(
         self,
@@ -623,10 +685,13 @@ class ProviderRuntimePrewarmRegistry:
     ) -> None:
         self.prewarm_in_flight.discard(provider)
         if outcome == "authenticated":
+            self.automatic_budget_until.pop(provider, None)
             self.prewarm_retry_state.pop(provider, None)
             self.provider_submission_failures.pop(provider, None)
-            self.provider_deferred_until.pop(provider, None)
-            self.provider_login_gate_details.pop(provider, None)
+            # A READY snapshot can confirm the session, not lift a shared cooldown.
+            if now >= self.provider_deferred_until.get(provider, 0):
+                self.provider_deferred_until.pop(provider, None)
+                self.provider_login_gate_details.pop(provider, None)
             self.logged_prewarm_rejections.pop(provider, None)
             self.prewarm_hold_heartbeat_at.pop(provider, None)
             self.background_protection_stages.pop(provider, None)
@@ -674,6 +739,8 @@ class ProviderRuntimePrewarmRegistry:
 
     def forget_provider(self, provider: Provider) -> None:
         self.unbound_cold_samples.pop(provider, None)
+        self.account_ids.pop(provider, None)
+        self.automatic_budget_until.pop(provider, None)
         self.prewarm_in_flight.discard(provider)
         self.provider_deferred_until.pop(provider, None)
         self.provider_login_gate_details.pop(provider, None)
@@ -743,6 +810,8 @@ async def _prewarm_account(
     verifier: ProviderLoginVerifier,
     registry: ProviderRuntimePrewarmRegistry,
     account_runtime: _EnabledAccountRuntime,
+    *,
+    idle_budget_owner: str | None = None,
 ) -> tuple[RailProviderAuthStatus, bool, bool]:
     """Return (stored outcome, background protection, keep idle budget claim)."""
 
@@ -787,6 +856,7 @@ async def _prewarm_account(
                     provider,
                     "authenticated",
                     expected_credential_version=credentials.credential_version,
+                    expected_account_id=account_runtime.account_id,
                     commit=False,
                 )
                 if (
@@ -808,6 +878,16 @@ async def _prewarm_account(
                         account.last_authenticated_at,
                         credential_version=credentials.credential_version,
                     )
+                    if idle_budget_owner is not None and keep_idle_budget_claim:
+                        # #1298 ②: the success and its claim id commit together,
+                        # so only this attempt can be released after a demotion.
+                        await _record_verified_idle_login_owner(
+                            session,
+                            provider,
+                            account_runtime.account_id,
+                            credentials.credential_version,
+                            idle_budget_owner,
+                        )
                     await session.commit()
         except asyncio.CancelledError:
             raise
@@ -846,6 +926,7 @@ async def _restore_authenticated_account(
                 provider,
                 "authenticated",
                 expected_credential_version=credentials.credential_version,
+                expected_account_id=account_runtime.account_id,
                 commit=False,
             )
             if (
@@ -941,6 +1022,7 @@ async def recover_provider_sessions_once(
             registry.forget_provider(provider)
             continue
 
+        registry.observe_account(provider, account_runtime.account_id)
         submission_failure = registry.provider_submission_failures.get(provider)
         if (
             submission_failure is not None
@@ -1025,22 +1107,28 @@ async def recover_provider_sessions_once(
                     if snapshot is None or snapshot.last_verified_age_seconds is None
                     else int(snapshot.last_verified_age_seconds),
                 )
-                async with session_factory() as session:
-                    await _mark_provider_session_not_checked(
+                # Publish not_checked and the verified owner's pending release
+                # together. A restart can finish the release without guessing
+                # which request produced a READY snapshot or a Redis marker.
+                account_id = account_runtime.account_id
+                async with session_factory.begin() as session:
+                    if not await _mark_provider_session_not_checked(
                         session,
                         provider,
+                        expected_account_id=account_id,
                         expected_credential_version=credential_version,
                         expected_updated_at=account_runtime.updated_at,
+                    ):
+                        continue
+                    owner = await _defer_idle_login_release(
+                        session, provider, account_id, credential_version
                     )
-                if registry.idle_login_budget is not None:
-                    # t_258a204a: the evidence loss ends the session generation the
-                    # budget claimed for, so release the claim here: the next tick
-                    # spends the one bounded idle login to rebuild the session. An
-                    # adapter restart must not strand the account at not_checked
-                    # (the 2026-12-08 redeploy repeated the 2026-12-06 stranding).
-                    await registry.idle_login_budget.release_budget(
-                        provider, account_runtime.account_id, credential_version
-                    )
+                store = registry.idle_login_budget
+                if owner is not None and store is not None:
+                    if not await _release_idle_login_claim(
+                        session_factory, store, provider, account_id, credential_version, owner
+                    ):
+                        continue
         keepalive_demand: bool | None = None
         idle_budget_admitted = False
         if recovery_attempt or account_runtime.auth_status == "not_checked":
@@ -1073,37 +1161,43 @@ async def recover_provider_sessions_once(
                     await registry.idle_login_budget.record_demand_observed(
                         provider, account_runtime.account_id, credential_version
                     )
-            # (B, t_47c29c90) Cut the chicken-and-egg: the evidence-loss demotion above
-            # consumes the exact evidence the t_31836f42 exception needs, so a demoted
-            # account with a live adapter session could never re-promote without new
-            # demand. When the keepalive probe is due, the pending probe itself is the
-            # admission to enter the promotion path without demand or current evidence:
-            # a due probe means the evidence is past the boundary, the restore below is
-            # a no-op for it either way, and the tick continues into the demand-less
-            # probe under the same failure backoff. Halted accounts keep the demand
-            # rule (REPORT #270 item 2 park), recoverable statuses keep the full demand
-            # gate (t_7f4dcb8d budget contract).
+            # Evidence can expire before the keepalive interval, or with too
+            # little reuse time left for a regular probe. Don't wait for either
+            # timer to reconcile not_checked. The sidecar checks login first.
             demandless_probe_reaches_recovery = (
                 provider is Provider.KORAIL
                 and not halted
                 and account_runtime.auth_status == "not_checked"
                 and matching_ready
-                and snapshot is not None
-                and snapshot.local_reuse_remaining_seconds is not None
-                and snapshot.local_reuse_remaining_seconds
-                > registry.session_refresh_threshold_seconds(
-                    provider,
-                    snapshot.last_verified_age_seconds,
-                    snapshot.local_reuse_remaining_seconds,
-                )
-                and (
-                    registry.session_keepalive_due(provider, snapshot.last_verified_age_seconds)
-                    or (
-                        registry.korail_session_keepalive_seconds > 0
-                        and snapshot.last_verified_age_seconds is None
-                    )
-                )
+                and not current_evidence
+                and registry.korail_session_keepalive_seconds > 0
             )
+            if keepalive_demand is None:
+                continue
+            if (
+                keepalive_demand is False
+                and provider is Provider.KORAIL
+                and account_runtime.auth_status == "not_checked"
+                and registry.idle_login_budget is not None
+            ):
+                # Settle an interrupted demotion before demand-less admission.
+                # A failed owner read is not evidence of a free slot.
+                try:
+                    resettled = await _resettle_idle_login_claim(
+                        session_factory,
+                        registry.idle_login_budget,
+                        provider,
+                        account_runtime.account_id,
+                        credential_version,
+                    )
+                except Exception:  # noqa: BLE001 -- unknown settlement denies admission.
+                    resettled = False
+                if not resettled:
+                    LOGGER.warning(
+                        "Provider runtime idle login settlement pending provider=%s",
+                        provider.value,
+                    )
+                    continue
             if keepalive_demand is not True and not demandless_probe_reaches_recovery:
                 # Option B (t_b74b7077, relaxed by t_258a204a): the demand-less budget
                 # is the only remaining entry for a cold not_checked account and no
@@ -1165,27 +1259,32 @@ async def recover_provider_sessions_once(
                 continue
 
         keepalive_probe_age: int | None = None
-        if (
-            matching_ready
-            and snapshot is not None
-            and snapshot.local_reuse_remaining_seconds is not None
-            and snapshot.local_reuse_remaining_seconds
-            > registry.session_refresh_threshold_seconds(
-                provider, snapshot.last_verified_age_seconds, snapshot.local_reuse_remaining_seconds
-            )
-        ):
-            should_probe = registry.session_keepalive_due(
-                provider, snapshot.last_verified_age_seconds
-            )
-            missing_verification = (
+        if matching_ready and snapshot is not None:
+            age = snapshot.last_verified_age_seconds
+            probe_due = registry.session_keepalive_due(provider, age) or (
                 provider is Provider.KORAIL
                 and registry.korail_session_keepalive_seconds > 0
-                and snapshot.last_verified_age_seconds is None
+                and age is None
             )
-            if not (should_probe or missing_verification):
+            # The additional early recovery is only enabled with a durable
+            # budget. A just-demoted row is reloaded at the next 10s tick.
+            early_recheck = (
+                provider is Provider.KORAIL
+                and registry.idle_login_budget is not None
+                and registry.korail_session_keepalive_seconds > 0
+                and account_runtime.auth_status == "not_checked"
+                and not current_evidence
+            )
+            if probe_due or early_recheck:
+                keepalive_probe_age = int(age or 0)
+            elif (
+                snapshot.local_reuse_remaining_seconds is not None
+                and snapshot.local_reuse_remaining_seconds
+                > registry.session_refresh_threshold_seconds(
+                    provider, age, snapshot.local_reuse_remaining_seconds
+                )
+            ):
                 continue
-            keepalive_probe_age = int(snapshot.last_verified_age_seconds or 0)
-        # No cached negative lookup: fresh demand can admit prewarm on the next tick.
         # A demand already evaluated by the recovery gate above is reused, so one tick
         # never pays for the same single-row SELECT twice.
         if keepalive_demand is None:
@@ -1203,24 +1302,14 @@ async def recover_provider_sessions_once(
                 await registry.idle_login_budget.record_demand_observed(
                     provider, account_runtime.account_id, credential_version
                 )
-        if keepalive_demand is not True:
-            # (A, t_47c29c90) Separate the KORAIL keepalive probe from live demand: a
-            # stored credential with no protection halt re-probes its live adapter
-            # session every korail_session_keepalive_seconds even while idle. Otherwise
-            # the official evidence ages past the keepalive-bounded limit as soon as
-            # the last automatic-booking watch disappears, the account self-demotes to
-            # "not_checked", and nothing re-verifies it (incident 2026-12-03). Only a
-            # READY, generation-current, locally reusable snapshot can set
-            # keepalive_probe_age, so this bypass adds probe admission, not a
-            # credential-submission login for cold sessions, and SRT never sets it.
-            # The one exception is Option B (t_b74b7077): a cold not_checked account
-            # admitted by the demand-less idle-login budget above reaches begin_prewarm
-            # here, one bounded submission per account row and credential version.
-            # begin_prewarm below still enforces the existing failure backoff.
-            if not idle_budget_admitted and (
-                keepalive_probe_age is None or provider is not Provider.KORAIL or halted
-            ):
+        if keepalive_demand is None:
+            continue
+        if not keepalive_demand and not idle_budget_admitted:
+            if keepalive_probe_age is None or provider is not Provider.KORAIL or halted:
                 continue
+            # A negative official probe can fall through to a submission in
+            # the same call. Fence that fallback like a demandless cold login.
+            idle_budget_admitted = registry.idle_login_budget is not None
         if not registry.begin_prewarm(
             provider,
             credential_version,
@@ -1237,35 +1326,37 @@ async def recover_provider_sessions_once(
         # runtime-status login_gate carry the same id, so one blocked probe is traceable
         # from the due moment through the gate to the next-admission estimate.
         attempt_provider_call_id = _new_log_id()
-        if keepalive_probe_age is not None:
-            # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
-            # in-flight attempt does not repeat this line on every tick. The demand
-            # field distinguishes an idle demand-less retry (the demotion recovery
-            # path) from a watch-driven probe.
-            LOGGER.info(
-                "Provider runtime session keepalive due provider=%s "
-                "last_verified_age_seconds=%d demand=%s provider_call_id=%s",
-                provider.value,
-                keepalive_probe_age,
-                keepalive_demand,
-                attempt_provider_call_id,
-            )
         outcome: RailProviderAuthStatus | None = None
         deferred = False
         background_submission_blocked = False
-        idle_budget_store = registry.idle_login_budget if idle_budget_admitted else None
+        store = registry.idle_login_budget if provider is Provider.KORAIL else None
+        account_id = account_runtime.account_id
+        automatic_claimed = False
         idle_budget_claimed = False
-        keep_idle_budget_claim = True  # Cancellation or an unknown result cannot refund.
+        keep_idle_budget_claim = True
+        started = False
         try:
+            if store is not None:
+                delay = await store.reserve_automatic(
+                    provider, account_id, attempt_provider_call_id
+                )
+                if delay != 0:
+                    registry.defer_automatic_budget(provider, account_id, delay, loop.time())
+                    continue
+                automatic_claimed = True
             if idle_budget_admitted:
-                if idle_budget_store is None or not await idle_budget_store.reserve_budget(
-                    provider,
-                    account_runtime.account_id,
-                    credential_version,
-                    attempt_provider_call_id,
+                if store is None or not await store.reserve_budget(
+                    provider, account_id, credential_version, attempt_provider_call_id
                 ):
                     continue
                 idle_budget_claimed = True
+            # Either reservation can outlive an unlink or a credential rotation.
+            # Never hold the account lock over a provider call; check again on write.
+            if provider is Provider.KORAIL:
+                async with session_factory() as session:
+                    if not await account_runtime.still_enabled(session):
+                        continue
+            if idle_budget_claimed:
                 LOGGER.info(
                     "Provider runtime idle login admitted provider=%s credential_version=%d "
                     "provider_call_id=%s",
@@ -1273,11 +1364,26 @@ async def recover_provider_sessions_once(
                     credential_version,
                     attempt_provider_call_id,
                 )
+            if keepalive_probe_age is not None:
+                # Log guard 2 (t_47c29c90): logged only once admitted, so a backoff or an
+                # in-flight attempt does not repeat this line on every tick. The demand
+                # field distinguishes an idle demand-less retry (the demotion recovery
+                # path) from a watch-driven probe.
+                LOGGER.info(
+                    "Provider runtime session keepalive due provider=%s "
+                    "last_verified_age_seconds=%d demand=%s provider_call_id=%s",
+                    provider.value,
+                    keepalive_probe_age,
+                    keepalive_demand,
+                    attempt_provider_call_id,
+                )
+            started = True
             outcome, background_submission_blocked, keep_idle_budget_claim = await _prewarm_account(
                 session_factory,
                 verifier,
                 registry,
                 account_runtime,
+                idle_budget_owner=attempt_provider_call_id if idle_budget_claimed else None,
             )
             attempted += 1
             if outcome == "authenticated" and account_runtime.auth_status != "authenticated":
@@ -1319,7 +1425,7 @@ async def recover_provider_sessions_once(
                 now=loop.time(),
                 background_submission_blocked=background_submission_blocked,
             )
-            if recovery_attempt and not deferred:
+            if started and recovery_attempt and not deferred:
                 # A local or actual provider attempt retires immediate retry; admission
                 # deferral only schedules the next tick and consumes no revision budget.
                 registry.mark_auth_revision_started(revision)
@@ -1340,12 +1446,25 @@ async def recover_provider_sessions_once(
                 registry.protection_halt_pending[provider] = revision
                 if await _persist_protection_halt(session_factory, account_runtime, revision):
                     registry.protection_halt_pending.pop(provider, None)
-            if idle_budget_claimed and idle_budget_store is not None and not keep_idle_budget_claim:
-                await idle_budget_store.refund_budget(
+            if (
+                idle_budget_claimed
+                and store is not None
+                and (not started or not keep_idle_budget_claim)
+            ):
+                await store.refund_budget(
+                    provider, account_id, credential_version, attempt_provider_call_id
+                )
+            if automatic_claimed and store is not None:
+                # Confirmed no-dispatch success is a keepalive, not a login.
+                # Failed attempts (even local), cancellation and uncertain
+                # responses remain charged. A cooldown is not an attempt.
+                await store.finish_automatic(
                     provider,
-                    account_runtime.account_id,
-                    credential_version,
+                    account_id,
                     attempt_provider_call_id,
+                    refund=not started
+                    or deferred
+                    or (outcome == "authenticated" and not keep_idle_budget_claim),
                 )
     return attempted
 
@@ -1418,6 +1537,12 @@ async def run_provider_session_manager(
             await prewarm_provider_sessions(session_factory, verifier, registry)
     except _MaintenanceClosed:
         pass
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 -- database/provider details stay redacted.
+        # Lifespan starts this manager only once. Leave recovery to the next
+        # scheduled tick, with the same admission gates and attempt budgets.
+        LOGGER.warning("Provider runtime startup prewarm failed")
     await maintain_provider_sessions(
         session_factory,
         verifier,

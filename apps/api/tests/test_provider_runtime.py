@@ -9,21 +9,26 @@ from types import SimpleNamespace
 
 import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 
 import rail_waitlist.provider_account_management.runtime as provider_runtime_module
 from rail_waitlist.domain import Provider, ReservationPolicy, WatchStatus
+from rail_waitlist.idempotency.models import IdempotencyRecord
 from rail_waitlist.korail_browser_seat_source import KorailBrowserSeatSource
 from rail_waitlist.korail_sidecar.client import HttpBrowserAdapterTransport
 from rail_waitlist.models import RailProviderAccount, Watch, WatchTransitionHistory
 from rail_waitlist.provider_account_management.application import (
     clear_provider_protection_halt,
+    delete_provider_account,
     has_authenticated_provider_account,
     record_provider_protection_halt,
+    upsert_provider_account,
 )
 from rail_waitlist.provider_account_management.idle_login_budget import (
     IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS,
     MemoryIdleLoginBudgetStore,
+    RedisIdleLoginBudgetStore,
 )
 from rail_waitlist.provider_account_management.models import auth_revision_micros
 from rail_waitlist.provider_account_management.protection_gate import provider_protection_halted
@@ -33,6 +38,7 @@ from rail_waitlist.provider_account_management.runtime import (
     prewarm_provider_sessions,
     recover_provider_sessions_once,
 )
+from rail_waitlist.provider_account_management.schemas import RailProviderAccountUpsert
 from rail_waitlist.provider_call_context import new_log_id
 from rail_waitlist.provider_login_verification import (
     ProviderLoginVerification,
@@ -2001,6 +2007,128 @@ async def test_srt_long_lived_session_keeps_the_fixed_refresh_window(app) -> Non
     assert verifier.prewarm_calls == []
 
 
+@pytest.mark.parametrize("startup", [True, False], ids=["startup", "periodic"])
+@pytest.mark.parametrize("fault", [None, "demotion", "settlement", "account_check"])
+async def test_session_manager_recovers_once_after_transient_db_error(
+    app, db_engine, caplog, startup, fault
+) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    refunds: list[str] = []
+    calls: list[int] = []
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    class Verifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider):
+            calls.append(len(self.prewarm_calls))
+            if len(calls) == 5:
+                raise asyncio.CancelledError
+            return await super().session_snapshot(provider)
+
+    store = Budget()
+    verifier = Verifier(snapshots={provider: _cold_snapshot(provider)})
+    app.state.provider_login_verifier = verifier
+    if fault != "account_check":
+        # A previous verified login owns the marker when evidence is lost.
+        previous = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+        prior_registry = ProviderRuntimePrewarmRegistry(idle_login_budget=store)
+        assert await _tick(app, previous, prior_registry) == 1
+    old = await store.budget_owner(*key)
+    assert (old is None) == (fault == "account_check")
+    registry = ProviderRuntimePrewarmRegistry(completed=not startup, idle_login_budget=store)
+    target = {
+        "demotion": "UPDATE idempotency_records",
+        "settlement": "DELETE FROM idempotency_records",
+        "account_check": "SELECT rail_provider_accounts.id FROM rail_provider_accounts",
+    }.get(fault)
+    injected = False
+
+    def fail_once(conn, cursor, statement, params, context, many):
+        nonlocal injected
+        if target and not injected and " ".join(statement.split()).startswith(target):
+            injected = True
+            raise OperationalError("fixture statement", (), OSError("fixture database detail"))
+
+    caplog.set_level(logging.INFO, logger=provider_runtime_module.__name__)
+    entry = (
+        provider_runtime_module.run_provider_session_manager
+        if startup
+        else maintain_provider_sessions
+    )
+    event.listen(db_engine.sync_engine, "before_cursor_execute", fail_once)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(10):
+                await entry(
+                    app.state.test_session_factory,
+                    app.state.provider_login_verifier,
+                    registry,
+                    interval_seconds=0,
+                )
+    finally:
+        event.remove(db_engine.sync_engine, "before_cursor_execute", fail_once)
+
+    assert injected == (fault is not None)
+    assert registry.completed and not registry.prewarm_in_flight
+    # A rolled-back demotion needs one extra tick to publish not_checked.
+    assert calls == ([0, 0, 0, 1, 1] if fault == "demotion" else [0, 0, 1, 1, 1])
+    assert verifier.prewarm_calls == [(provider, 9)]
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
+    assert await store.budget_owner(*key) not in (None, old)
+    assert len(refunds) == 1
+    if old is not None:
+        assert refunds == [old]
+    else:
+        # The failed row check used neither the idle nor the rolling budget.
+        assert await store.reserve_automatic(*key[:2], "second") == 0
+        await store.finish_automatic(*key[:2], "second", refund=False)
+    assert await store.reserve_automatic(*key[:2], "third") == 0
+    await store.finish_automatic(*key[:2], "third", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and delay > 10
+    assert "fixture statement" not in caplog.text and "fixture database detail" not in caplog.text
+    assert "maintenance heartbeat ticks=1" in caplog.text
+    warnings = [
+        r
+        for r in caplog.records
+        if r.name == provider_runtime_module.__name__ and r.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == int(injected)
+    if injected:
+        phase = "startup prewarm" if startup else "maintenance tick"
+        assert warnings[0].getMessage() == f"Provider runtime {phase} failed"
+        assert warnings[0].exc_info is None
+
+
+async def test_session_manager_propagates_cancellation_during_first_prewarm(
+    app, monkeypatch
+) -> None:
+    entered = asyncio.Event()
+
+    async def pause(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(provider_runtime_module, "recover_provider_sessions_once", pause)
+    registry = ProviderRuntimePrewarmRegistry()
+    task = asyncio.create_task(
+        provider_runtime_module.run_provider_session_manager(
+            app.state.test_session_factory, app.state.provider_login_verifier, registry
+        )
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+    assert registry.completed
+
+
 async def test_maintenance_tick_failure_is_redacted_and_does_not_stop_manager(
     app,
     monkeypatch,
@@ -2217,6 +2345,7 @@ async def _halt_row(app):
                     RailProviderAccount.credential_version,
                     RailProviderAccount.updated_at,
                     RailProviderAccount.last_auth_status,
+                    RailProviderAccount.last_authenticated_at,
                     RailProviderAccount.protection_halt_credential_version,
                     RailProviderAccount.protection_halt_revision_micros,
                     RailProviderAccount.protection_halt_pending_credential_version,
@@ -3973,6 +4102,989 @@ async def test_idle_login_budget_across_the_sidecar_boundary(
             assert requests == ["/v1/prewarm-login"]
         assert registry.prewarm_in_flight == set()
         assert await store.budget_spent(Provider.KORAIL, IDLE_ACCOUNT_ID, 9) is spends
+
+
+async def test_automatic_login_ready_loss_and_cold_fallback_share_one_idle_claim(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="authenticated", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(
+        snapshots={provider: _idle_ready_snapshot(899.0)},
+        verifications={
+            provider: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED, submission_state="unknown"
+            )
+        },
+    )
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=True, korail_session_keepalive_seconds=900, idle_login_budget=store
+    )
+    assert await _tick(app, verifier, registry) == 0
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    assert await _tick(app, verifier, registry) == 1
+    # Same stale READY after a lost response, then a COLD adapter after restart.
+    for snapshot in (_idle_ready_snapshot(919.0), _cold_snapshot(provider)):
+        verifier.snapshots[provider] = snapshot
+        restarted = ProviderRuntimePrewarmRegistry(
+            completed=True, korail_session_keepalive_seconds=900, idle_login_budget=store
+        )
+        assert await _tick(app, verifier, restarted) == 0
+    assert verifier.prewarm_calls == [(provider, 9)]
+
+
+async def test_automatic_login_missing_ack_with_live_demand_never_dispatches(app) -> None:
+    class LostReplyStore(MemoryIdleLoginBudgetStore):
+        async def reserve_automatic(self, provider, account_id, owner):
+            assert await super().reserve_automatic(provider, account_id, owner) == 0
+            return None
+
+    provider = Provider.KORAIL
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=LostReplyStore())
+    assert await _tick(app, verifier, registry) == 0
+    assert await _tick(app, verifier, registry) == 0
+    assert not verifier.prewarm_calls and not registry.prewarm_in_flight
+    assert not registry.auth_revision_attempts
+    assert (
+        registry.login_gate(provider, asyncio.get_running_loop().time()).gate == "prewarm_backoff"
+    )
+
+
+async def test_automatic_login_window_survives_demotion_restart_and_demand_changes(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    now = [1000.0]
+    store = MemoryIdleLoginBudgetStore(clock=lambda: now[0])
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    for index in range(3):
+        registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        assert await _tick(app, verifier, registry) == 1
+        assert await _tick(app, verifier, registry) == 0
+        assert len(verifier.prewarm_calls) == index + 1
+        verifier.snapshots[provider] = _cold_snapshot(provider)
+        assert await _tick(app, verifier, registry) == 0  # demote only
+        assert (await _halt_row(app)).last_auth_status == "not_checked"
+        now[0] += 1800
+    await _seed_watch(app)
+    restarted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    assert await _tick(app, verifier, restarted) == 0
+    assert len(verifier.prewarm_calls) == 3
+    assert not restarted.prewarm_in_flight
+    assert restarted.login_wait(provider, asyncio.get_running_loop().time())[1] is not None
+    # Same-generation official evidence is free, even with no slots left.
+    verifier.snapshots[provider] = _idle_ready_snapshot(2.0)
+    assert await _tick(app, verifier, restarted) == 1
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
+    assert len(verifier.prewarm_calls) == 3
+    now[0] = 1000.0 + 86400
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    assert await _tick(app, verifier, restarted) == 1
+    assert len(verifier.prewarm_calls) == 4
+
+
+async def test_automatic_login_defers_until_hold_expires_then_confirms_late_ready(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    verifier.verifications[provider] = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.FAILED,
+        failure_kind="provider_cooldown",
+        cooldown_reason="provider_access_restricted",
+        retry_after_seconds=7200,
+    )
+    assert await _tick(app, verifier, registry) == 0
+    assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+    assert await _tick(app, verifier, registry) == 0
+    assert len(verifier.prewarm_calls) == 1  # deferral, no submission
+    registry.provider_deferred_until[provider] = asyncio.get_running_loop().time() - 1
+    verifier.verifications[provider] = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.FAILED, submission_state="unknown"
+    )
+    assert await _tick(app, verifier, registry) == 1
+    assert await _tick(app, verifier, registry) == 0
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    verifier.snapshots[provider] = _idle_ready_snapshot(2.0)
+    assert await _tick(app, verifier, registry) == 1
+    assert await _tick(app, verifier, registry) == 0
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
+    assert len(verifier.prewarm_calls) == 2
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "second") == 0
+    await store.finish_automatic(provider, IDLE_ACCOUNT_ID, "second", refund=False)
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "third") == 0
+
+
+async def test_automatic_login_failures_back_off_and_stop_even_before_dispatch(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(
+        snapshots={provider: _cold_snapshot(provider)},
+        verifications={
+            provider: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED, submission_state="not_dispatched"
+            )
+        },
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    for delay in (5, 10, 20):
+        start = asyncio.get_running_loop().time()
+        assert await _tick(app, verifier, registry) == 1
+        assert registry.prewarm_retry_state[provider][2] >= start + delay
+        assert await _tick(app, verifier, registry) == 0
+        _clear_backoff(registry)
+    assert await _tick(app, verifier, registry) == 0
+    assert len(verifier.prewarm_calls) == 3
+    assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+
+
+@pytest.mark.parametrize(
+    "relink, ready, hold",
+    [(True, True, False), (True, False, True), (True, True, True), (False, True, False)],
+)
+async def test_automatic_budget_tracks_account_row_between_ticks(app, relink, ready, hold) -> None:
+    provider = Provider.KORAIL
+    old_id = await _seed_account(app, auth_status="not_checked", credential_version=1)
+    store = MemoryIdleLoginBudgetStore()
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    verifier.verifications[provider] = ProviderLoginVerification(
+        ProviderLoginVerificationOutcome.FAILED, submission_state="not_dispatched"
+    )
+    for _ in range(3):
+        assert await _tick(app, verifier, registry) == 1
+        _clear_backoff(registry, 1)
+    assert await _tick(app, verifier, registry) == 0
+    clock = asyncio.get_running_loop().time
+    assert registry.login_wait(provider, clock())[1] > 80_000
+    if hold:
+        registry.defer_prewarm(
+            provider, retry_after_seconds=600, now=clock(), reason="provider_access_restricted"
+        )
+
+    # No empty tick between unlink and the verified replacement. An ordinary
+    # save rotates the version on the same row instead and must still be capped.
+    version = 1 if relink else 2
+    async with app.state.test_session_factory() as session:
+        if relink:
+            await delete_provider_account(session, provider)
+        await upsert_provider_account(
+            session,
+            provider,
+            RailProviderAccountUpsert.model_validate(
+                {
+                    "login_method": "membership_number",
+                    "login_id": "fixture",
+                    "password": new_log_id(),
+                }
+            ),
+            verified_credential_version=version,
+        )
+        row_id = await session.scalar(select(RailProviderAccount.id))
+        assert row_id and (row_id != old_id) is relink
+    verifier.verifications.clear()
+    if ready:
+        verifier.snapshots[provider] = runtime_snapshot(
+            provider, credential_generation=str(version)
+        )
+        assert await _tick(app, verifier, registry) == 0
+        if relink and not hold:
+            assert registry.login_wait(provider, clock()) == (False, None)
+            assert registry.login_gate(provider, clock()) is None
+        if relink:
+            assert registry.outcome_for(provider) == "authenticated"
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    assert await _tick(app, verifier, registry) == 0
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    if hold:
+        assert await _tick(app, verifier, registry) == 0
+        gate = registry.login_gate(provider, clock())
+        assert gate is not None and gate.reason == "provider_access_restricted"
+        registry.provider_deferred_until[provider] = clock() - 1
+    assert await _tick(app, verifier, registry) == int(relink)
+    assert await _tick(app, verifier, registry) == 0
+    assert len(verifier.prewarm_calls) == 3 + int(relink)
+    if relink:
+        assert (await _halt_row(app)).last_auth_status == "authenticated"
+        assert await store.budget_spent(provider, row_id, version)
+    else:
+        restarted = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        assert await _tick(app, verifier, restarted) == 0
+        assert restarted.login_wait(provider, clock())[1] > 80_000
+    assert await store.reserve_automatic(provider, old_id, "over-limit") > 80_000
+
+
+@pytest.mark.parametrize("phase", ["claim", "response", "ready"])
+@pytest.mark.parametrize("relink", [True, False], ids=["new-row-v1", "same-row-v2"])
+async def test_automatic_login_ignores_replaced_account(app, phase, relink) -> None:
+    provider = Provider.KORAIL
+    first = await _seed_account(app, auth_status="not_checked", credential_version=1)
+    version = 1 if relink else 2
+    reached = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause(at):
+        if at == phase:
+            reached.set()
+            await resume.wait()
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        async def reserve_budget(self, provider, account_id, credential_version, owner):
+            claimed = await super().reserve_budget(provider, account_id, credential_version, owner)
+            assert claimed
+            await pause("claim")
+            return claimed
+
+    class Verifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider):
+            await pause("ready")
+            return await super().session_snapshot(provider)
+
+        async def prewarm(self, provider, credentials):
+            result = await super().prewarm(provider, credentials)
+            await pause("response")
+            return result
+
+    store = Budget()
+    verifier = Verifier(
+        snapshots={
+            provider: runtime_snapshot(
+                provider,
+                credential_generation="1",
+                remaining_seconds=1_500,
+                last_verified_age_seconds=2 if phase == "ready" else 601,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=True, korail_session_keepalive_seconds=3600, idle_login_budget=store
+    )
+    task = asyncio.create_task(_tick(app, verifier, registry))
+    try:
+        await asyncio.wait_for(reached.wait(), timeout=5)
+        async with app.state.test_session_factory() as session:
+            if relink:
+                await delete_provider_account(session, provider)
+            replacement = await upsert_provider_account(
+                session,
+                provider,
+                RailProviderAccountUpsert.model_validate(
+                    {
+                        "login_method": "membership_number",
+                        "login_id": "fixture",
+                        "password": new_log_id(),
+                    }
+                ),
+                verified_credential_version=version,
+            )
+            row_id = await session.scalar(select(RailProviderAccount.id))
+            assert row_id and (row_id != first) is relink
+            assert replacement.updated_at is not None
+            assert await record_provider_protection_halt(
+                session,
+                provider,
+                expected_credential_version=version,
+                expected_revision_micros=auth_revision_micros(replacement.updated_at),
+            )
+        await _seed_watch(app, status=WatchStatus.AUTH_REQUIRED)
+        async with app.state.test_session_factory() as session:
+            session.add(
+                WatchTransitionHistory(
+                    watch_id=await session.scalar(select(Watch.id)),
+                    from_status=WatchStatus.RESERVING,
+                    to_status=WatchStatus.AUTH_REQUIRED,
+                    reason="reservation_auth_required",
+                    created_at=datetime.now(UTC),
+                )
+            )
+            await session.commit()
+        protected = await _halt_row(app)
+        assert protected.last_auth_status == "provider_blocked" and await _gate_halted(app)
+    finally:
+        resume.set()
+        await task
+
+    started = phase == "response"
+    assert verifier.prewarm_calls == [(provider, 1)] * int(started)
+    assert await _halt_row(app) == protected and await _gate_halted(app)
+    async with app.state.test_session_factory() as session:
+        assert not await has_authenticated_provider_account(session, provider)
+        assert await session.scalar(select(Watch.status)) is WatchStatus.AUTH_REQUIRED
+        assert not await session.scalar(
+            select(IdempotencyRecord.id).where(
+                IdempotencyRecord.scope == "korail-idle-login-verified-owner"
+            )
+        )
+    assert await store.budget_spent(provider, first, 1) is started
+    assert not await store.budget_spent(provider, row_id, version)
+    assert not registry.prewarm_in_flight
+    assert registry.outcome_for(provider) != "authenticated"
+    for i in range(3 - int(started)):
+        assert await store.reserve_automatic(provider, first, str(i)) == 0
+        await store.finish_automatic(provider, first, str(i), refund=False)
+    delay = await store.reserve_automatic(provider, first, "limit")
+    assert delay is not None and delay > 0
+
+
+async def test_automatic_login_successful_keepalives_do_not_consume_daily_slots(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="authenticated", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(
+        verifications={
+            provider: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.AUTHENTICATED, submission_state="not_dispatched"
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=True, korail_session_keepalive_seconds=300, idle_login_budget=store
+    )
+    for _ in range(5):
+        verifier.snapshots[provider] = _idle_ready_snapshot(301)
+        assert await _tick(app, verifier, registry) == 1
+        assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "first") == 0
+
+
+@pytest.mark.parametrize("after_error", ["recover", "replacement", "unknown", "refund_error"])
+async def test_idle_owner_read_error_closes_gate_then_rechecks_only_proven_login(
+    app, after_error
+) -> None:
+    class Unavailable:
+        async def execute_command(self, *args):
+            assert args[0] == "GET"
+            raise TimeoutError
+
+        async def aclose(self) -> None:
+            raise AssertionError
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+        refunds = 0
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            key = (provider, account_id, credential_version)
+            if self.offline:
+                return await RedisIdleLoginBudgetStore(Unavailable()).budget_owner(*key)
+            return await super().budget_owner(*key)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            self.refunds += 1
+            if after_error != "refund_error" or self.refunds > 1:
+                await super().refund_budget(provider, account_id, credential_version, owner)
+
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = Budget()
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    assert await _tick(app, verifier, registry) == 1
+    success = await _halt_row(app)
+    assert success.last_auth_status == "authenticated" and success.last_authenticated_at
+    old = await store.budget_owner(*key)
+    assert old
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    store.offline = True
+    assert await _tick(app, verifier, registry) == 0
+    lost = await _halt_row(app)
+    assert lost.last_auth_status == "not_checked"
+    assert lost.last_authenticated_at == success.last_authenticated_at
+    assert lost.updated_at == success.updated_at
+    assert registry.outcome_for(provider) == "not_checked"
+    async with app.state.test_session_factory() as session:
+        assert not await has_authenticated_provider_account(session, provider)
+    assert store.refunds == 0 and await store.budget_spent(*key)
+    store.offline = False
+    if after_error == "replacement":
+        await MemoryIdleLoginBudgetStore.refund_budget(store, *key, old)
+        assert await store.reserve_budget(*key, "new-owner")
+    if after_error == "unknown":
+        verifier.verifications[provider] = ProviderLoginVerification(
+            ProviderLoginVerificationOutcome.FAILED, submission_state="unknown"
+        )
+    calls = []
+    for _ in range(4):
+        fresh = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        calls.append(await _tick(app, verifier, fresh))
+    retry = after_error in {"recover", "unknown"}
+    assert calls == [int(retry), 0, 0, 0]
+    assert verifier.prewarm_calls == [(provider, 9)] * (1 + int(retry))
+    assert store.refunds == int(after_error != "replacement")
+    assert await store.budget_spent(*key)
+    if after_error == "replacement":
+        assert await store.budget_owner(*key) == "new-owner"
+    expected = "authenticated" if after_error == "recover" else "not_checked"
+    assert (await _halt_row(app)).last_auth_status == expected
+    assert await store.reserve_automatic(*key[:2], "next") == 0
+    await store.finish_automatic(*key[:2], "next", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and (delay > 0) is retry
+
+
+@pytest.mark.parametrize("failure", ["db", "cancel", "get"])
+async def test_idle_login_settlement_survives_demotion_interruption(
+    app, db_engine, monkeypatch, failure
+) -> None:
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            if self.offline:
+                raise TimeoutError
+            return await super().budget_owner(provider, account_id, credential_version)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = Budget()
+    refunds: list[str] = []
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        fresh = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        return await _tick(app, verifier, fresh)
+
+    assert await tick() == 1
+    old = await store.budget_owner(*key)
+    assert old and (await _halt_row(app)).last_auth_status == "authenticated"
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    if failure == "get":
+        store.offline = True
+        assert await tick() == 0
+        assert await tick() == 0
+        store.offline = False
+    elif failure == "cancel":
+        entered = asyncio.Event()
+
+        async def pause(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(provider_runtime_module, "_release_idle_login_claim", pause)
+            task = asyncio.create_task(tick())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=5)
+                assert (await _halt_row(app)).last_auth_status == "not_checked"
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+    else:
+
+        def fail_settlement(conn, cursor, statement, params, context, many):
+            if statement.startswith("DELETE FROM idempotency_records"):
+                raise RuntimeError("fixture settlement write")
+
+        event.listen(db_engine.sync_engine, "before_cursor_execute", fail_settlement)
+        try:
+            with pytest.raises(RuntimeError, match="fixture settlement write"):
+                await tick()
+        finally:
+            event.remove(db_engine.sync_engine, "before_cursor_execute", fail_settlement)
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    assert refunds == [] and await store.budget_owner(*key) == old
+    # Two restarted managers see the same pending release. Only one may refund
+    # it and perform a new login; the losing manager cannot spend the new claim.
+    assert sum(await asyncio.gather(tick(), tick())) == 1
+    assert await tick() == 0
+    assert refunds == [old] and verifier.prewarm_calls == [(provider, 9)] * 2
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
+    assert await store.budget_owner(*key) not in (None, old)
+    assert await store.reserve_automatic(*key[:2], "third") == 0
+    await store.finish_automatic(*key[:2], "third", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and delay > 0
+
+
+@pytest.mark.parametrize("phase", ["startup", "periodic", "pending"])
+@pytest.mark.parametrize("case", ["commit_error", "success", "refund_unknown", "error_only"])
+async def test_session_manager_shutdown_during_idle_settlement(
+    app, monkeypatch, caplog, phase, case
+) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    factory = app.state.test_session_factory
+    refunds: list[str] = []
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    next_cycles = asyncio.Event()
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            if self.offline:
+                raise TimeoutError
+            return await super().budget_owner(provider, account_id, credential_version)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            if case == "refund_unknown":
+                raise TimeoutError("fixture refund detail")
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    class Verifier(StubRuntimeVerifier):
+        reads = 0
+
+        async def session_snapshot(self, provider):
+            self.reads += 1
+            if self.reads == 4:
+                next_cycles.set()
+                await asyncio.Event().wait()
+            return await super().session_snapshot(provider)
+
+    store = Budget()
+    previous = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        return await _tick(app, previous, ProviderRuntimePrewarmRegistry(idle_login_budget=store))
+
+    assert await tick() == 1
+    old = await store.budget_owner(*key)
+    assert old
+    previous.snapshots[provider] = _cold_snapshot(provider)
+    if phase == "pending":
+        # Leave the verified claim pending for the demand-less recheck path.
+        store.offline = True
+        assert await tick() == 0
+        store.offline = False
+        assert (await _halt_row(app)).last_auth_status == "not_checked"
+
+    commit = factory.class_.commit
+    failed = False
+
+    async def pause_first_commit(session):
+        nonlocal failed
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+            if case in {"commit_error", "error_only"}:
+                failed = True
+                raise OperationalError("fixture commit detail", (), OSError())
+        await commit(session)
+
+    verifier = Verifier(snapshots={provider: _cold_snapshot(provider)})
+    monkeypatch.setattr(app.state, "provider_login_verifier", verifier)
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=phase == "periodic", idle_login_budget=store
+    )
+    entry = (
+        maintain_provider_sessions
+        if phase == "periodic"
+        else provider_runtime_module.run_provider_session_manager
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(factory.class_, "commit", pause_first_commit)
+        manager = asyncio.create_task(
+            entry(factory, app.state.provider_login_verifier, registry, interval_seconds=0)
+        )
+        observed = asyncio.create_task(next_cycles.wait())
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert (await _halt_row(app)).last_auth_status == "not_checked"
+            assert not refunds and await store.budget_owner(*key) == old
+            if case != "error_only":
+                assert manager.cancel("shutdown")
+                await asyncio.sleep(0)
+                assert not manager.done()
+            resume.set()
+            # Unlike wait_for(manager), this cannot issue a second cancellation.
+            done, _ = await asyncio.wait(
+                (manager, observed), return_when=asyncio.FIRST_COMPLETED, timeout=5
+            )
+            assert failed == (case in {"commit_error", "error_only"})
+            assert "fixture commit detail" not in caplog.text
+            assert "fixture refund detail" not in caplog.text
+            if case == "error_only":
+                assert done == {observed} and not manager.done()
+                assert verifier.prewarm_calls == [(provider, 9)] and refunds == [old]
+                assert (await _halt_row(app)).last_auth_status == "authenticated"
+                return
+            assert done == {manager} and manager.cancelled()
+            with pytest.raises(asyncio.CancelledError, match="shutdown"):
+                await manager
+            assert verifier.reads == 1 and not verifier.prewarm_calls
+        finally:
+            resume.set()
+            for task in (manager, observed):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(manager, observed, return_exceptions=True)
+
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    async with factory() as session:
+        records = await session.execute(
+            select(IdempotencyRecord.scope, IdempotencyRecord.resource_id)
+        )
+        expected = [("korail-idle-login-release-pending", old)] if failed else []
+        assert records.all() == expected
+    assert refunds == ([] if failed else [old])
+    assert await store.budget_owner(*key) == (None if case == "success" else old)
+    # Only a new manager may resume recovery. Never replay an uncertain refund.
+    recover = case != "refund_unknown"
+    assert sum(await asyncio.gather(tick(), tick())) == int(recover)
+    assert await tick() == 0
+    assert refunds == [old]
+    assert previous.prewarm_calls == [(provider, 9)] * (1 + int(recover))
+    owner = await store.budget_owner(*key)
+    assert owner is not None and (owner != old) is recover
+    expected_status = "authenticated" if recover else "not_checked"
+    assert (await _halt_row(app)).last_auth_status == expected_status
+    assert await store.reserve_automatic(*key[:2], "next") == 0
+    await store.finish_automatic(*key[:2], "next", refund=False)
+    delay = await store.reserve_automatic(*key[:2], "limit")
+    assert delay is not None and (delay > 0) is recover
+
+
+async def test_idle_login_cancellation_during_committed_release_finishes_once(
+    app, monkeypatch
+) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        return await _tick(app, verifier, ProviderRuntimePrewarmRegistry(idle_login_budget=store))
+
+    assert await tick() == 1
+    old = await store.budget_owner(*key)
+    assert old
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    committed = asyncio.Event()
+    resume = asyncio.Event()
+    session_class = app.state.test_session_factory.class_
+    commit = session_class.commit
+
+    async def pause_after_commit(session):
+        await commit(session)
+        committed.set()
+        await resume.wait()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_class, "commit", pause_after_commit)
+        task = asyncio.create_task(tick())
+        try:
+            await asyncio.wait_for(committed.wait(), timeout=5)
+            assert (await _halt_row(app)).last_auth_status == "not_checked"
+            assert await store.budget_owner(*key) == old
+        finally:
+            task.cancel()
+            resume.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+    assert not await store.budget_spent(*key)
+    assert await tick() == 1
+    assert await tick() == 0
+    assert await store.budget_owner(*key) not in (None, old)
+    assert verifier.prewarm_calls == [(provider, 9)] * 2
+
+
+async def test_slow_idle_owner_read_cannot_consume_the_next_pending_episode(app) -> None:
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            if self.offline:
+                raise TimeoutError
+            owner = await super().budget_owner(provider, account_id, credential_version)
+            if not entered.is_set():
+                entered.set()
+                await resume.wait()
+            return owner
+
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = Budget()
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        return await _tick(app, verifier, ProviderRuntimePrewarmRegistry(idle_login_budget=store))
+
+    assert await tick() == 1
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    slow = asyncio.create_task(tick())
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert await tick() == 1
+        second = await store.budget_owner(*key)
+        assert second
+        verifier.snapshots[provider] = _cold_snapshot(provider)
+        store.offline = True
+        assert await tick() == 0
+        store.offline = False
+    finally:
+        resume.set()
+        await slow
+    assert await store.budget_owner(*key) == second
+    assert await tick() == 1
+    assert await store.budget_owner(*key) not in (None, second)
+    assert await tick() == 0
+    assert verifier.prewarm_calls == [(provider, 9)] * 3
+
+
+@pytest.mark.parametrize("case", ["pending", "mismatch", "refund_error", "unknown"])
+async def test_idle_login_late_ready_does_not_release_unproven_claim(app, case) -> None:
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            if self.offline:
+                raise TimeoutError
+            return await super().budget_owner(provider, account_id, credential_version)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            refunds.append(owner)
+            if case != "refund_error" or len(refunds) > 1:
+                await super().refund_budget(provider, account_id, credential_version, owner)
+
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = Budget()
+    refunds: list[str] = []
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+
+    async def tick():
+        return await _tick(app, verifier, ProviderRuntimePrewarmRegistry(idle_login_budget=store))
+
+    if case == "unknown":
+        verifier.verifications[provider] = ProviderLoginVerification(
+            ProviderLoginVerificationOutcome.FAILED, submission_state="unknown"
+        )
+    assert await tick() == 1
+    old = await store.budget_owner(*key)
+    assert old
+    if case != "unknown":
+        verifier.snapshots[provider] = _cold_snapshot(provider)
+        store.offline = case == "pending"
+        if case == "mismatch":
+            await MemoryIdleLoginBudgetStore.refund_budget(store, *key, old)
+            assert await store.reserve_budget(*key, "replacement")
+        assert await tick() == 0
+        store.offline = False
+        if case == "pending":
+            await MemoryIdleLoginBudgetStore.refund_budget(store, *key, old)
+            assert await store.reserve_budget(*key, "replacement")
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    expected = "replacement" if case in {"pending", "mismatch"} else old
+    assert await store.budget_owner(*key) == expected
+    for _ in range(2):
+        verifier.snapshots[provider] = _idle_ready_snapshot(2)
+        assert await tick() == 1
+        assert (await _halt_row(app)).last_auth_status == "authenticated"
+        verifier.snapshots[provider] = _cold_snapshot(provider)
+        assert await tick() == 0
+        assert await store.budget_owner(*key) == expected
+        assert await tick() == 0
+    assert refunds == ([old] if case == "refund_error" else [])
+    assert verifier.prewarm_calls == [(provider, 9)]
+
+
+async def test_idle_login_replacement_before_demotion_is_not_the_verified_owner(app) -> None:
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    assert await _tick(app, verifier, registry) == 1
+    old = await store.budget_owner(*key)
+    assert old
+    await store.refund_budget(*key, old)
+    assert await store.reserve_budget(*key, "unconfirmed")
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    for _ in range(3):
+        fresh = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        assert await _tick(app, verifier, fresh) == 0
+        assert await store.budget_owner(*key) == "unconfirmed"
+    assert (await _halt_row(app)).last_auth_status == "not_checked"
+    assert verifier.prewarm_calls == [(provider, 9)]
+
+
+async def test_idle_login_deferred_release_is_settled_by_one_manager_only(app) -> None:
+    # #1298 ②: after a deferred release two managers re-evaluate concurrently.
+    # Only the one whose delete returns the record may refund; the other must
+    # not release the episode the first manager just started.
+    class Unavailable:
+        async def execute_command(self, *args):
+            raise TimeoutError
+
+        async def aclose(self) -> None:
+            raise AssertionError
+
+    class Budget(MemoryIdleLoginBudgetStore):
+        offline = False
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.refunds: list[str] = []
+
+        async def budget_owner(self, provider, account_id, credential_version):
+            key = (provider, account_id, credential_version)
+            if self.offline:
+                return await RedisIdleLoginBudgetStore(Unavailable()).budget_owner(*key)
+            return await super().budget_owner(*key)
+
+        async def refund_budget(self, provider, account_id, credential_version, owner):
+            self.refunds.append(owner)
+            await super().refund_budget(provider, account_id, credential_version, owner)
+
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = Budget()
+
+    def fresh() -> ProviderRuntimePrewarmRegistry:
+        return ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    assert await _tick(app, verifier, fresh()) == 1
+    old = await store.budget_owner(*key)
+    assert old
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    store.offline = True
+    assert await _tick(app, verifier, fresh()) == 0
+    assert store.refunds == []
+    store.offline = False
+    factory = app.state.test_session_factory
+    results = await asyncio.gather(
+        *(
+            provider_runtime_module._resettle_idle_login_claim(factory, store, *key)
+            for _ in range(2)
+        )
+    )
+    assert results == [True, True]
+    assert store.refunds == [old]
+    assert not await store.budget_spent(*key)
+    assert await store.reserve_budget(*key, "next-episode")
+    assert await provider_runtime_module._resettle_idle_login_claim(factory, store, *key)
+    assert await store.budget_owner(*key) == "next-episode"
+    assert store.refunds == [old]
+
+
+async def test_idle_login_verified_record_never_releases_a_replacement(app) -> None:
+    # #1298 ②: with a success record, an ordinary demotion still keeps a claim
+    # that replaced the verified attempt before the snapshot was read.
+    provider = Provider.KORAIL
+    key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    assert await _tick(app, verifier, registry) == 1
+    old = await store.budget_owner(*key)
+    assert old
+    await store.refund_budget(*key, old)
+    assert await store.reserve_budget(*key, "replacement")
+    verifier.snapshots[provider] = _cold_snapshot(provider)
+    for _ in range(3):
+        fresh = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+        assert await _tick(app, verifier, fresh) == 0
+    assert await store.budget_owner(*key) == "replacement"
+    assert verifier.prewarm_calls == [(provider, 9)]
+
+
+async def test_automatic_login_claim_during_demotion_survives(app, monkeypatch) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="authenticated", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    key = (provider, IDLE_ACCOUNT_ID, 9)
+    assert await store.reserve_budget(*key, "old")
+    demote = provider_runtime_module._mark_provider_session_not_checked
+
+    async def race(*args, **kwargs):
+        changed = await demote(*args, **kwargs)
+        assert changed
+        await store.refund_budget(*key, "old")
+        assert await store.reserve_budget(*key, "new")
+        return changed
+
+    monkeypatch.setattr(provider_runtime_module, "_mark_provider_session_not_checked", race)
+    verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    assert await _tick(app, verifier, registry) == 0
+    assert await store.budget_spent(*key)
+    assert await _tick(app, verifier, registry) == 0
+    assert not verifier.prewarm_calls
+
+
+async def test_automatic_login_exhaustion_does_not_log_or_poll_as_an_attempt(app, caplog) -> None:
+    provider = Provider.KORAIL
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
+    await _seed_watch(app)
+    await _seed_account(app, auth_status="auth_required", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    for owner in ("a", "b", "c"):
+        assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, owner) == 0
+        await store.finish_automatic(provider, IDLE_ACCOUNT_ID, owner, refund=False)
+    verifier = StubRuntimeVerifier(snapshots={provider: _idle_ready_snapshot(301.0)})
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=True, korail_session_keepalive_seconds=300, idle_login_budget=store
+    )
+    for _ in range(3):
+        assert await _tick(app, verifier, registry) == 0
+    assert not verifier.prewarm_calls and not registry.auth_revision_attempts
+    assert caplog.text.count("automatic login deferred") == 1
+    assert "session keepalive due" not in caplog.text
+
+
+async def test_automatic_login_stale_demotion_does_not_release_another_claim(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="authenticated", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+
+    class RacingVerifier(StubRuntimeVerifier):
+        async def session_snapshot(self, provider):
+            async with app.state.test_session_factory() as session:
+                row = await session.scalar(select(RailProviderAccount))
+                assert row is not None
+                row.last_auth_status = "not_checked"
+                await session.commit()
+            assert await store.reserve_budget(provider, IDLE_ACCOUNT_ID, 9, "winner")
+            return _cold_snapshot(provider)
+
+    verifier = RacingVerifier()
+    assert await _tick(app, verifier, registry) == 0
+    assert await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+    assert not verifier.prewarm_calls
+
+
+@pytest.mark.parametrize("remaining", [90.0, 1_500.0])
+async def test_recovery_rechecks_unverified_ready_without_waiting_for_watch_or_ttl(
+    app, remaining: float
+) -> None:
+    # Evidence expires at 600s, before a configured 3600s keepalive. A READY
+    # actor may still be reusable but it cannot prove a current login.
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    provider = Provider.KORAIL
+    verifier = StubRuntimeVerifier(
+        snapshots={
+            provider: runtime_snapshot(
+                provider,
+                credential_generation="9",
+                remaining_seconds=remaining,
+                last_verified_age_seconds=601.0,
+            )
+        }
+    )
+    registry = ProviderRuntimePrewarmRegistry(
+        completed=True,
+        korail_session_keepalive_seconds=3600,
+        idle_login_budget=MemoryIdleLoginBudgetStore(),
+    )
+    assert await _tick(app, verifier, registry) == 1
+    assert await _tick(app, verifier, registry) == 0
+    assert verifier.prewarm_calls == [(provider, 9)]
+    assert (await _halt_row(app)).last_auth_status == "authenticated"
 
 
 async def test_idle_login_never_calls_verifier_without_an_acknowledged_claim(app) -> None:

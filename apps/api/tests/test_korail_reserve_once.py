@@ -89,6 +89,23 @@ async def test_reservation_auth_lock_rechecks_hold_without_click_or_generation_c
     assert client.session_snapshot().credential_generation is None
 
 
+# Exact closed wire field set: since card t_4f4bb04c review round the login
+# submission candidacy follows this content identity, not call-site roles.
+_COMPLETED_LOGIN_WIRE_BODY = json.dumps(
+    {
+        "UserId": "fixture-account",
+        "selInputFlg": "2",
+        "hidMemberFlg": "1",
+        "txtDv": "2",
+        "encUserId": "fixture-encrypted-account",
+        "keyname": "fixture-key",
+        "encUserPwd": "fixture-encrypted-password",
+        "useKeySec": "N",
+        "deviceId": "fixture-device",
+    }
+)
+
+
 def install_completed_login_submission(session: _PydollSession) -> None:
     """Give DOM-only/loginCheck fixtures an explicit completed UI submission."""
 
@@ -107,6 +124,7 @@ def install_completed_login_submission(session: _PydollSession) -> None:
                         "request": {
                             "method": "POST",
                             "url": "https://www.korail.com/fixture-login",
+                            "postData": _COMPLETED_LOGIN_WIRE_BODY,
                         },
                     }
                 }

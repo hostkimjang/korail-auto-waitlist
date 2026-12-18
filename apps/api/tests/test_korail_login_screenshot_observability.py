@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import re
 import stat
 import threading
@@ -21,6 +22,23 @@ import pytest
 
 from rail_waitlist.korail_sidecar.pydoll import login_screenshot_observability as obs
 from rail_waitlist.korail_sidecar.pydoll.login_submission import PydollLoginSubmission
+
+# Exact closed wire field set: the owner-window fixture models a real login
+# submission POST, which carries this content identity since card t_4f4bb04c
+# review round (candidacy no longer keys off call-site roles).
+_LOGIN_WIRE_BODY = json.dumps(
+    {
+        "UserId": "fixture-account",
+        "selInputFlg": "2",
+        "hidMemberFlg": "1",
+        "txtDv": "2",
+        "encUserId": "fixture-encrypted-account",
+        "keyname": "fixture-key",
+        "encUserPwd": "fixture-encrypted-password",
+        "useKeySec": "N",
+        "deviceId": "fixture-device",
+    }
+)
 
 FIXTURE_PNG = b"\x89PNG\r\n\x1a\nfixture-pixels"
 NAME_RE = re.compile(r"login-observation-(pre_input|post_click|give_up)-\d{8}-\d{6}-\d{6}\.png")
@@ -264,7 +282,16 @@ async def test_slow_storage_preserves_owner_window_and_capture_budget(
         request = {"requestId": "fixture", "type": "XHR"}
         url = "https://www.korail.com/synthetic-login"
         owner.on_request_will_be_sent(
-            {"params": {**request, "request": {"method": "POST", "url": url}}}
+            {
+                "params": {
+                    **request,
+                    "request": {
+                        "method": "POST",
+                        "url": url,
+                        "postData": _LOGIN_WIRE_BODY,
+                    },
+                }
+            }
         )
         owner.on_response_received({"params": {**request, "response": {"status": 200, "url": url}}})
         owner.on_loading_finished({"params": {**request, "encodedDataLength": 512}})

@@ -206,6 +206,12 @@ armed 마커의 원시 캡처 토큰으로 남는다. 이 카드(t_6af54778)는 
 요청을 보낸 코드의 호출 기록에서 로그인 처리 함수를 확인했다는 뜻이다. 이 값이나 POST 수만으로 서버 거절을
 확정할 수 없고, `handler=unknown`만으로 함수가 실행되지 않았다고 볼 수도 없다.
 
+t_4f4bb04c부터 프로덕션 관찰 창은 관찰 대상 탭에 CDP 디버거 도메인을 물리지 않는다
+(`pydoll/login_submission_context.py`). 공식 보호 래퍼를 경유한 호출의 발신 증빙은 비동기 부모
+연결로 해석되지 않아 호출 지점이 `unresolved`로 읽히고 `handler=unknown`으로 남는 것이 정상이
+됐고, 양성 증빙은 동기 호출 기록에서만 나온다. `unknown`의 의미는 기존과 같다 — 분류가 없다는
+것이지, 함수가 실행되지 않았다는 증거는 아니다.
+
 `code_class`는 `err_8003`, `err_8002`, `err_1405`, `macro_err`, `captcha`, `netfunnel` 등을
 구분한다. `other`는 목록에 없는 숫자 코드, `none`은 안내창이 없거나 코드 문구를 찾지 못한 경우다.
 화면의 코드 분류는 서버 응답 판정을 대신하지 않는다(`pydoll/login_click_observability.py:236~287`).

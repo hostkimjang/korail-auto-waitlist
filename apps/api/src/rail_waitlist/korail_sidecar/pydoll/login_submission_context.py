@@ -234,6 +234,10 @@ async def _materialize_async_stack(
     return None
 
 
+# Card t_4f4bb04c removed the production observer's Debugger-domain usage: the
+# production window classifies inline and never suspends on a stack lookup.
+# This resolver family remains the mock upstream harness' diagnostic replay
+# path (login_upstream_harness resolves synthetic async stacks through it).
 async def _resolve_async_initiator(
     tab: LoginSubmissionObservationTab,
     event: dict[str, Any],
@@ -271,20 +275,13 @@ async def _cleanup_observation(
     owner: PydollLoginSubmission,
     callback_ids: list[int],
     network_events_owned: bool,
-    async_stack_owned: bool,
-    debugger_owned: bool,
     event_logger: LoginSubmissionWarningLogger,
     buffer_snapshot: _BufferSnapshotBox | None = None,
     crosscheck_count: Callable[[], int] | None = None,
     capture: PydollRawNetworkCapture | None = None,
     raw_close_box: _RawCaptureCloseBox | None = None,
-    resolutions: set[asyncio.Task[None]] | None = None,
 ) -> None:
     owner.close()
-    if resolutions:
-        for task in resolutions:
-            task.cancel()
-        await asyncio.gather(*resolutions, return_exceptions=True)
     if buffer_snapshot is not None:
         # Snapshot before teardown flips the vendor gate. Freeze the callback
         # count at this same boundary, not after the awaits for cleanup.
@@ -313,21 +310,9 @@ async def _cleanup_observation(
             await tab.remove_callback(callback_id)
         except Exception:  # noqa: BLE001 -- never expose browser error details.
             event_logger.warning("KORAIL login observation callback cleanup failed")
-    if async_stack_owned:
-        try:
-            await _require_command(
-                tab,
-                "Debugger.setAsyncCallStackDepth",
-                {"maxDepth": 0},
-                budget_seconds=_DOMAIN_RELEASE_SECONDS,
-            )
-        except Exception:  # noqa: BLE001 -- never expose browser error details.
-            event_logger.warning("KORAIL login observation async stack cleanup failed")
-    if debugger_owned:
-        try:
-            await _require_command(tab, "Debugger.disable", budget_seconds=_DOMAIN_RELEASE_SECONDS)
-        except Exception:  # noqa: BLE001 -- preserve cleanup of every owned resource.
-            event_logger.warning("KORAIL login observation debugger cleanup failed")
+    # Card t_4f4bb04c: the debugger release branches are gone with the domain —
+    # the production window never owns CDP debugger commands, so only the
+    # network release remains here.
     if network_events_owned:
         try:
             await _release_owned_network(tab)
@@ -657,13 +642,18 @@ async def observe_login_submission(
     owner = PydollLoginSubmission(timeout_seconds, monotonic=monotonic)
     callback_ids: list[int] = []
     network_events_owned = False
+    # Card t_4f4bb04c: the production observer never puts the renderer under a
+    # CDP debugger — attachment across the post-submission navigation window is
+    # the upstream suspect for observer source death (the fourth on-site
+    # reproduction died with debugger_owned=true on the armed line). The two
+    # ownership axes stay on the armed marker line as permanent invariant
+    # witnesses; a true value there would mean this contract regressed.
     debugger_owned = False
     async_stack_owned = False
     capture: PydollRawNetworkCapture | None = None
     buffer_start: int | None = None
     buffer_start_first: object | None = None
     baseline_entry_ids: set[int] = set()
-    resolutions: set[asyncio.Task[None]] = set()
     crosscheck_requests = 0
     try:
         try:
@@ -672,47 +662,27 @@ async def observe_login_submission(
                 # Own possible partial enablement too; the prior disabled state is known.
                 network_events_owned = True
                 await tab.enable_network_events()
-            # CDP exposes Network.Initiator.stack only with the Debugger domain
-            # enabled. Async parents preserve the public callApi site through the
-            # official protection wrapper without reading request values.
-            debugger_owned = True
-            await _require_command(tab, "Debugger.enable")
-            async_stack_owned = True
-            await _require_command(
-                tab,
-                "Debugger.setAsyncCallStackDepth",
-                {"maxDepth": 16},
-            )
+            # Passive Network observation only: no Debugger domain attachment
+            # here (card t_4f4bb04c). The old setup issued Debugger.enable +
+            # setAsyncCallStackDepth(maxDepth:16) and released them at cleanup;
+            # absent async-initiator evidence now reads as unknown instead of
+            # paying a debugger round-trip per request inside the danger window.
 
-            async def resolve(
-                pending: tuple[int, int],
-                initiator: Mapping[str, object],
-                stack: Mapping[str, object],
-                emission_epoch: int | None,
-            ) -> None:
-                resolved = await _resolve_stack(tab, initiator, stack, event_logger)
-                owner.resolve_initiator(pending, resolved, emission_epoch)
-
-            def request_callback(event: dict[str, Any]) -> asyncio.Task[None] | None:
+            def request_callback(event: dict[str, Any]) -> None:
                 nonlocal crosscheck_requests
                 if buffer_start is not None and id(event) not in baseline_entry_ids:
                     crosscheck_requests += 1
                 # Tab.on schedules coroutine callbacks but runs sync callbacks inline.
                 # Register before the next message can deliver a response or 403/429.
                 emission_epoch = owner.emission_window_for_request(event)
-                stack = _official_request_stack(event)
-                pending = owner.on_request_will_be_sent(
-                    event, armed_window_epoch=emission_epoch, defer_initiator=stack is not None
+                # Classify inline from the event's own initiator evidence: with no
+                # Debugger domain there is no stack round-trip to suspend on, and an
+                # async-parent link that arrives anyway stays fail-closed incomplete
+                # evidence (card t_4f4bb04c).
+                owner.on_request_will_be_sent(
+                    event,
+                    armed_window_epoch=emission_epoch,
                 )
-                if pending is None or stack is None:
-                    return None
-                # Never send a debugger command on the socket reader task. No request
-                # body or headers are needed to classify the initiator.
-                task = asyncio.create_task(
-                    resolve(pending, event["params"]["initiator"], stack, emission_epoch)
-                )
-                resolutions.add(task)
-                return task
 
             callbacks = (
                 request_callback,
@@ -772,14 +742,11 @@ async def observe_login_submission(
                 owner,
                 callback_ids,
                 network_events_owned,
-                async_stack_owned,
-                debugger_owned,
                 event_logger,
                 buffer_snapshot=buffer_snapshot,
                 crosscheck_count=lambda: crosscheck_requests,
                 capture=capture,
                 raw_close_box=raw_close_box,
-                resolutions=resolutions,
             )
         )
         # Evidence lines run only after the cleanup guarantees returned; a

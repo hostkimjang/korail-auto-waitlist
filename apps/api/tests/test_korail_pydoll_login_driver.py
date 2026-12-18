@@ -555,6 +555,13 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
     monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
     caplog.set_level("INFO")
 
+    # Card t_4f4bb04c: the production observer no longer enables the CDP Debugger
+    # domain, so async-parent column fingerprints (the bootstrap/submit call sites)
+    # are unreachable here — those transports now degrade to unresolved candidates
+    # with ``parent_id`` completion instead of pinned roles. What must survive:
+    # the pblk path family still excludes the key bootstrap, synchronous bundle
+    # frame evidence is still collected, and no fixture-private body leaks.
+
     async def submitted() -> None:
         key_url = "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk"
         tab.request("key", url=key_url, method="GET", resource_type="Fetch")
@@ -606,7 +613,10 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
             mime="application/json",
         )
         tab.finish("bootstrap", encoded_data_length=64)
-        assert session._login_driver._submission.snapshot().state == "missing"
+        # The degraded row joins policy candidacy (a confirmed bootstrap exclusion
+        # needs the path family), so the window reports completion instead of the
+        # old fingerprint-excluded "missing". No authentication meaning changes.
+        assert session._login_driver._submission.snapshot().state == "completed"
 
         tab.stack_traces["login-parent"] = {
             "callFrames": [
@@ -671,16 +681,15 @@ async def test_public_key_bootstrap_is_not_mistaken_for_protected_login_transpor
     rows = json.loads(observation.partition("requests=")[2])
     assert [(row["path_family"], row["request_role"]) for row in rows] == [
         ("public_key", "login_bootstrap"),
-        ("official_other", "login_bootstrap"),
-        ("official_other", "login_submission"),
+        ("official_other", "unresolved"),
+        ("official_other", "unresolved"),
     ]
     assert rows[0]["response_auth_outcome"] == "not_observed"
     assert rows[1]["response_auth_outcome"] == "not_observed"
-    assert rows[2]["response_auth_outcome"] == "not_login_result"
-    assert rows[2]["response_schema_fields"] == ["transport"]
+    assert rows[2]["response_auth_outcome"] == "not_observed"
     assert [row["initiator_completion_reason"] for row in rows[1:]] == [
-        "complete",
-        "complete",
+        "parent_id",
+        "parent_id",
     ]
     assert rows[1]["initiator_public_frames_truncated"] is True
     assert len(rows[1]["initiator_public_frames"]) == 8

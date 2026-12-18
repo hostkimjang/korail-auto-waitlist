@@ -159,28 +159,64 @@ async def test_callbacks_observe_completion_without_sending_requests() -> None:
     assert tab.callbacks == {}
 
 
-async def test_observer_owns_bounded_async_stack_collection_around_callbacks() -> None:
+async def test_observer_window_issues_no_debugger_domain_commands() -> None:
+    # Card t_4f4bb04c: the production observer must not put the renderer under
+    # a CDP debugger across the post-submission navigation window — passive
+    # Network ownership stays and every Debugger command is gone from both
+    # ends of the window. RED on the pre-patch line: setup issued
+    # Debugger.enable + setAsyncCallStackDepth:16, an async-parent request
+    # queued a getStackTrace round-trip, and cleanup released :0 + disable.
     tab = Tab()
-    async with observe_login_submission(tab, 10):
-        assert tab.events[:3] == [
+    async with observe_login_submission(tab, 10) as owner:
+        owner.arm()
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    "requestId": "login",
+                    "type": "XHR",
+                    "request": {"method": "POST", "url": "https://www.korail.com/opaque-login"},
+                    "initiator": {
+                        "type": "script",
+                        "stack": {
+                            "callFrames": [
+                                {
+                                    "functionName": "callApi",
+                                    "url": "https://www.korail.com/runtime.js",
+                                    "lineNumber": 0,
+                                    "columnNumber": 1,
+                                }
+                            ],
+                            "parentId": {"id": "fixture-never-resolved"},
+                        },
+                    },
+                }
+            },
+        )
+        assert not any(name.startswith("command:Debugger") for name in tab.events)
+        assert tab.events[:5] == [
             "enable",
-            "command:Debugger.enable",
-            "command:Debugger.setAsyncCallStackDepth:16",
-        ]
-        assert tab.events[3:7] == [
             "attach:Network.requestWillBeSent",
             "attach:Network.responseReceived",
             "attach:Network.loadingFinished",
             "attach:Network.loadingFailed",
         ]
-    assert tab.events[-3:] == [
-        "command:Debugger.setAsyncCallStackDepth:0",
-        "command:Debugger.disable",
+    assert not any(name.startswith("command:Debugger") for name in tab.events)
+    assert tab.events[-5:] == [
+        "remove:1",
+        "remove:2",
+        "remove:3",
+        "remove:4",
         "disable",
     ]
 
 
-async def test_request_callback_resolves_bounded_async_parent_chain_before_classification() -> None:
+async def test_request_callback_degrades_unresolved_async_parent_to_incomplete_evidence() -> None:
+    # Card t_4f4bb04c counterpart of the old deferred-resolution contract: with
+    # the Debugger domain gone, an async-parent link that arrives anyway stays
+    # fail-closed incomplete evidence. Even a resolvable registered trace is
+    # never consumed — no stack round-trip, no identifier leak, and the row
+    # reads parent_id/unresolved with only the synchronous frames counted.
     tab = Tab()
     tab.stack_traces["fixture-parent-1"] = {
         "callFrames": [
@@ -228,13 +264,11 @@ async def test_request_callback_resolves_bounded_async_parent_chain_before_class
         owner.arm()
         await invoke(tab.callbacks[1], event)
         row = owner.diagnostics()[0]
-        assert row.initiator_complete is True
-        assert row.initiator_completion_reason == "complete"
-        assert row.public_callsite == "login_submit"
-        assert row.request_role == "login_submission"
-        assert row.initiator_frame_count == 3
-        assert "command:Debugger.getStackTrace:fixture-parent-1" in tab.events
-        assert "command:Debugger.getStackTrace:fixture-parent-2" in tab.events
+        assert row.initiator_complete is False
+        assert row.initiator_completion_reason == "parent_id"
+        assert row.public_callsite == "unresolved"
+        assert row.initiator_frame_count == 1
+        assert not any(name.startswith("command:Debugger") for name in tab.events)
         assert "fixture-parent" not in repr(owner)
 
 
@@ -274,35 +308,13 @@ async def test_unavailable_async_parent_remains_closed_and_logs_no_identifier(
         assert row.initiator_complete is False
         assert row.initiator_completion_reason == "parent_id"
         assert row.public_callsite == "unresolved"
-    assert "async stack resolution unavailable" in caplog.text
+        # Card t_4f4bb04c: the production path never attempts a stack lookup,
+        # so no Debugger command is issued and no resolution warning is logged.
+        assert not any(name.startswith("command:Debugger") for name in tab.events)
+    assert "async stack resolution unavailable" not in caplog.text
     assert "fixture-missing" not in caplog.text
     assert "fixture-private" not in caplog.text
     assert "fixture-debugger" not in caplog.text
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "Debugger.enable",
-        "Debugger.setAsyncCallStackDepth:16",
-    ],
-)
-@pytest.mark.parametrize("invalid_response", [False, True])
-async def test_debug_stack_setup_failure_is_closed_and_releases_owned_state(
-    failure: str,
-    invalid_response: bool,
-) -> None:
-    tab = Tab()
-    target = tab.command_invalid if invalid_response else tab.command_errors
-    target.add(failure)
-    with pytest.raises(BrowserSourceUnavailable, match="source_unavailable") as error:
-        async with observe_login_submission(tab, 10):
-            pytest.fail("Debug stack setup failure must not yield an observer")
-    assert error.value.__cause__ is None
-    assert tab.callbacks == {}
-    assert tab.network_events_enabled is False
-    assert "command:Debugger.disable" in tab.events
-    assert tab.events[-1] == "disable"
 
 
 @pytest.mark.parametrize("fail_on", [1, 2, 3, 4])
@@ -677,8 +689,11 @@ async def test_armed_marker_reports_ownership_axes_and_capture_skip(
     assert len(lines) == 1
     assert "callbacks=4" in lines[0]
     assert "network_owned=true" in lines[0]
-    assert "debugger_owned=true" in lines[0]
-    assert "async_stack_owned=true" in lines[0]
+    # Card t_4f4bb04c: the debugger ownership axes stay on the marker line as
+    # permanent invariant witnesses — the production observer never owns the
+    # CDP debugger, so a true value here would mean the contract regressed.
+    assert "debugger_owned=false" in lines[0]
+    assert "async_stack_owned=false" in lines[0]
     assert "window_seconds=10" in lines[0]
     assert "tz=" in lines[0]
     assert "profile_mode=ephemeral" in lines[0]

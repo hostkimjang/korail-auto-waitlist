@@ -1,10 +1,8 @@
 """Integration contract for passive submission evidence, with no browser or network."""
 
 import asyncio
-import json
 import logging
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -12,10 +10,8 @@ from test_korail_pydoll_login_input_humanization import (
     _drain_reconnecting_world,
     _reconnecting_world,
     _silent_cdp_handler,
-    _wait_for,
 )
 from test_korail_pydoll_login_submission_context import Tab, _SocketlessVendorTab, invoke
-from websockets.protocol import State
 
 from rail_waitlist.korail_sidecar.pydoll import login_submission as submission
 from rail_waitlist.korail_sidecar.pydoll import login_submission_context as context
@@ -216,20 +212,25 @@ async def test_pre_arm_callback_is_not_positive_evidence(
     assert "fixture-private" not in line
 
 
-async def test_stack_resolution_cannot_cross_into_another_arm(
+async def test_classification_cannot_cross_into_another_arm(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
 ) -> None:
-    tab, entered, release = _straddle_tab(monkeypatch)
+    # Card t_4f4bb04c: the old straddle race (a held Debugger.getStackTrace
+    # completing after close+arm) cannot exist once the production window stops
+    # issuing debugger round-trips. The surviving isolation contract: a request
+    # classified in one window never leaks its evidence into the next arm().
+    tab, _entered, release = _straddle_tab(monkeypatch)
     caplog.set_level(logging.INFO)
     async with context.observe_login_submission(tab, 10) as owner:
         owner.arm()
         emission_clock.return_value = 2.0
-        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(1.0)))
-        await asyncio.wait_for(entered.wait(), timeout=5)
+        # Inline classification completes inside the invoking window now; the
+        # old hold-gated straddle choreography has no suspension left to race.
+        await invoke(tab.callbacks[1], _straddle_event(1.0))
+        assert len(owner.diagnostics()) == 1
         owner.close()
         owner.arm()
         release.set()
-        await asyncio.wait_for(task, timeout=5)
         assert owner.diagnostics() == ()
         assert owner.snapshot().state == "missing"
     line = _marker_line(caplog)
@@ -237,127 +238,6 @@ async def test_stack_resolution_cannot_cross_into_another_arm(
     assert "verified_handler_requests=0 " in line
     assert "pinned_callsite_requests=0 " in line
     assert "classified_submission_requests=0 " in line
-
-
-def _protect(tab: Tab, status: int) -> None:
-    tab.callbacks[2](
-        {
-            "params": {
-                "requestId": "fixture-pre-arm",
-                "type": "XHR",
-                "response": {"status": status, "url": "https://www.korail.com/fixture"},
-            }
-        }
-    )
-
-
-def _route_stack_lookup(
-    monkeypatch: pytest.MonkeyPatch, handler: Any, *, disconnect: bool = False
-) -> Tab:
-    tab = Tab()
-    vendor = _SocketlessVendorTab()
-    monkeypatch.setattr(vendor, "_routing_session_handler", handler, raising=False)
-    monkeypatch.setattr(vendor, "_routing_session_id", "fixture-route", raising=False)
-    monkeypatch.setattr(tab, "_resolve_routing", vendor._resolve_routing, raising=False)
-    execute = tab._execute_command
-
-    async def routed(command: dict[str, Any]) -> object:
-        if command["method"] == "Debugger.getStackTrace":
-            if disconnect:
-                handler._ws_connection.state = State.CLOSED
-            return await vendor.observation_tab()._execute_command(command)
-        return await execute(command)
-
-    monkeypatch.setattr(tab, "_execute_command", routed)
-    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
-    return tab
-
-
-@pytest.mark.parametrize("stall_send", [True, False], ids=["send", "reply"])
-async def test_stack_cleanup_reclaims_only_owned_commands(
-    monkeypatch: pytest.MonkeyPatch, stall_send: bool
-) -> None:
-    handler, sent, manager = _silent_cdp_handler()
-    tab = _route_stack_lookup(monkeypatch, handler)
-    sibling = {"method": "Page.getFrameTree"}
-    other = manager.create_command_future(sibling)
-    send = handler._ws_connection.send
-
-    async def send_or_stall(message: str) -> None:
-        await send(message)
-        if stall_send:
-            await asyncio.Event().wait()
-
-    handler._ws_connection.send = send_or_stall
-    residual = []
-    lookups = []
-    for attempt in range(3):
-        async with context.observe_login_submission(tab, 10) as owner:
-            owner.arm()
-            lookup = tab.callbacks[1](_straddle_event(1.0))
-            assert isinstance(lookup, asyncio.Task)
-            await _wait_for(lambda: len(sent) > attempt)
-            assert sent[-1]["sessionId"] == "fixture-route"
-            lookups.append(manager._pending_commands[sent[-1]["id"]])
-            _protect(tab, 429)
-            assert owner.snapshot().status == 429
-        assert lookup.cancelled() and not tab.callbacks
-        assert manager._pending_commands[sibling["id"]] is other and not other.done()
-        residual.append(len(manager._pending_commands) - 1)
-    assert residual == [0, 0, 0]
-    assert all(future.cancelled() for future in lookups)
-    async with context.observe_login_submission(tab, 10) as fresh:
-        fresh.arm()
-        for command in sent:
-            manager.resolve_command(command["id"], json.dumps({"result": {"stackTrace": {}}}))
-        await asyncio.sleep(0)
-        assert fresh.diagnostics() == () and fresh.snapshot().state == "missing"
-        assert manager._pending_commands == {sibling["id"]: other}
-        manager.resolve_command(sibling["id"], "ok")
-        assert other.result() == "ok"
-
-
-@pytest.mark.parametrize("cancel_caller", [False, True], ids=["protected", "cancel"])
-async def test_stack_cleanup_does_not_wait_for_reconnection(
-    monkeypatch: pytest.MonkeyPatch, cancel_caller: bool
-) -> None:
-    world = await _reconnecting_world(
-        stall_seconds=0.5, reconnect_delay=0.55, answer=lambda _: {"result": {}}
-    )
-    # Healthy at preflight, then disconnected when the vendor begins the send.
-    world.handler._ws_connection.state = State.OPEN
-    tab = _route_stack_lookup(monkeypatch, world.handler, disconnect=True)
-    finish = asyncio.Event()
-
-    async def run() -> int | None:
-        async with context.observe_login_submission(tab, 10) as owner:
-            owner.arm()
-            tab.callbacks[1](_straddle_event(1.0))
-            await finish.wait()
-            assert owner.authentication_verification_mode() == "blocked"
-            return owner.snapshot().status
-
-    task = asyncio.create_task(run())
-    try:
-        await _wait_for(lambda: world.reader.cancelling() > 0)
-        _protect(tab, 403)
-        if cancel_caller:
-            task.cancel()
-        else:
-            finish.set()
-        done, _ = await asyncio.wait({task}, timeout=0.25)
-        assert task in done and not tab.callbacks
-        if cancel_caller:
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        else:
-            assert await task == 403
-    finally:
-        finish.set()
-        await asyncio.gather(task, return_exceptions=True)
-        await _drain_reconnecting_world(world)
-        await world.handler.close()
-    assert world.sent == [] and world.manager._pending_commands == {}
 
 
 @pytest.mark.parametrize("already_enabled", [True, False])
@@ -377,7 +257,8 @@ async def test_stack_cleanup_never_reconnects_a_dead_shared_route(
     try:
         async with context.observe_login_submission(tab.observation_tab(), 10) as owner:
             owner.arm()
-            # The same failed transport carries both lookup and domain teardown.
+            # The same failed transport carries the domain teardown; card
+            # t_4f4bb04c removed the lookup round-trip from this path.
             monkeypatch.setattr(tab, "_execute_command", execute)
             await tab.emit({"method": "Network.requestWillBeSent", **_straddle_event(1.0)})
             await tab.emit(
@@ -434,11 +315,10 @@ async def test_stack_cleanup_on_open_route_preserves_other_commands(
         done, _ = await asyncio.wait({task}, timeout=2)
         assert task in done
         await task
-        assert [row["method"] for row in sent] == [
-            "Debugger.setAsyncCallStackDepth",
-            "Debugger.disable",
-            "Network.disable",
-        ]
+        # Card t_4f4bb04c: the network release is the only teardown command
+        # left on the owned route — the debugger releases are gone with the
+        # domain, and the sibling registration stays untouched.
+        assert [row["method"] for row in sent] == ["Network.disable"]
         assert not tab.network_events_enabled
         assert not tab._connection_handler._events_handler._event_callbacks
         assert manager._pending_commands == {sibling["id"]: other} and not other.done()
@@ -448,51 +328,58 @@ async def test_stack_cleanup_on_open_route_preserves_other_commands(
         manager.resolve_command(sibling["id"], "ok")
 
 
-@pytest.mark.parametrize("status", [403, 429])
-async def test_protection_blocks_while_stack_lookup_pending(
-    monkeypatch: pytest.MonkeyPatch, status: int
-) -> None:
-    tab, entered, release = _straddle_tab(monkeypatch)
-    async with context.observe_login_submission(tab, 10) as owner:
-        owner.arm()
-        task = tab.callbacks[1](_straddle_event(1.0))
-        assert isinstance(task, asyncio.Task)
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        _protect(tab, status)
-        assert owner.snapshot().status == status
-        assert owner.authentication_verification_mode() == "blocked"
-    assert task.cancelled()
-    assert tab.callbacks == {}
-    assert not release.is_set()
-
-
-async def test_stack_lookup_cannot_hide_early_response(
+async def test_inline_classification_does_not_hide_early_response(
     monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
 ) -> None:
-    tab, entered, release = _straddle_tab(monkeypatch)
+    # Card t_4f4bb04c counterpart: the response pair no longer races a
+    # suspended stack lookup. A synchronous handleLogin frame pins the callsite
+    # inline, so the early 200 completes the row without any debugger
+    # round-trip in between.
+    tab = Tab()
+    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
     async with context.observe_login_submission(tab, 10) as owner:
         owner.arm()
         emission_clock.return_value = 2.0
-        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(1.0)))
-        try:
-            await asyncio.wait_for(entered.wait(), timeout=5)
-            tab.callbacks[2](
-                {
-                    "params": {
-                        "requestId": "fixture-pre-arm",
-                        "type": "XHR",
-                        "response": {
-                            "status": 200,
-                            "url": "https://www.korail.com/fixture-private",
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    **_request_times(1.0),
+                    "requestId": "fixture-pre-arm",
+                    "type": "XHR",
+                    "request": {
+                        "method": "POST",
+                        "url": "https://www.korail.com/fixture-private",
+                    },
+                    "initiator": {
+                        "type": "script",
+                        "stack": {
+                            "callFrames": [
+                                {
+                                    "functionName": "handleLogin",
+                                    "url": _PIN,
+                                    "lineNumber": 2,
+                                    "columnNumber": 30620,
+                                }
+                            ]
                         },
-                    }
+                    },
                 }
-            )
-            tab.callbacks[3]({"params": {"requestId": "fixture-pre-arm"}})
-            assert not owner.snapshot().safe_to_probe
-        finally:
-            release.set()
-            await asyncio.wait_for(task, timeout=5)
+            },
+        )
+        tab.callbacks[2](
+            {
+                "params": {
+                    "requestId": "fixture-pre-arm",
+                    "type": "XHR",
+                    "response": {
+                        "status": 200,
+                        "url": "https://www.korail.com/fixture-private",
+                    },
+                }
+            }
+        )
+        tab.callbacks[3]({"params": {"requestId": "fixture-pre-arm"}})
         assert owner.snapshot().safe_to_probe
         (row,) = owner.diagnostics()
         assert row.request_role == "login_submission"
@@ -503,20 +390,49 @@ async def test_stack_lookup_cannot_hide_early_response(
 async def test_control_post_arm_callback_counts_as_positive_evidence(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, emission_clock: Mock
 ) -> None:
-    tab, entered, release = _straddle_tab(monkeypatch)
+    # Card t_4f4bb04c: positive emission evidence comes from synchronous stack
+    # frames alone. The production window issues no Debugger command even while
+    # this positive flow runs — RED on the pre-patch line, where setup and
+    # teardown debugger commands landed in the same event ledger.
+    tab = Tab()
+    monkeypatch.setattr(context, "open_raw_capture", lambda _tab: None)
     caplog.set_level(logging.INFO)
     async with context.observe_login_submission(tab, 10) as owner:
         owner.arm()
         emission_clock.return_value = 2.0
-        task = asyncio.create_task(invoke(tab.callbacks[1], _straddle_event(1.0)))
-        await asyncio.wait_for(entered.wait(), timeout=5)
-        release.set()
-        await asyncio.wait_for(task, timeout=5)
+        await invoke(
+            tab.callbacks[1],
+            {
+                "params": {
+                    **_request_times(1.0),
+                    "requestId": "fixture-post-arm",
+                    "type": "XHR",
+                    "request": {
+                        "method": "POST",
+                        "url": "https://www.korail.com/fixture-private",
+                    },
+                    "initiator": {
+                        "type": "script",
+                        "stack": {
+                            "callFrames": [
+                                {
+                                    "functionName": "handleLogin",
+                                    "url": _PIN,
+                                    "lineNumber": 2,
+                                    "columnNumber": 30620,
+                                }
+                            ]
+                        },
+                    },
+                }
+            },
+        )
     line = _marker_line(caplog)
     assert "handler=observed_in_request_stack " in line, line
     assert "verified_handler_requests=1 " in line, line
     assert "pinned_callsite_requests=1 " in line, line
     assert "classified_submission_requests=1 " in line, line
+    assert not any(name.startswith("command:Debugger") for name in tab.events)
 
 
 @pytest.mark.parametrize(

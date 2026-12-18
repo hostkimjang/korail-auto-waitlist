@@ -1311,6 +1311,9 @@ class PydollLoginSubmission:
             self._group_revision += 1
             self._telemetry_accepted += 1
             if defer_initiator:
+                # Card t_4f4bb04c: the production observer no longer defers (no
+                # Debugger domain to resolve async parents with); the deferred
+                # path remains for resolver-based diagnostic callers.
                 self._pending_initiators.add(index)
                 self._refresh()
                 return self._armed_window_epoch, index

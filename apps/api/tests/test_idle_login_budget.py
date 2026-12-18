@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from rail_waitlist.domain import Provider
 from rail_waitlist.provider_account_management.idle_login_budget import (
     IDLE_LOGIN_DEMAND_OBSERVATION_TTL_SECONDS,
@@ -260,14 +262,18 @@ async def test_redis_store_tolerates_observation_and_refund_errors_without_closi
 async def test_redis_store_reads_demotion_owner_or_leaves_claim_closed() -> None:
     commands = _FakeRedisCommands(results=[b"first", "second", None, 1, b"\xff"])
     store = RedisIdleLoginBudgetStore(commands)
-    for expected in ("first", "second", None, None, None):
+    for expected in ("first", "second", None):
         assert await store.budget_owner(Provider.KORAIL, ACCOUNT_ID, 9) == expected
+    for _ in range(2):
+        with pytest.raises(OSError):
+            await store.budget_owner(Provider.KORAIL, ACCOUNT_ID, 9)
     assert (
         commands.calls
         == [("GET", f"rail-waitlist:korail:idle-login-budget:v2:korail:{ACCOUNT_ID}:9")] * 5
     )
     broken = RedisIdleLoginBudgetStore(_FakeRedisCommands(errors=[RuntimeError("redis down")]))
-    assert await broken.budget_owner(Provider.KORAIL, ACCOUNT_ID, 9) is None
+    with pytest.raises(OSError):
+        await broken.budget_owner(Provider.KORAIL, ACCOUNT_ID, 9)
 
 
 async def test_idle_login_claim_is_atomic_across_owners_and_refund_is_owned() -> None:

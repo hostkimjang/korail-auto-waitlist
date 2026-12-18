@@ -1133,6 +1133,15 @@ Redis `rail-waitlist:korail:automatic-login:v1:{<프로바이더>:<계정 식별
 변경 전에 읽은 소유자의 마커를 해제합니다. 경합 중 다른 요청이 선점한 마커는 지우지 않습니다. 이미 `not_checked`인
 상태에서 재시작하거나 24시간이 지나도 제출 여부가 불명인 유휴 마커는 유지됩니다. 이 마커의 해제와 일일 한도는 별개입니다.
 
+유휴 로그인이 인증에 성공하면 그 요청의 선점 ID를 인증 저장과 같은 DB 트랜잭션에 기록합니다
+(`idempotency_records`의 `korail-idle-login-verified-owner` 범위, 스키마 변경 없음). 강등 전 마커 소유자를
+Redis에서 읽지 못하면 그 오류를 `소유자 없음`으로 보지 않습니다. 근거는 이미 사라졌으므로 행은 `not_checked`로
+강등하지만(`updated_at`·마지막 인증 시각 보존), 마커는 그대로 두고 기록을 `korail-idle-login-release-pending`
+범위로 옮깁니다. 이후 수요 없는 주기마다 소유자를 다시 읽으며, 읽을 수 없는 동안에는 무수요 진입을 닫아 둡니다
+(`Provider runtime idle login settlement pending provider=korail`). 읽기가 회복되면 그 기록을 삭제한 관리자 한 곳만
+기록된 소유자와 현재 소유자가 같을 때 마커를 해제합니다. 그 사이 교체된 소유자나 제출 여부가 불명인 마커는
+해제하지 않습니다. 이 해제도 일일 한도를 복원하지 않습니다.
+
 `Provider runtime idle login admitted provider=korail credential_version=N provider_call_id=<32자 hex>`는
 예산 선점 뒤 사이드카 요청 전에 남으며 비밀값은 포함하지 않습니다. 제출하지 않아 예산을 반환했다면
 이후 선점 로그가 다시 남을 수 있으므로, 이 로그를 운영사 제출 횟수로 세지 않습니다. 연결 해제나

@@ -21,6 +21,13 @@ charged attempts. The following legacy facts are also scoped by version:
   verdict, or a cooldown deferral refunds it. A lost reply, cancellation, or a
   crash leaves the claim intact. Only a successful evidence-loss demotion can
   retire the previous episode's claim, never a concurrent replacement.
+- verified owner (#1298 ②): the authenticated write that a budgeted attempt
+  produced also records that attempt's claim id in the same database
+  transaction. The demotion releases only that recorded claim, once. If Redis
+  cannot answer, the record survives and the next demand-less tick re-evaluates
+  it with admission closed. A replacement or an unknown submission is never
+  the recorded owner, so its marker stays. Claims without a record keep the
+  pre-demotion snapshot release.
 
 The row identifier never gets reused, so an unlink/relink generation starts
 with fresh markers: the previous generation's demand cannot qualify the new
@@ -34,12 +41,18 @@ can forfeit the option to retry, but it cannot permit an extra submission.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import time
+from dataclasses import dataclass
 from typing import Callable, Protocol
 
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from ..domain import Provider
+from ..idempotency.models import IdempotencyRecord
 from ..korail_sidecar.provider_cooldown import _RedisCommands
 from .login_verification import ProviderLoginVerification, ProviderLoginVerificationOutcome
 
@@ -164,7 +177,9 @@ class IdleLoginBudgetStore(Protocol):
 
     async def budget_owner(
         self, provider: Provider, account_id: str, credential_version: int
-    ) -> str | None: ...
+    ) -> str | None:
+        """None means absent. Raise OSError if the owner cannot be determined."""
+        ...
 
 
 class MemoryIdleLoginBudgetStore:
@@ -407,11 +422,218 @@ class RedisIdleLoginBudgetStore:
                 ),
                 timeout=3,
             )
+            if owner is None:
+                return None
             if isinstance(owner, bytes):
-                return owner.decode("ascii")
-            return owner if isinstance(owner, str) else None
-        except Exception:  # noqa: BLE001 -- a lost read cannot authorize a release.
+                owner = owner.decode("ascii")
+            if not isinstance(owner, str) or not owner or not owner.isascii():
+                raise ValueError("invalid idle login owner")
+            return owner
+        except Exception:  # noqa: BLE001 -- do not confuse a failed read with a missing key.
             LOGGER.warning(
                 "Provider runtime idle login budget owner read failed provider=%s", provider.value
             )
-            return None
+            raise OSError("idle login budget owner unavailable") from None
+
+
+# #1298 ②: which budgeted attempt produced the stored login. The idempotency
+# table already joins the caller's unit of work, so no schema change is needed.
+_VERIFIED_OWNER_SCOPE = "korail-idle-login-verified-owner"
+# Only a demotion winner that could not read the claim owner moves the record
+# here. Re-evaluation never acts on a status that some other path rewrote.
+_RELEASE_PENDING_SCOPE = "korail-idle-login-release-pending"
+
+
+def _verified_owner_key(provider: Provider, account_id: str, credential_version: int) -> str:
+    return f"{provider.value}:{account_id}:{credential_version}"
+
+
+@dataclass(frozen=True)
+class IdleLoginClaimSnapshot:
+    """The claim owner and the verified success record, read before a demotion."""
+
+    owner: str | None
+    verified_owner: str | None
+
+
+async def record_verified_idle_login_owner(
+    session: AsyncSession,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+    owner: str,
+) -> None:
+    """Join the caller's authenticated write; the caller commits or rolls back both."""
+
+    # A new budgeted success means the previous claim was already released, so
+    # older records of this account row (any version) are obsolete.
+    await session.execute(
+        delete(IdempotencyRecord).where(
+            IdempotencyRecord.scope.in_((_VERIFIED_OWNER_SCOPE, _RELEASE_PENDING_SCOPE)),
+            IdempotencyRecord.key.startswith(f"{provider.value}:{account_id}:", autoescape=True),
+        )
+    )
+    key = _verified_owner_key(provider, account_id, credential_version)
+    session.add(
+        IdempotencyRecord(
+            scope=_VERIFIED_OWNER_SCOPE,
+            key=key,
+            resource_id=owner,
+            request_hash=hashlib.sha256(f"{key}\n{owner}".encode()).hexdigest(),
+        )
+    )
+
+
+async def _read_owner_record(
+    session_factory: async_sessionmaker[AsyncSession],
+    scope: str,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+) -> str | None:
+    async with session_factory() as session:
+        owner: str | None = await session.scalar(
+            select(IdempotencyRecord.resource_id).where(
+                IdempotencyRecord.scope == scope,
+                IdempotencyRecord.key
+                == _verified_owner_key(provider, account_id, credential_version),
+            )
+        )
+        return owner
+
+
+async def _consume_owner_record(
+    session_factory: async_sessionmaker[AsyncSession],
+    scope: str,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+) -> str | None:
+    """Only the manager whose delete returns the row may release the claim."""
+
+    async with session_factory() as session:
+        owner = await session.scalar(
+            delete(IdempotencyRecord)
+            .where(
+                IdempotencyRecord.scope == scope,
+                IdempotencyRecord.key
+                == _verified_owner_key(provider, account_id, credential_version),
+            )
+            .returning(IdempotencyRecord.resource_id)
+        )
+        await session.commit()
+        return owner
+
+
+async def snapshot_idle_login_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    store: IdleLoginBudgetStore,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+) -> IdleLoginClaimSnapshot:
+    """Read before publishing not_checked; raises OSError if the owner is unreadable."""
+
+    owner = await store.budget_owner(provider, account_id, credential_version)
+    verified_owner = await _read_owner_record(
+        session_factory, _VERIFIED_OWNER_SCOPE, provider, account_id, credential_version
+    )
+    return IdleLoginClaimSnapshot(owner=owner, verified_owner=verified_owner)
+
+
+async def _refund_if_owner(
+    store: IdleLoginBudgetStore,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+    *,
+    recorded: str | None,
+    current: str | None,
+) -> None:
+    # The record is already spent: a lost refund keeps admission closed and is
+    # never retried, so an uncertain marker cannot become a second login.
+    if recorded is not None and recorded == current:
+        await store.refund_budget(provider, account_id, credential_version, recorded)
+
+
+async def release_idle_login_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    store: IdleLoginBudgetStore,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+    snapshot: IdleLoginClaimSnapshot,
+) -> None:
+    """Called by the demotion winner: release only the verified attempt, at most once."""
+
+    if snapshot.verified_owner is None:
+        # Claims without a success record keep the pre-demotion snapshot release.
+        if snapshot.owner is not None:
+            await store.refund_budget(provider, account_id, credential_version, snapshot.owner)
+        return
+    recorded = await _consume_owner_record(
+        session_factory, _VERIFIED_OWNER_SCOPE, provider, account_id, credential_version
+    )
+    await _refund_if_owner(
+        store, provider, account_id, credential_version, recorded=recorded, current=snapshot.owner
+    )
+
+
+async def defer_idle_login_release(
+    session_factory: async_sessionmaker[AsyncSession],
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+) -> None:
+    """Called by the demotion winner whose owner read failed; the next tick settles it."""
+
+    async with session_factory() as session:
+        recorded = await session.scalar(
+            delete(IdempotencyRecord)
+            .where(
+                IdempotencyRecord.scope == _VERIFIED_OWNER_SCOPE,
+                IdempotencyRecord.key
+                == _verified_owner_key(provider, account_id, credential_version),
+            )
+            .returning(IdempotencyRecord.resource_id)
+        )
+        if recorded is not None:
+            key = _verified_owner_key(provider, account_id, credential_version)
+            session.add(
+                IdempotencyRecord(
+                    scope=_RELEASE_PENDING_SCOPE,
+                    key=key,
+                    resource_id=recorded,
+                    request_hash=hashlib.sha256(f"{key}\n{recorded}".encode()).hexdigest(),
+                )
+            )
+        await session.commit()
+
+
+async def resettle_idle_login_claim(
+    session_factory: async_sessionmaker[AsyncSession],
+    store: IdleLoginBudgetStore,
+    provider: Provider,
+    account_id: str,
+    credential_version: int,
+) -> bool:
+    """Finish a deferred demotion release; False keeps demand-less admission closed."""
+
+    if (
+        await _read_owner_record(
+            session_factory, _RELEASE_PENDING_SCOPE, provider, account_id, credential_version
+        )
+        is None
+    ):
+        return True
+    try:
+        current = await store.budget_owner(provider, account_id, credential_version)
+    except OSError:
+        return False
+    recorded = await _consume_owner_record(
+        session_factory, _RELEASE_PENDING_SCOPE, provider, account_id, credential_version
+    )
+    await _refund_if_owner(
+        store, provider, account_id, credential_version, recorded=recorded, current=current
+    )
+    return True

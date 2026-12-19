@@ -268,6 +268,18 @@ def _login_post_data() -> str:
     )
 
 
+def _partial_login_post_data() -> str:
+    # GitHub issue #16: the live DynaPath login POST can carry only part of the
+    # closed wire field set, which the observer classifies as ``partial_login``.
+    return json.dumps(
+        {
+            "UserId": "fixture-account",
+            "encUserPwd": "fixture-private-encrypted-password",
+            "deviceId": "fixture-private-device",
+        }
+    )
+
+
 class ObservedLoginTab:
     def __init__(self) -> None:
         self.network_events_enabled = True
@@ -799,6 +811,68 @@ async def test_wrapper_bootstrap_and_confirmed_login_restore_protection_detectio
             mime="application/json",
         )
         tab.finish("login", encoded_data_length=64)
+        tab.response_bodies["login"] = {
+            "result": {
+                "body": '{"errCode":"macro_err1","errMsg":"fixture-private-message"}',
+                "base64Encoded": False,
+            }
+        }
+
+    submit.side_effect = submitted
+    ticks = iter((0.0, 0.0, 2.0))
+    session._login_driver._monotonic = lambda: next(ticks, 2.0)
+    session._login_driver._sleep = AsyncMock()
+
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        await session.ensure_authenticated(_credential())
+    assert caught.value.trigger == "marker_macro_err1"
+    assert caught.value.stage == "login_response"
+    probe.assert_awaited_once()
+    joined = "\n".join(row.getMessage() for row in caplog.records)
+    assert "fixture-private-message" not in joined
+
+
+@pytest.mark.asyncio
+async def test_partial_login_fallback_restores_confirmation_and_protection_detection(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # GitHub issue #16 driver scenario: the live DynaPath login POST arrives as
+    # ``partial_login`` next to the bootstrap and an unrelated POST. Before the
+    # fallback the confirmed set stayed empty, the window deadlocked at
+    # ``missing`` and the attempt ended as HTTP 503 stage=login_response even
+    # though the real login had succeeded. The fallback candidate now completes
+    # the window, and its protection body is detected through the usual path.
+    session, tab, submit = prepare_observed_login(monkeypatch)
+    probe = AsyncMock(return_value=False)
+    monkeypatch.setattr(session, "_probe_official_authenticated_session", probe)
+    caplog.set_level("INFO")
+
+    async def submitted() -> None:
+        key_url = "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk"
+        tab.request("key", url=key_url, method="GET", resource_type="Fetch")
+        tab.response(200, request_id="key", url=key_url, resource_type="Fetch")
+        tab.finish("key")
+        login_url = "https://www.korail.com/fixture-partial-login-transport"
+        tab.request("login", url=login_url, post_data=_partial_login_post_data())
+        tab.response(
+            200,
+            request_id="login",
+            url=login_url,
+            resource_type="Fetch",
+            mime="application/json",
+        )
+        tab.finish("login", encoded_data_length=64)
+        other_url = "https://www.korail.com/fixture-unrelated-post"
+        tab.request("other", url=other_url, post_data=json.dumps({"ping": "fixture"}))
+        tab.response(
+            200,
+            request_id="other",
+            url=other_url,
+            resource_type="Fetch",
+            mime="application/json",
+        )
+        tab.finish("other", encoded_data_length=64)
         tab.response_bodies["login"] = {
             "result": {
                 "body": '{"errCode":"macro_err1","errMsg":"fixture-private-message"}',

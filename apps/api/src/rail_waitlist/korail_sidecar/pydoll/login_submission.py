@@ -1245,13 +1245,31 @@ class PydollLoginSubmission:
         never candidates: a bootstrap-only window keeps the pre-debugger ``missing``
         semantics, and zero or multiple confirmed rows stay fail-closed
         ``unavailable`` instead of picking one row arbitrarily.
+
+        GitHub issue #16 fallback: the live Korail DynaPath login POST can reach the
+        observer with a partial or extended wire field set instead of one of the
+        closed exact sets, which left the confirmed sequence empty and deadlocked
+        the window at ``missing`` (HTTP 503 stage=login_response) although the real
+        login had succeeded. When no exact row is confirmed, non-bootstrap
+        login-shaped rows become the candidates instead: a ``partial_login`` or
+        ``login_with_additions`` payload whose role can still be a login submission
+        (wrapper-degraded ``unresolved`` or the legacy ``login_submission`` path).
+        The exact set keeps priority, bootstrap/integration-check/conflicting rows
+        stay excluded, and multiple fallback rows keep the body-read guard
+        ``unavailable`` exactly like multiple confirmed rows.
         """
 
         confirmed = self._confirmed_login_payload_sequences
+        ordered = tuple(zip(self._requests, self._diagnostics, strict=True))
+        if confirmed:
+            return tuple(
+                request_id for request_id, diagnostic in ordered if diagnostic.sequence in confirmed
+            )
         return tuple(
             request_id
-            for request_id, diagnostic in zip(self._requests, self._diagnostics, strict=True)
-            if diagnostic.sequence in confirmed
+            for request_id, diagnostic in ordered
+            if diagnostic.request_role in {"unresolved", "login_submission"}
+            and diagnostic.request_payload_shape in {"partial_login", "login_with_additions"}
         )
 
     def _mark_diagnostics_incomplete(self) -> None:

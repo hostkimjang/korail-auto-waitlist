@@ -2193,3 +2193,191 @@ async def test_two_confirmed_login_rows_stay_unavailable_without_body_read() -> 
 
     assert await owner.classify_completed_response(execute) == "unavailable"
     assert commands == []
+
+
+# --- GitHub issue #16: partial wire field sets must not deadlock the window ---
+#
+# The live Korail DynaPath login POST can reach the observer with a partial or
+# extended wire field set instead of one of the closed exact sets (issue #16,
+# reported against v1.5.18): the confirmed sequence stays empty, content-identity
+# candidacy selected nothing, and the window deadlocked at ``missing`` until the
+# driver ended the attempt with HTTP 503 stage=login_response. The fallback below
+# restores the confirmation signal while keeping every fail-closed boundary.
+
+PARTIAL_LOGIN_PAYLOAD = {
+    "UserId": "fixture-private-account",
+    "encUserPwd": "fixture-private-encrypted-password",
+    "deviceId": "fixture-private-device",
+}
+
+
+def _finish_row(owner: PydollLoginSubmission, request_id: str, url: str) -> None:
+    owner.on_response_received(_json_response_event(request_id, url))
+    owner.on_loading_finished(terminal(request_id))
+
+
+@pytest.mark.asyncio
+async def test_partial_login_row_becomes_the_policy_candidate_when_no_exact_row_exists() -> None:
+    # Issue #16 reproduction: the reporter's accepted=3 window — the public-key
+    # bootstrap, the real login POST observed only as ``partial_login``, and one
+    # unrelated POST. The fallback candidate completes the window and keeps its
+    # response body readable, so the protection envelope is detected instead of
+    # the window timing out as ``missing``.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    key_url = "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk"
+    owner.on_request_will_be_sent(request("key", url=key_url, method="GET"))
+    _finish_row(owner, "key", key_url)
+    login_url = "https://www.korail.com/fixture-dyna-login-transport"
+    owner.on_request_will_be_sent(
+        request("login-1", url=login_url, post_data=json.dumps(PARTIAL_LOGIN_PAYLOAD))
+    )
+    _finish_row(owner, "login-1", login_url)
+    other_url = "https://www.korail.com/fixture-unrelated-post"
+    owner.on_request_will_be_sent(
+        request("other-1", url=other_url, post_data=json.dumps({"ping": "fixture"}))
+    )
+    _finish_row(owner, "other-1", other_url)
+
+    rows = owner.diagnostics()
+    assert [row.request_payload_shape for row in rows] == [
+        "absent",
+        "partial_login",
+        "unrelated",
+    ]
+    snapshot = owner.snapshot()
+    assert snapshot.state == "completed"
+    assert snapshot.safe_to_probe is True
+
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": '{"errCode":"macro_err1"}', "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "protection"
+    assert len(commands) == 1
+    params = commands[0]["params"]
+    assert isinstance(params, dict)
+    # The body read targets the fallback candidate, never the bootstrap or the
+    # unrelated row.
+    assert params == {"requestId": "login-1"}
+
+
+@pytest.mark.asyncio
+async def test_exact_login_row_takes_priority_over_partial_fallback_rows() -> None:
+    # Issue #16 guard: while any exact field-set row is confirmed, candidacy
+    # follows it alone — the fallback never competes with content identity.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    exact_url = "https://www.korail.com/fixture-exact-login-transport"
+    owner.on_request_will_be_sent(
+        request("login-exact", url=exact_url, post_data=json.dumps(LOGIN_PAYLOAD))
+    )
+    _finish_row(owner, "login-exact", exact_url)
+    partial_url = "https://www.korail.com/fixture-partial-login-transport"
+    owner.on_request_will_be_sent(
+        request("login-partial", url=partial_url, post_data=json.dumps(PARTIAL_LOGIN_PAYLOAD))
+    )
+    _finish_row(owner, "login-partial", partial_url)
+
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": '{"errCode":"macro_err1"}', "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "protection"
+    assert len(commands) == 1
+    params = commands[0]["params"]
+    assert isinstance(params, dict)
+    assert params == {"requestId": "login-exact"}
+
+
+@pytest.mark.asyncio
+async def test_two_partial_login_rows_stay_unavailable_without_body_read() -> None:
+    # Issue #16 guard: two fallback-shaped rows select nothing — the
+    # single-candidate guard keeps the body unread even though the snapshot
+    # transition itself follows the candidate rows (same contract as two
+    # confirmed exact rows).
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    url = "https://www.korail.com/fixture-partial-login-transport"
+    for request_id in ("login-1", "login-2"):
+        owner.on_request_will_be_sent(
+            request(request_id, url=url, post_data=json.dumps(PARTIAL_LOGIN_PAYLOAD))
+        )
+        _finish_row(owner, request_id, url)
+
+    assert owner.snapshot().state == "completed"
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": "{}", "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "unavailable"
+    assert commands == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_id", "url", "initiator"),
+    [
+        pytest.param(
+            "bootstrap",
+            "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk",
+            None,
+            id="bootstrap-role",
+        ),
+        pytest.param(
+            "integration",
+            "https://www.korail.com/ebizweb/integrate/srCheck.do",
+            None,
+            id="integration-check-role",
+        ),
+        pytest.param(
+            "conflicting",
+            "https://www.korail.com/ebizweb/tour/mypage/pwd_action/pblk",
+            {"stack": {"callFrames": [frame()]}},
+            id="conflicting-role",
+        ),
+    ],
+)
+async def test_fallback_excludes_bootstrap_integration_and_conflicting_role_rows(
+    request_id: str,
+    url: str,
+    initiator: object,
+) -> None:
+    # Issue #16 guard: the fallback candidates are limited to roles that can
+    # still be a login submission (wrapper-degraded ``unresolved`` and the
+    # legacy ``login_submission`` path). Bootstrap, integration-check and
+    # conflicting-evidence rows keep their independent contracts and never
+    # become the confirmation signal.
+    owner = PydollLoginSubmission(10)
+    owner.arm()
+    event = request(request_id, url=url, post_data=json.dumps(PARTIAL_LOGIN_PAYLOAD))
+    if initiator is not None:
+        event = with_initiator(event, initiator)
+    owner.on_request_will_be_sent(event)
+    _finish_row(owner, request_id, url)
+
+    row = owner.diagnostics()[0]
+    assert row.request_payload_shape == "partial_login"
+    expected_role = {
+        "bootstrap": "login_bootstrap",
+        "integration": "integration_check",
+        "conflicting": "conflicting",
+    }[request_id]
+    assert row.request_role == expected_role
+    assert owner.snapshot().state == "missing"
+    assert owner.snapshot().safe_to_probe is False
+
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {"body": '{"errCode":"macro_err1"}', "base64Encoded": False}}
+
+    assert await owner.classify_completed_response(execute) == "unavailable"
+    assert commands == []

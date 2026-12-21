@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -806,7 +807,7 @@ func (i *Installer) ensureBackupKey(ctx context.Context, s State) error {
 	if err != nil {
 		return err
 	}
-	if len(identity) > 8192 || !strings.Contains(string(identity), "AGE-SECRET-KEY-1") {
+	if len(identity) > 8192 || !hasAgeSecretKeyLine(identity) {
 		return fmt.Errorf("백업 복구키 생성 결과가 잘못되었습니다")
 	}
 	defer func() {
@@ -824,6 +825,24 @@ func (i *Installer) ensureBackupKey(ctx context.Context, s State) error {
 	}
 	env := []byte("BACKUP_AGE_IDENTITY_BASE64='" + base64.StdEncoding.EncodeToString(identity) + "'\nBACKUP_AGE_RECIPIENT='" + recipient + "'\n")
 	return atomicWrite(path, env)
+}
+
+// hasAgeSecretKeyLine reports whether age-keygen printed a native secret key line.
+// The AGE-SECRET-KEY- family prefix is stable across key types: AGE-SECRET-KEY-1… is
+// the classic X25519 secret, and AGE-SECRET-KEY-PQ-1… is the post-quantum hybrid
+// (ML-KEM-768 + X25519) secret that age v1.4.0 made the default for age-keygen
+// (https://age-encryption.org/pq-warning). Requiring the family prefix at the start
+// of a line — the same contract scripts/test-backup-restore.sh already applies —
+// accepts existing classic keys, the new PQ default and future members of the
+// family, while unrelated command output keeps failing closed.
+func hasAgeSecretKeyLine(identity []byte) bool {
+	scanner := bufio.NewScanner(bytes.NewReader(identity))
+	for scanner.Scan() {
+		if strings.HasPrefix(scanner.Text(), "AGE-SECRET-KEY-") {
+			return true
+		}
+	}
+	return false
 }
 
 func (i *Installer) composeExtra(ctx context.Context, s State, envFile string, input io.Reader, args ...string) ([]byte, error) {

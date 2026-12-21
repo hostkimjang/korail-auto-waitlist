@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -782,3 +785,318 @@ def test_browser_launch_logs_the_real_argv_once_and_masked(
     for secret in ("fixture-user", "fixture-pass", "fixture-separated", "fixture-private-profile"):
         assert secret not in text
     assert processes == [[binary, "--remote-debugging-port=9333", *args]]
+
+
+class _SelfExitedProcess:
+    """Chrome that exited on its own before the owner closed it (issue #3)."""
+
+    def poll(self) -> int | None:
+        return 3
+
+
+class _SurvivingProcess:
+    """A process that ignores every stop attempt."""
+
+    def poll(self) -> int | None:
+        return None
+
+
+class _RecordingProcessManager:
+    def __init__(
+        self,
+        process: object,
+        events: list[str],
+        *,
+        stop_error: Exception | None = None,
+    ) -> None:
+        self._process = process
+        self.events = events
+        self.stop_error = stop_error
+
+    def stop_process(self) -> None:
+        self.events.append("process:stop")
+        if self.stop_error is not None:
+            raise self.stop_error
+
+
+class _RecordingTempDirectoryManager:
+    def __init__(self, events: list[str], *, cleanup_error: Exception | None = None) -> None:
+        self.events = events
+        self.cleanup_error = cleanup_error
+
+    def cleanup(self) -> None:
+        self.events.append("temp:cleanup")
+        if self.cleanup_error is not None:
+            raise self.cleanup_error
+
+
+class _TrackedProfileDirectory:
+    """Minimal TemporaryDirectory stand-in for the vendor manager contract."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+@pytest.mark.asyncio
+async def test_close_reclaims_temp_profile_when_owned_process_already_exited() -> None:
+    # Issue #3 path A: Chrome died on its own (crash/OOM/external kill), so the
+    # old fallback returned at the poll() guard before any profile cleanup ran.
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = _RecordingProcessManager(_SelfExitedProcess(), events)
+    browser._temp_directory_manager = _RecordingTempDirectoryManager(events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    await lifecycle.close()
+
+    assert events.count("temp:cleanup") == 1
+    assert "process:stop" not in events
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_close_reclaims_temp_profile_and_names_the_reason_when_stop_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Issue #3 path B: the exception used to skip cleanup and log one generic
+    # line, so operators could never see why a profile leaked.
+    import logging
+
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = _RecordingProcessManager(
+        _OwnedProcess(), events, stop_error=RuntimeError("stop boom")
+    )
+    browser._temp_directory_manager = _RecordingTempDirectoryManager(events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(BrowserSourceUnavailable):
+            await lifecycle.close()
+
+    assert events.count("temp:cleanup") >= 1
+    failure_lines = [
+        record.getMessage()
+        for record in caplog.records
+        if "browser process cleanup failed" in record.getMessage()
+    ]
+    assert failure_lines
+    assert all("RuntimeError" in line and "stop boom" in line for line in failure_lines)
+
+
+@pytest.mark.asyncio
+async def test_close_reclaims_temp_profile_when_process_survives_stop() -> None:
+    # Timeout path: stop() returns but the process is still alive — the bounded
+    # retry gives up, yet both attempts must still reclaim the profile.
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = _RecordingProcessManager(_SurvivingProcess(), events)
+    browser._temp_directory_manager = _RecordingTempDirectoryManager(events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    with pytest.raises(BrowserSourceUnavailable):
+        await lifecycle.close()
+
+    assert events.count("process:stop") == 2
+    assert events.count("temp:cleanup") == 2
+    assert lifecycle.phase is PydollChromiumPhase.FAILED
+
+
+@pytest.mark.asyncio
+async def test_close_reclaims_temp_profile_when_no_process_handle_exists() -> None:
+    # Path D: startup failed after Pydoll created the temp profile but before a
+    # process handle existed; the old guard returned True without cleaning up.
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = SimpleNamespace(_process=None)
+    browser._temp_directory_manager = _RecordingTempDirectoryManager(events)
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    await lifecycle.close()
+
+    assert events.count("temp:cleanup") == 1
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_temp_profile_cleanup_failure_is_named_without_failing_close(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Profile hygiene stays best-effort: a failing cleanup is logged with its
+    # reason but never flips an otherwise successful close into FAILED.
+    import logging
+
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = _RecordingProcessManager(_SelfExitedProcess(), events)
+    browser._temp_directory_manager = _RecordingTempDirectoryManager(
+        events, cleanup_error=PermissionError("locked")
+    )
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+
+    with caplog.at_level(logging.WARNING):
+        await lifecycle.close()
+
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+    assert any(
+        "temporary profile cleanup failed" in record.getMessage()
+        and "PermissionError" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_self_exited_browser_process_leaves_no_real_profile_directory(
+    tmp_path: Path,
+) -> None:
+    # Issue #3 evidence harness: a real OS process that crashes on its own and
+    # a real profile tree on disk. Before the fix the directory survived close().
+    pytest.importorskip("pydoll.browser.managers")
+    from pydoll.browser.managers import TempDirectoryManager
+
+    process = subprocess.Popen(
+        [sys.executable, "-c", "raise SystemExit(3)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 10
+    while process.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert process.poll() == 3
+
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    browser._browser_process_manager = _RecordingProcessManager(process, events)
+    profile_directory = tmp_path / f"{lifecycle_module.PYDOLL_TEMP_PROFILE_PREFIX}fixture01"
+    profile_directory.mkdir()
+    manager = TempDirectoryManager(
+        temp_dir_factory=lambda: _TrackedProfileDirectory(str(profile_directory))
+    )
+    tracked = manager.create_temp_dir()
+    (Path(tracked.name) / "Default").mkdir()
+    (Path(tracked.name) / "Default" / "Preferences").write_text("{}", encoding="utf-8")
+    (Path(tracked.name) / "BrowserMetrics").mkdir()
+    files_before = sorted(path.name for path in Path(tracked.name).rglob("*") if path.is_file())
+    assert files_before == ["Preferences"]
+    browser._temp_directory_manager = manager
+
+    lifecycle = _lifecycle(browser)
+    await lifecycle.start()
+    await lifecycle.close()
+
+    # The vendor manager performs the deletion silently; the evidence is the
+    # filesystem itself (before: 1 file inside the profile tree, after: gone).
+    assert lifecycle.phase is PydollChromiumPhase.CLOSED
+    assert not Path(tracked.name).exists()
+
+
+def test_sweep_reclaims_only_stale_app_owned_profile_directories(tmp_path: Path) -> None:
+    prefix = lifecycle_module.PYDOLL_TEMP_PROFILE_PREFIX
+    stale = tmp_path / f"{prefix}stale0001"
+    stale.mkdir()
+    (stale / "Default").mkdir()
+    dead_owner = tmp_path / f"{prefix}dead0001"
+    dead_owner.mkdir()
+    (dead_owner / "SingletonLock").symlink_to("fixturehost-4294967")
+    live_owner = tmp_path / f"{prefix}live0001"
+    live_owner.mkdir()
+    (live_owner / "SingletonLock").symlink_to("fixturehost-4242")
+    young = tmp_path / f"{prefix}young001"
+    young.mkdir()
+    foreign = tmp_path / "tmpForeign01"
+    foreign.mkdir()
+    link_target = tmp_path / "link-target"
+    link_target.mkdir()
+    prefixed_link = tmp_path / f"{prefix}link0001"
+    prefixed_link.symlink_to(link_target)
+
+    proc_root = tmp_path / "proc"
+    proc_root.mkdir()
+    (proc_root / "4242").mkdir()
+
+    now = time.time()
+    os.utime(stale, (now - 90_000, now - 90_000))
+    os.utime(dead_owner, (now - 600, now - 600))
+    os.utime(live_owner, (now - 600, now - 600))
+
+    reclaimed = lifecycle_module.reclaim_stale_pydoll_temp_profiles(
+        temp_root=tmp_path,
+        proc_root=proc_root,
+        min_age_seconds=300,
+        ownerless_age_seconds=86_400,
+    )
+
+    assert reclaimed == 2
+    assert not stale.exists()
+    assert not dead_owner.exists()
+    assert young.exists()
+    assert live_owner.exists()
+    assert foreign.exists()
+    assert link_target.exists()
+    assert prefixed_link.is_symlink()
+
+
+def test_sweep_requires_ownerless_age_when_liveness_is_indeterminate(tmp_path: Path) -> None:
+    # Without a /proc-style view (non-Linux hosts) ownership cannot be proven
+    # dead, so only very old directories may be reclaimed.
+    owned = tmp_path / f"{lifecycle_module.PYDOLL_TEMP_PROFILE_PREFIX}older01"
+    owned.mkdir()
+    os.utime(owned, (time.time() - 3600, time.time() - 3600))
+
+    reclaimed = lifecycle_module.reclaim_stale_pydoll_temp_profiles(
+        temp_root=tmp_path,
+        proc_root=tmp_path / "no-such-proc",
+        min_age_seconds=300,
+        ownerless_age_seconds=86_400,
+    )
+
+    assert reclaimed == 0
+    assert owned.exists()
+
+
+def test_startup_sweep_runs_once_per_process_and_never_blocks_launch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    calls: list[str] = []
+
+    def fake_sweep(**_kwargs: object) -> int:
+        calls.append("sweep")
+        return 0
+
+    monkeypatch.setattr(lifecycle_module, "reclaim_stale_pydoll_temp_profiles", fake_sweep)
+    monkeypatch.setattr(lifecycle_module, "_stale_temp_profile_sweep_done", False)
+    runtime = lifecycle_module._load_pydoll_runtime()
+    lifecycle_module._load_pydoll_runtime()
+    assert calls == ["sweep"]
+    assert runtime.browser_factory is not None
+
+    def exploding_sweep(**_kwargs: object) -> int:
+        raise OSError("tmp unavailable")
+
+    monkeypatch.setattr(lifecycle_module, "reclaim_stale_pydoll_temp_profiles", exploding_sweep)
+    monkeypatch.setattr(lifecycle_module, "_stale_temp_profile_sweep_done", False)
+    recovered = lifecycle_module._load_pydoll_runtime()
+    assert recovered.browser_factory is not None
+
+
+def test_runtime_factory_gives_ephemeral_profiles_an_app_owned_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    # Keep this construction hermetic: the once-per-process sweep must not run
+    # against the real temp root from an unrelated unit test.
+    monkeypatch.setattr(lifecycle_module, "_stale_temp_profile_sweep_done", True)
+    runtime = lifecycle_module._load_pydoll_runtime()
+    browser = runtime.browser_factory(options=runtime.options_factory())
+    temp_manager = getattr(browser, "_temp_directory_manager")
+    created = temp_manager.create_temp_dir()
+    try:
+        assert Path(created.name).name.startswith(lifecycle_module.PYDOLL_TEMP_PROFILE_PREFIX)
+    finally:
+        temp_manager.cleanup()

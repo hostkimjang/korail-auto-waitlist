@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 import socket
 import subprocess
+import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -27,6 +30,16 @@ DEDICATED_PROFILE_SINGLETON_NAMES = (
     "SingletonSocket",
     "SingletonCookie",
 )
+# Ephemeral profiles get this app-owned prefix instead of tempfile's bare "tmp"
+# so leftovers of hard-killed process generations are unambiguously reclaimable
+# at the next startup without touching foreign /tmp entries (GitHub issue #3).
+PYDOLL_TEMP_PROFILE_PREFIX = "railwait-korail-browser-"
+# Younger than the floor a directory may belong to a sibling process that just
+# started (Chrome has not written SingletonLock yet); never reclaimed.
+STALE_TEMP_PROFILE_MIN_AGE_SECONDS = 300.0
+# Without a provable owner (no /proc view, missing SingletonLock) only profiles
+# older than this conservative age are treated as abandoned.
+STALE_TEMP_PROFILE_OWNERLESS_AGE_SECONDS = 86_400.0
 
 
 class PydollBrowserProfileMode(StrEnum):
@@ -217,9 +230,12 @@ def chromium_launch_argv_text(command: list[str]) -> str:
 
 
 def _load_pydoll_runtime() -> PydollChromiumRuntime:
+    # Startup hygiene first: reclaim temp profiles that hard-killed process
+    # generations abandoned before this process launches any Chromium (issue #3).
+    _sweep_stale_temp_profiles_once()
     try:
         from pydoll.browser import Chrome
-        from pydoll.browser.managers import BrowserProcessManager
+        from pydoll.browser.managers import BrowserProcessManager, TempDirectoryManager
         from pydoll.browser.options import ChromiumOptions
     except ImportError as error:
         raise BrowserSourceUnavailable("browser_import") from error
@@ -246,12 +262,137 @@ def _load_pydoll_runtime() -> PydollChromiumRuntime:
         # The pinned Chrome constructor does not expose the base-class manager
         # argument. Replace its unused manager before starting this instance.
         browser._browser_process_manager = BrowserProcessManager(process_creator=create_process)
+        # The pinned Chrome constructor hides the temp-directory manager too.
+        # Ephemeral profiles get an app-owned prefix so leftovers of hard-killed
+        # process generations are unambiguously reclaimable at startup (issue #3).
+        browser._temp_directory_manager = TempDirectoryManager(
+            temp_dir_factory=_prefixed_temp_directory
+        )
         return cast(_PydollBrowser, browser)
 
     return PydollChromiumRuntime(
         browser_factory=create_browser,
         options_factory=cast(Callable[[], _ChromiumOptions], ChromiumOptions),
     )
+
+
+def _prefixed_temp_directory() -> tempfile.TemporaryDirectory[str]:
+    """Create one app-named ephemeral profile directory (issue #3 hygiene)."""
+    return tempfile.TemporaryDirectory(prefix=PYDOLL_TEMP_PROFILE_PREFIX)
+
+
+def _singleton_lock_owner_pid(profile: Path) -> int | None:
+    """Read Chrome's ``SingletonLock`` ``hostname-pid`` symlink when present."""
+    try:
+        target = os.readlink(profile / "SingletonLock")
+    except OSError:
+        return None
+    _, separator, pid_text = target.rpartition("-")
+    if not separator or not pid_text.isascii() or not pid_text.isdigit():
+        return None
+    return int(pid_text)
+
+
+def _profile_owner_alive(profile: Path, *, proc_root: Path) -> bool | None:
+    """True when the locking PID exists, False when absent, None when unknown.
+
+    ``None`` means undetermined (no lock file, or no /proc-style view such as a
+    non-Linux host); callers must treat it as the safe direction and fall back
+    to the age threshold instead of deleting. A recycled PID that happens to
+    exist reads as alive and only delays reclamation, which stays conservative.
+    """
+    pid = _singleton_lock_owner_pid(profile)
+    if pid is None or not proc_root.is_dir():
+        return None
+    return (proc_root / str(pid)).exists()
+
+
+def reclaim_stale_pydoll_temp_profiles(
+    *,
+    temp_root: Path | None = None,
+    proc_root: Path | None = None,
+    min_age_seconds: float = STALE_TEMP_PROFILE_MIN_AGE_SECONDS,
+    ownerless_age_seconds: float = STALE_TEMP_PROFILE_OWNERLESS_AGE_SECONDS,
+    event_logger: logging.Logger = logger,
+) -> int:
+    """Delete temp profiles abandoned by dead process generations, nothing else.
+
+    Guards (GitHub issue #3): only real (non-symlink) direct children of the
+    temp root whose names start with :data:`PYDOLL_TEMP_PROFILE_PREFIX`, older
+    than ``min_age_seconds``, and either provably owner-less (their
+    ``SingletonLock`` PID is absent from ``proc_root``) or, when ownership
+    cannot be determined, older than ``ownerless_age_seconds``.
+    """
+    root = Path(temp_root) if temp_root is not None else Path(tempfile.gettempdir())
+    process_root = Path(proc_root) if proc_root is not None else Path("/proc")
+    now = time.time()
+    try:
+        candidates = sorted(root.iterdir())
+    except OSError as error:
+        event_logger.warning(
+            "KORAIL Pydoll event=stale_temp_profile_sweep_skipped reason=%s",
+            type(error).__name__,
+        )
+        return 0
+    reclaimed = 0
+    for candidate in candidates:
+        if not candidate.name.startswith(PYDOLL_TEMP_PROFILE_PREFIX):
+            continue
+        if candidate.is_symlink() or not candidate.is_dir():
+            continue
+        try:
+            age_seconds = now - candidate.stat().st_mtime
+        except OSError:
+            continue
+        if age_seconds < min_age_seconds:
+            continue
+        owner_alive = _profile_owner_alive(candidate, proc_root=process_root)
+        if owner_alive:
+            continue
+        if owner_alive is None and age_seconds < ownerless_age_seconds:
+            continue
+        owner_state = "dead" if owner_alive is False else "unknown"
+        try:
+            shutil.rmtree(candidate)
+        except OSError as error:
+            event_logger.warning(
+                "KORAIL Pydoll event=stale_temp_profile_reclaim_failed name=%s reason=%s",
+                candidate.name,
+                type(error).__name__,
+            )
+            continue
+        reclaimed += 1
+        event_logger.info(
+            "KORAIL Pydoll event=stale_temp_profile_reclaimed name=%s age_seconds=%.0f owner=%s",
+            candidate.name,
+            age_seconds,
+            owner_state,
+        )
+    return reclaimed
+
+
+_stale_temp_profile_sweep_done = False
+
+
+def _sweep_stale_temp_profiles_once() -> None:
+    """Run startup reclamation once per process; never block a browser launch."""
+    global _stale_temp_profile_sweep_done
+    if _stale_temp_profile_sweep_done:
+        return
+    _stale_temp_profile_sweep_done = True
+    try:
+        reclaimed = reclaim_stale_pydoll_temp_profiles()
+    except Exception as error:  # noqa: BLE001 -- hygiene must never gate launching.
+        logger.warning(
+            "KORAIL Pydoll event=stale_temp_profile_sweep_failed reason=%s",
+            type(error).__name__,
+        )
+        return
+    if reclaimed:
+        logger.info(
+            "KORAIL Pydoll event=stale_temp_profile_sweep_completed reclaimed=%d",
+            reclaimed,
+        )
 
 
 def _load_response_received_event() -> object:
@@ -614,25 +755,47 @@ class PydollChromiumLifecycle:
     async def _stop_owned_process_if_running(self, browser: _PydollBrowser) -> bool:
         # Pydoll 2.23.1 __aexit__ skips stop() when CDP ping fails, even if its
         # owned Chrome process is still alive. Its close() only closes the socket.
+        # The ephemeral user-data-dir is reclaimed inside stop() only, so every
+        # exit below -- already-dead process, raising stop, surviving process, or
+        # missing handle -- must still clean the profile (GitHub issue #3: /tmp
+        # grew until the container's tmp limit evicted the adapter).
         manager = getattr(browser, "_browser_process_manager", None)
         process = getattr(manager, "_process", None)
         poll = getattr(process, "poll", None)
         stop = getattr(manager, "stop_process", None)
-        if not callable(poll) or not callable(stop) or poll() is not None:
-            return True
-        self._event_logger.warning("KORAIL Pydoll event=browser_process_cleanup_fallback")
         try:
-            await finish_owned_cleanup(asyncio.to_thread(stop))
-            if poll() is None:
-                raise RuntimeError("owned browser process survived cleanup")
-            temp_manager = getattr(browser, "_temp_directory_manager", None)
-            cleanup = getattr(temp_manager, "cleanup", None)
-            if callable(cleanup):
-                await finish_owned_cleanup(asyncio.to_thread(cleanup))
-        except Exception:  # noqa: BLE001 -- optional backend exceptions are not stable.
-            self._event_logger.warning("KORAIL Pydoll browser process cleanup failed")
+            if callable(poll) and callable(stop) and poll() is None:
+                self._event_logger.warning("KORAIL Pydoll event=browser_process_cleanup_fallback")
+                await finish_owned_cleanup(asyncio.to_thread(stop))
+                if poll() is None:
+                    raise RuntimeError("owned browser process survived cleanup")
+            return True
+        except Exception as error:  # noqa: BLE001 -- optional backend exceptions are not stable.
+            # Name the failure: the old generic line left operators no way to
+            # see why a profile leaked (issue #3 evidence gap).
+            self._event_logger.warning(
+                "KORAIL Pydoll browser process cleanup failed reason=%s detail=%s",
+                type(error).__name__,
+                sanitize_log_text(error),
+            )
             return False
-        return True
+        finally:
+            await self._cleanup_owned_temp_directory(browser)
+
+    async def _cleanup_owned_temp_directory(self, browser: _PydollBrowser) -> None:
+        """Reclaim the owned ephemeral profile; never flips the close outcome."""
+        temp_manager = getattr(browser, "_temp_directory_manager", None)
+        cleanup = getattr(temp_manager, "cleanup", None)
+        if not callable(cleanup):
+            return
+        try:
+            await finish_owned_cleanup(asyncio.to_thread(cleanup))
+        except Exception as error:  # noqa: BLE001 -- optional backend exceptions are not stable.
+            self._event_logger.warning(
+                "KORAIL Pydoll temporary profile cleanup failed reason=%s detail=%s",
+                type(error).__name__,
+                sanitize_log_text(error),
+            )
 
     def _promote_compat_binding_if_ready(self) -> None:
         if (

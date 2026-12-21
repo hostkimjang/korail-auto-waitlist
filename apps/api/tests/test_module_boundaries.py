@@ -12115,13 +12115,22 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         "cleanup_pydoll_tab_listener",
         "PydollChromiumLifecycle",
         "probe_pydoll_chromium",
+        # Issue #3 hygiene: app-owned ephemeral profile prefix + startup reclamation.
+        "_prefixed_temp_directory",
+        "_singleton_lock_owner_pid",
+        "_profile_owner_alive",
+        "reclaim_stale_pydoll_temp_profiles",
+        "_sweep_stale_temp_profiles_once",
     }
     assert imports == {
         ("asyncio", None),
         ("logging", None),
         ("os", None),
+        ("shutil", None),
         ("socket", None),
         ("subprocess", None),
+        ("tempfile", None),
+        ("time", None),
     }
     assert imports_from == {
         ("__future__", 0, "annotations", None),

@@ -1296,7 +1296,14 @@ navigation과 network listener를 만들지 않고 같은 options·browser start
 재사용 direct 검색은 기존 tab에서 capture를 시작했더라도 fresh tab 교체 직후 새 network-log 길이로 capture
 offset을 다시 잡은 다음 한 번만 navigation하므로 이전 tab의 offset으로 첫 business request를 건너뛰지 않습니다.
 
-프로필 기본값은 Pydoll이 소유하고 종료 시 정리하는 임시 `user-data-dir`입니다. `dedicated_auto`와
+프로필 기본값은 Pydoll이 소유하는 임시 `user-data-dir`이고, 그 정리는 모든 close 경로에서 앱이 보장합니다.
+Pydoll 2.23.1의 `__aexit__`은 CDP ping이 실패하면 `stop()`을 건너뛰고 임시 프로필 회수는 `stop()` 안에만
+있기 때문에, Chrome이 먼저 종료했거나 stop이 예외·시간 초과로 실패하거나 프로세스 핸들이 없어도
+lifecycle fallback이 프로필 삭제로 마칩니다(GitHub 이슈 #3: 미정리 프로필이 컨테이너 `/tmp` 한도를 채워
+adapter가 반복 eviction되던 결함). 임시 프로필 디렉터리에는 앱 전용 `railwait-korail-browser-` 접두사를
+붙이고, 어댑터 시작 시에는 이 접두사의 5분 이상 지난 디렉터리 중에서만 잔여물을 회수합니다(소유자
+`SingletonLock`의 PID가 없으면 즉시, 불명이면 24시간이 지난 것만 삭제하고 PID가 살아 있으면 보존).
+`dedicated_auto`와
 `dedicated_manual`은 같은 앱 전용 영속 profile 경계를 사용합니다. `chromium_lifecycle.py`가 절대 경로,
 전용 marker, symlink 부재, 읽기·쓰기 권한과 Linux의 `0700` 경계를 확인한 뒤 `--user-data-dir`을 추가합니다.
 일회성 bootstrap은 브라우저를 실행하지 않고 named volume과 marker를 초기화합니다. runtime entrypoint가

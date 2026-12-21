@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -316,11 +316,13 @@ def _paced_manager(
     factory,
     first_replay_min_age_seconds: float,
     min_call_interval_seconds: float,
+    reuse_ttl_seconds: float = 60.0,
+    reuse_max_searches: int = 3,
 ) -> PydollHttpReplayManager:
     return PydollHttpReplayManager(
         timeout_seconds=25,
-        reuse_ttl_seconds=60,
-        reuse_max_searches=3,
+        reuse_ttl_seconds=reuse_ttl_seconds,
+        reuse_max_searches=reuse_max_searches,
         route_cache_size=4,
         monotonic=clock,
         client_factory=factory,
@@ -433,4 +435,172 @@ async def test_replay_pacing_guards_disabled_preserve_immediate_reuse() -> None:
     assert await manager.try_search(request) == _result(request)
     clock.advance(1.0)
     assert await manager.try_search(request) == _result(request)
+    assert len(replay.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_reinstall_preserves_the_anchor_so_replay_survives_continuous_queries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # t_353ee16f(12-21, t_1da64f8d 보고서 §4 제안 A): 프로덕션 데스스크루 재현 — 관측
+    # 루프가 공식 조회를 반복할 때마다 리스가 새 앵커로 재설치되어 첫 리플레이 연령
+    # 가드(기본 30초)가 영구 미달이던 구조(24.4시간 관측 리플레이 성공 0건). 유효한
+    # 기존 리스가 있는 재설치는 원 캡처 시각 앵커와 사용 회수를 보존해야 한다.
+    request = _request()
+    clock = _MutableClock()
+
+    class _TimestampedReplay(_ReplayClient):
+        def __init__(self) -> None:
+            super().__init__(_result(request))
+            self.moments: list[float] = []
+
+        async def search(self, request: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+            self.moments.append(clock.now)
+            return await super().search(request)
+
+    replay = _TimestampedReplay()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+        reuse_ttl_seconds=300.0,
+        reuse_max_searches=100,
+    )
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_pydoll_http_replay")
+    start = clock.now
+
+    for _ in range(5):  # 원 앵커 연령 30초 미만: 리플레이는 아직 발화하면 안 된다.
+        session: KorailHttpReplayCaptureSession = _CaptureSession()
+        await _install_lease(manager, session, request, created_at=clock.now)
+        await manager.try_search(request)
+        clock.advance(7.0)
+    assert replay.requests == []
+
+    for _ in range(55):  # 관측 주기 약 7초의 연속 공식 조회 루프.
+        session: KorailHttpReplayCaptureSession = _CaptureSession()
+        await _install_lease(manager, session, request, created_at=clock.now)
+        await manager.try_search(request)
+        clock.advance(7.0)
+
+    # 원 캡처 세대 앵커 기준 30초가 지난 뒤부터 리플레이가 재개되고 보존 마커가 남는다.
+    assert len(replay.requests) >= 5
+    assert all(moment - start >= 30.0 for moment in replay.moments)
+    assert "event=lease_anchor_preserved" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_reinstall_over_a_valid_lease_preserves_its_remaining_replay_budget(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 사용잔량 보존 계약: 유효 리스 위 재설치는 이전 리스의 사용 회수를 이어받아
+    # 잔여 예산이 재설치마다 초기화되지 않는다. 한계 도달 시 기존대로 search_limit로
+    # 퇴역한다(예산 갱신으로 무한 재사용 방지). 전달된 새 세션 카운트는 보존을 덮어쓰지 않는다.
+    request = _request()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+        reuse_ttl_seconds=300.0,
+        reuse_max_searches=3,
+    )
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_pydoll_http_replay")
+    await _install_lease(manager, _CaptureSession(), request, created_at=clock.now)
+
+    clock.advance(30.0)
+    assert await manager.try_search(request) == _result(request)  # 사용 1회.
+    clock.advance(10.0)
+    assert await manager.try_search(request) == _result(request)  # 사용 2회.
+    clock.advance(5.0)
+
+    # 공식 조회가 다시 성공해 재설치를 시도한다 — 세션 카운트(7)는 전달되지만
+    # 유효 리스의 잔여 예산(한계 3 중 2 사용)과 원 앵커를 보존해야 한다.
+    session: KorailHttpReplayCaptureSession = _CaptureSession()
+    assert await manager.begin_capture(session) is True
+    assert (
+        await manager.install_capture(
+            session=session,
+            request=request,
+            created_at=clock.now,
+            searches_started=7,
+        )
+        is True
+    )
+    lease = cast(Any, manager.active_leases[manager.route_key(request)])
+    assert lease.created_at == 1_000.0  # 원 캡처 시각 앵커 유지.
+    assert lease.searches_started == 2  # 잔여 예산 보존(전달 세션 카운트 아님).
+
+    clock.advance(10.0)
+    assert await manager.try_search(request) == _result(request)  # 마지막 잔여 예산 사용.
+    clock.advance(5.0)
+    assert await manager.try_search(request) is None  # 한계 도달 → search_limit 퇴역.
+    assert "reason=search_limit" in caplog.text
+    assert manager.active_leases == {}
+
+
+@pytest.mark.asyncio
+async def test_reinstall_over_an_expired_lease_starts_a_fresh_generation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # TTL 경계 가드: 앵커 보존은 '유효' 리스 한정이다. 만료된 리스 위 재설치는 원
+    # 앵커를 물려받지 않고 새 세대를 시작하며, 새 세대는 설치 시각부터 연령 가드를
+    # 다시 통과한 뒤 리플레이한다(기존 TTL 수명 계약 불변).
+    request = _request()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+    )
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_pydoll_http_replay")
+    await _install_lease(manager, _CaptureSession(), request, created_at=clock.now)
+
+    clock.advance(70.0)  # reuse_ttl_seconds=60 초과 — 이전 세대는 만료 상태.
+    await _install_lease(manager, _CaptureSession(), request, created_at=clock.now)
+    lease = cast(Any, manager.active_leases[manager.route_key(request)])
+    assert lease.created_at == clock.now  # 보존 대신 새 설치 시각으로 갱신.
+    assert "event=lease_anchor_preserved" not in caplog.text
+
+    clock.advance(30.0)
+    assert await manager.try_search(request) == _result(request)
+
+
+@pytest.mark.asyncio
+async def test_reinstall_over_a_valid_lease_keeps_the_minimum_call_interval_anchor(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 형태 B 보호 연속성: 재설치는 직전 리플레이 시각 앵커(last_call_at)까지 보존해야
+    # 재설치 직후 조회가 최소 간격(10초) 가드를 우회하지 않는다. 페이싱 사유도
+    # call_interval 이어야 하며, 신설시로 보이면 first_replay_too_early로 위장된다.
+    request = _request()
+    replay = _ReplayClient(_result(request))
+    clock = _MutableClock()
+    manager = _paced_manager(
+        clock=clock,
+        factory=lambda *_args, **_kwargs: replay,
+        first_replay_min_age_seconds=30.0,
+        min_call_interval_seconds=10.0,
+        reuse_ttl_seconds=300.0,
+        reuse_max_searches=100,
+    )
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_pydoll_http_replay")
+    await _install_lease(manager, _CaptureSession(), request, created_at=clock.now)
+    clock.advance(30.0)
+    assert await manager.try_search(request) == _result(request)  # 첫 리플레이.
+    clock.advance(5.0)
+    # 유효 리스 위 재설치(관측 루프의 공식 조회 성공).
+    await _install_lease(manager, _CaptureSession(), request, created_at=clock.now)
+
+    clock.advance(2.0)
+    assert await manager.try_search(request) is None  # 직전 호출 7초 — 간격 미달.
+    assert len(replay.requests) == 1
+    assert "reason=call_interval" in caplog.text
+
+    clock.advance(8.0)
+    assert await manager.try_search(request) == _result(request)  # 간격 15초 — 통과.
     assert len(replay.requests) == 2

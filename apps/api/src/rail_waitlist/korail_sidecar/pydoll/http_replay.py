@@ -320,18 +320,44 @@ class PydollHttpReplayManager:
         except Exception:  # noqa: BLE001 -- optional replay setup must not hide UI results.
             self._logger.warning("KORAIL HTTP replay capture unavailable stage=client_init")
             return False
+        # t_353ee16f(12-21, t_1da64f8d 보고서 §4 제안 A): 리스 앵커 의미 수정 — 관측
+        # 루프가 공식 조회를 반복할 때마다 리스를 새 앵커로 재설치하면 첫 리플레이
+        # 연령 가드(운영 기본 30초)가 영구 미달되어 리플레이 패스치가 사멸하던 구조
+        # 결함(24.4시간 성공 0건). 유효한 기존 리스(TTL·사용 잔여 모두 남은, 퇴역
+        # 조건 미해당)가 있으면 재설치가 원 캡처 시각 앵커(created_at)와 페이싱
+        # 상태·사용 회수를 보존한다 — 캡처 자료는 방금 끝난 공식 조회 것으로 갱신하
+        # 고, TTL/연령/간격/한계 가드는 원 캡처 세대 기준으로 계속 평가한다.
+        prior = self._active_leases.get(route_key)
+        preserved: _ActiveHttpReplayLease | None = None
+        if (
+            prior is not None
+            and self._monotonic() - prior.created_at < self._reuse_ttl_seconds
+            and prior.searches_started < self._reuse_max_searches
+        ):
+            preserved = prior
         await self.discard(route_key)
         self._active_leases[route_key] = _ActiveHttpReplayLease(
             client=client,
             lease_id=lease_id,
             origin=request.origin,
             destination=request.destination,
-            created_at=created_at,
+            created_at=preserved.created_at if preserved is not None else created_at,
             captured_request_count=plan.captured_request_count,
-            searches_started=searches_started,
-            last_call_at=created_at,
+            searches_started=(
+                preserved.searches_started if preserved is not None else searches_started
+            ),
+            replay_calls=preserved.replay_calls if preserved is not None else 0,
+            last_call_at=preserved.last_call_at if preserved is not None else created_at,
         )
         self._active_leases.move_to_end(route_key)
+        if preserved is not None:
+            self._logger.info(
+                "KORAIL HTTP replay event=lease_anchor_preserved anchor_age_seconds=%g "
+                "replay_calls=%d searches_started=%d",
+                self._monotonic() - preserved.created_at,
+                preserved.replay_calls,
+                preserved.searches_started,
+            )
         return True
 
     async def finalize_install(self, request: BrowserSeatSearchRequest) -> None:

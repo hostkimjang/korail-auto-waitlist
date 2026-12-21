@@ -221,10 +221,13 @@ async def test_install_source_projects_only_public_hints_in_chromium() -> None:
             assert len(requests) == 6
             value = await page.evaluate(dynpath.DYNAPATH_INSTALL_PROBE_SOURCE)
             assert len(requests) == 6
-            assert value["siteAssets"] == {
-                "main": ["aabbccdd"],
-                "agent": ["y1bb", "41p", "other"],
-                "truncated": False,
-            }
+            # Resource-timing entries surface in completion order, which the
+            # concurrently fulfilled fixture leaves non-deterministic, so the
+            # agent list order is not part of the probe contract; the parser
+            # sorts hints downstream. Assert membership and multiplicity only.
+            assets = value["siteAssets"]
+            assert assets["truncated"] is False
+            assert assets["main"] == ["aabbccdd"]
+            assert sorted(assets["agent"]) == ["41p", "other", "y1bb"]
         finally:
             await browser.close()

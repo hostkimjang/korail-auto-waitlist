@@ -259,3 +259,7 @@ python3 scripts/login_anomaly_scan.py --query-day "$DAY_KST" "$@"
  된 범위이고, 문서 본문을 읽는 계약은 호스트에서 별도 확인한다.
 
 세부 근거는 카드 t_787986bb 코멘트에 있다.
+
+## 관련 문서
+
+- [코레일 조회 제한 에피소드 감시](QUERY_RESTRICTION_MONITORING.md): 조회 제한의 시작·지속·복구를 따로 보고한다.

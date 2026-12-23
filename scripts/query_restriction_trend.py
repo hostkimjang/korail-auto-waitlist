@@ -49,8 +49,12 @@
     TREND_TRIGGERS <토큰>=<건수> …    (제한>0일 때만; 알려진 종류 순, other 끝)
     TREND_DAY date=… restricted=… success=… total=… rate_pct=… ratio_x=…
         warn=yes|no partial=yes|no
-    TREND_EPISODE status=… first=… last=… recovered_at=… restricted=… success=…
+    TREND_EPISODE status=… first=… last=… <복구 필드> restricted=… success=…
         total=… rate_pct=… ratio_x=… warn=yes|no triggers=…  (found일 때만)
+        복구 필드: 복구 완료면 recovered_at=<KST ISO>, 진행 중(미복구)이면
+        elapsed_min=<창 개시 이후 경과 분>다 — 진행 중 행은 recovered_at='-'
+        자리표시자를 내보내지 않는다(카드 t_0ef714e6, t_32db4c06 §4: 일일 점검
+        보고 행의 'RECOVERED(없음) 100.000%' 오독 차단).
     SUMMARY focus_date=… focus_total=… focus_rate_pct=… focus_ratio_x=…
         verdict=… reason=…
     VERDICT=OK|WARN|NO_DATA
@@ -184,6 +188,7 @@ class EpisodeWindow:
     stats: WindowStats
     status: str
     recovered_at: datetime | None
+    started_at: datetime  # 에피소드 창 시작 경계(episode_first 또는 마지막 제한 시각)
 
 
 @dataclass
@@ -356,7 +361,12 @@ def load_episode_window(
     )
     recovered_at = _scan._parse_iso(entry.get("resolved_at"))
     return (
-        EpisodeWindow(stats=stats, status=status, recovered_at=recovered_at),
+        EpisodeWindow(
+            stats=stats,
+            status=status,
+            recovered_at=recovered_at,
+            started_at=start,
+        ),
         EPISODE_SOURCE_FOUND,
         None,
     )
@@ -416,15 +426,38 @@ def _day_line(agg: DayAgg, cfg: ThresholdConfig, partial: bool) -> str:
     )
 
 
-def _episode_line(episode: EpisodeWindow, cfg: ThresholdConfig) -> str:
+def _episode_is_open(episode: EpisodeWindow) -> bool:
+    """에피소드가 진행 중(미복구)인지 — 복구 필드 어휘 결정의 단일 소스.
+
+    복구 시각이 없고 상태도 닫힘(RECOVERED/STALE_CLOSED)이 아니면 진행 중으로
+    본다. 알 수 없는 상태는 진행 측으로 강등한다(오독 방향 안전측).
+    """
+
+    return episode.recovered_at is None and episode.status not in _scan.CLOSED_STATUSES
+
+
+def _elapsed_minutes(started_at: datetime, now: datetime) -> int:
+    """에피소드 창 시작~기준시각 경과 분(내림; 시계 어긋남은 0으로 클램프)."""
+
+    return max(0, int((now - started_at).total_seconds() // 60))
+
+
+def _episode_line(episode: EpisodeWindow, cfg: ThresholdConfig, *, now: datetime) -> str:
     stats = episode.stats
     triggers = ",".join(token for token, _count in stats.triggers) or MISSING
+    if _episode_is_open(episode):
+        # 진행 중 에피소드: recovered_at 자리표시자('-')를 내보내지 않는다 —
+        # 일일 점검 보고 행에서 'RECOVERED(없음)'으로 오독됐다(카드 t_0ef714e6,
+        # t_32db4c06 §4). 대신 창 개시 이후 경과 분을 싣는다.
+        recovery_part = f"elapsed_min={_elapsed_minutes(episode.started_at, now)}"
+    else:
+        recovery_part = f"recovered_at={_fmt_iso(episode.recovered_at)}"
     return (
         "TREND_EPISODE "
         f"status={episode.status} "
         f"first={_fmt_iso(stats.first_restricted)} "
         f"last={_fmt_iso(stats.last_restricted)} "
-        f"recovered_at={_fmt_iso(episode.recovered_at)} "
+        f"{recovery_part} "
         f"restricted={stats.restricted} "
         f"success={stats.success} "
         f"total={stats.total} "
@@ -516,7 +549,7 @@ def build_report(
             }
         )
     if episode is not None:
-        lines.append(_episode_line(episode, cfg))
+        lines.append(_episode_line(episode, cfg, now=now))
     focus_total = daily.total if daily is not None else 0
     summary = (
         "SUMMARY "
@@ -538,6 +571,11 @@ def build_report(
             "first": _iso_or_none(stats.first_restricted),
             "last": _iso_or_none(stats.last_restricted),
             "recovered_at": _iso_or_none(episode.recovered_at),
+            # 텍스트 모드와 같은 어휘 — 진행 중 에피소드는 elapsed_min(정수 분)을
+            # 싣고 recovered_at은 None으로 둔다(카드 t_0ef714e6).
+            "elapsed_min": _elapsed_minutes(episode.started_at, now)
+            if _episode_is_open(episode)
+            else None,
             "restricted": stats.restricted,
             "success": stats.success,
             "total": stats.total,

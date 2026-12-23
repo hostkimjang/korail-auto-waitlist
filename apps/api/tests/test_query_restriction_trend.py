@@ -13,6 +13,10 @@
 - 최소 표본(기본 20건) 미만 창은 WARN을 부여하지 않는다(insufficient_sample).
 - 로그 보존(회전) 한계로 커버리지 밖 날짜는 행을 내지으며(NO_DATA), 불완전
   일간(경계일)은 ``partial=yes``로 가시화한다.
+- 에피소드 행 복구 필드는 상태 의존이다(카드 t_0ef714e6): 복구 완료면
+  ``recovered_at``, 진행 중(미복구)이면 ``elapsed_min``(창 개시 이후 경과 분)
+  이고 ``recovered_at`` 자리는 비운다 — '-' 자리표시자가 일일 점검 보고 행에서
+  'RECOVERED(없음)'으로 오독되는 모순(t_32db4c06 §4)을 막는다.
 - 읽기 전용: 상태 파일은 쓰지 않는다(바이트·mtime 불변 단언).
 
 네트워크·도커·실계정 로그인 없이 단위 테스트한다. 출력에는 비민감 토큰
@@ -551,7 +555,10 @@ def test_episode_window_open_counts_and_warn(script: ModuleType, tmp_path: Path)
     assert episode["total"] == "3"
     assert episode["rate_pct"] == "66.667"
     assert episode["warn"] == "yes"
-    assert episode["recovered_at"] == "-"
+    # 진행 중 에피소드: 복구 자리표시자('-') 대신 경과 분이다(카드 t_0ef714e6).
+    # 창 개시(15:00)~현재(16:00) = 60분.
+    assert "recovered_at" not in episode
+    assert episode["elapsed_min"] == "60"
     assert episode["triggers"] == "marker_code_8003"
     assert episode["first"] == kst(21, 15, 10).isoformat()
     assert episode["last"] == kst(21, 15, 20).isoformat()
@@ -614,6 +621,106 @@ def test_episode_recovered_isolates_verdict_from_quiet_focus_day(
     assert rows["2026-12-20"]["success"] == "2"
     assert rows["2026-12-21"]["restricted"] == "0"
     assert rows["2026-12-21"]["success"] == "2"
+
+
+def test_episode_line_open_episode_reports_elapsed_not_recovered(
+    script: ModuleType, tmp_path: Path
+) -> None:
+    """진행 중(미복구) 에피소드 행 전문 스냅샷 — 복구 자리표시자 대신 경과 분.
+
+    카드 t_0ef714e6(t_32db4c06 §4): 에피소드 창 개시 후 성공 0건이면 제한율이
+    정의상 100.000%로 고정되고, 구 계약의 ``recovered_at=-`` 병기가 일일 점검
+    보고 행에서 '에피소드 RECOVERED(없음) 100.000%'로 오독됐다. 진행 중 행은
+    복구 필드 자리에 창 개시 이후 경과 분(elapsed_min)을 싣는다. 판정·종료코드
+    (임계 0/11/30/40 계약)는 불변이다.
+    """
+
+    lines = [
+        restricted_line(kst(21, 15, 10), n=0),
+        restricted_line(kst(21, 15, 20), n=1),
+    ]
+    state = write_state(tmp_path, episode_first=utc_iso(kst(21, 14, 0)), last_status="OPEN")
+    log_path = write_log(tmp_path, lines)
+    common = ["--log-file", log_path, "--state-file", state, "--min-sample", "2"]
+
+    code, out, _err = run_trend(script, tmp_path, extra_argv=common)
+    assert code == 11
+    episode = episode_fields(out)
+    assert episode is not None
+    # 행 전체가 닫힌 계약이다 — 필드 집합·철자·순서를 통째로 고정한다.
+    assert episode == {
+        "status": "OPEN",
+        "first": kst(21, 15, 10).isoformat(),
+        "last": kst(21, 15, 20).isoformat(),
+        "elapsed_min": "120",  # 개시(14:00)~현재(16:00)
+        "restricted": "2",
+        "success": "0",
+        "total": "2",
+        "rate_pct": "100.000",
+        "ratio_x": "333.3",
+        "warn": "yes",
+        "triggers": "marker_code_8003",
+    }
+
+    # JSON 문서도 같은 어휘다 — 진행 중 에피소드는 elapsed_min(정수)이고
+    # recovered_at은 None이다('-' 자리표시자가 기계 가독 모드에도 없다).
+    code_json, out_json, _err_json = run_trend(script, tmp_path, extra_argv=[*common, "--json"])
+    assert code_json == 11
+    document = json.loads(out_json[0])
+    episode_json = document["trend"]["episode"]
+    assert episode_json is not None
+    assert episode_json["recovered_at"] is None
+    assert episode_json["elapsed_min"] == 120
+
+
+def test_episode_line_recovered_episode_keeps_recovered_at_snapshot(
+    script: ModuleType, tmp_path: Path
+) -> None:
+    """복구 완료 에피소드 행 전문 스냅샷 — 진행 중 어휘와 갈라진다(양쪽 고정).
+
+    카드 t_0ef714e6 완료 기준③: 진행 중/복구 완료 양쪽 출력 스냅샷이다. 복구
+    완료 행은 기존 계약(``recovered_at=<KST ISO>``) 그대로이고 elapsed_min을
+    싣지 않으며, 판정·종료코드도 불변이다.
+    """
+
+    lines = [
+        restricted_line(kst(20, 15, 10), n=0),
+        success_line(kst(20, 15, 35), n=1),
+    ]
+    state = write_state(
+        tmp_path,
+        episode_first=utc_iso(kst(20, 15, 0)),
+        last_status="RECOVERED",
+        resolved_at=utc_iso(kst(20, 15, 40)),
+    )
+    log_path = write_log(tmp_path, lines)
+    common = ["--log-file", log_path, "--state-file", state, "--min-sample", "2"]
+
+    code, out, _err = run_trend(script, tmp_path, extra_argv=common)
+    assert code == 11
+    episode = episode_fields(out)
+    assert episode is not None
+    assert episode == {
+        "status": "RECOVERED",
+        "first": kst(20, 15, 10).isoformat(),
+        "last": kst(20, 15, 10).isoformat(),  # 제한 관측 1건 — 첫/막이 동일
+        "recovered_at": kst(20, 15, 40).isoformat(),
+        "restricted": "1",
+        "success": "1",
+        "total": "2",
+        "rate_pct": "50.000",
+        "ratio_x": "166.7",
+        "warn": "yes",
+        "triggers": "marker_code_8003",
+    }
+
+    code_json, out_json, _err_json = run_trend(script, tmp_path, extra_argv=[*common, "--json"])
+    assert code_json == 11
+    document = json.loads(out_json[0])
+    episode_json = document["trend"]["episode"]
+    assert episode_json is not None
+    assert episode_json["recovered_at"] == kst(20, 15, 40).isoformat()
+    assert episode_json["elapsed_min"] is None
 
 
 def test_episode_state_missing_and_malformed_are_tolerated(

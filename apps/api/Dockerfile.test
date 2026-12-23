@@ -77,11 +77,14 @@ RUN uv sync --locked --no-dev --extra test --extra browser --no-editable --no-ca
     && chown -R pwuser:pwuser /ms-playwright
 
 # Contract tests for the standalone root scripts load them through parents[3]
-# (repo-root layout mirrored under /app), so bake the root scripts they
-# reference. Keep in sync with the allowlist in Dockerfile.test.dockerignore;
-# the korail-test-container.sh runner mounts the same files read-only.
-COPY scripts/daily_booking_check.py /app/scripts/daily_booking_check.py
-COPY scripts/login_anomaly_scan.py /app/scripts/login_anomaly_scan.py
+# (repo-root layout mirrored under /app). Bake the whole root scripts tree:
+# per-file COPY allowlists made each merged script+contract-test pair that
+# forgot a registry update fail the whole suite until the file was added by
+# hand (three occurrences: daily_booking_check.py, login_anomaly_scan.py,
+# query_restriction_scan.py plus query_restriction_trend.py). Keep in sync
+# with the allowlist in Dockerfile.test.dockerignore; the
+# korail-test-container.sh runner mounts the same tree read-only.
+COPY scripts/ /app/scripts/
 
 # Isolated no-sandbox launch wrapper, identical to the korail-browser-adapter-test
 # profile. Tests never reach real rail accounts: fixtures/mocks only and the

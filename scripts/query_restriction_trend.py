@@ -25,6 +25,13 @@
   파일에서 찾은 경우). 어느 창이든 제한율 ≥ 베이스라인×배율(기본 5배=1.500%)
   이고 창 합계가 최소 표본(기본 20건) 이상이면 WARN(exit 11). 최소 표본
   미만 창은 WARN을 부여하지 않는다(작은 분모 오탐 방지).
+- 에피소드 행 상태 마커(카드 t_dc0a3a80): ``state=open|closed``·
+  ``recovered=yes|no``를 항상 싣는다. 진행 중(OPEN) 에피소드는 점검 보고 행
+  에서 ``OPEN``·미복구로 전사해야 하며(크론 프롬프트 행 예시 갱신은 후속
+  사항), 성공 0 창은 제한율이 정의상 100.000%로 고정돼 측정값처럼 오인되므로
+  수치 비율·배율 대신 ``sample=표본없음(창내성공0)`` 마커를 싣는다. WARN
+  판정은 원시 비율 그대로이고 복구 사례 행 형식(RECOVERED·복구 시각·수치
+  비율)은 불변이다.
 - 종료코드: ``0`` OK/NO_DATA / ``11`` WARN / ``30`` 설정 오류 / ``40`` 원천
   오류(query_restriction_scan.py 관례 준용).
 - 판정 reason 닫힌 어휘(테스트가 고정): ``no_signal`` / ``no_focus_window`` /
@@ -49,12 +56,16 @@
     TREND_TRIGGERS <토큰>=<건수> …    (제한>0일 때만; 알려진 종류 순, other 끝)
     TREND_DAY date=… restricted=… success=… total=… rate_pct=… ratio_x=…
         warn=yes|no partial=yes|no
-    TREND_EPISODE status=… first=… last=… <복구 필드> restricted=… success=…
-        total=… rate_pct=… ratio_x=… warn=yes|no triggers=…  (found일 때만)
+    TREND_EPISODE status=… state=open|closed first=… last=… <복구 필드> recovered=yes|no
+        restricted=… success=… total=… rate_pct=… ratio_x=…
+        [sample=표본없음(창내성공0)] warn=yes|no triggers=…  (found일 때만)
         복구 필드: 복구 완료면 recovered_at=<KST ISO>, 진행 중(미복구)이면
         elapsed_min=<창 개시 이후 경과 분>다 — 진행 중 행은 recovered_at='-'
         자리표시자를 내보내지 않는다(카드 t_0ef714e6, t_32db4c06 §4: 일일 점검
-        보고 행의 'RECOVERED(없음) 100.000%' 오독 차단).
+        보고 행의 'RECOVERED(없음) 100.000%' 오독 차단). 성공 0 창은 수치
+        비율·배율 자리에 '-'와 sample=표본없음(창내성공0) 마커를 싣는다
+        (카드 t_dc0a3a80 — 성공 0이면 제한율이 정의상 100.000%로 고정돼
+        측정값처럼 오인된다. WARN 판정은 원시 비율 그대로, 복구 행 형식 불변).
     SUMMARY focus_date=… focus_total=… focus_rate_pct=… focus_ratio_x=…
         verdict=… reason=…
     VERDICT=OK|WARN|NO_DATA
@@ -126,6 +137,17 @@ REASON_NO_FOCUS_WINDOW = "no_focus_window"
 EPISODE_SOURCE_OFF = "off"
 EPISODE_SOURCE_MISSING = "missing"
 EPISODE_SOURCE_FOUND = "found"
+
+# 에피소드 행 상태 마커(카드 t_dc0a3a80): 복구 완료(closed) vs 진행 중(open)
+# 정규화. 상태 파일 어휘가 CLOSED_STATUSES에 있거나 복구 시각이 있으면 closed.
+EPISODE_STATE_OPEN = "open"
+EPISODE_STATE_CLOSED = "closed"
+
+# 성공 0 창의 수치 비율 자리 마커(카드 t_dc0a3a80). 성공 0이면 제한율은
+# 정의상 100.000%로 고정돼 측정값처럼 오인된다(점검 행 'RECOVERED(없음)
+# 100.000%' 모순의 출력 측 원인) — 그래서 수치 대신 이 마커를 싣는다.
+# 공백이 없어 key=value 공백 분리 라인 파싱 계약이 그대로 산다.
+SAMPLE_NONE_ZERO_SUCCESS = "표본없음(창내성공0)"
 
 MISSING = "-"
 
@@ -442,9 +464,26 @@ def _elapsed_minutes(started_at: datetime, now: datetime) -> int:
     return max(0, int((now - started_at).total_seconds() // 60))
 
 
+def _episode_state(episode: EpisodeWindow) -> str:
+    """복구 완료(closed)인지 진행 중(open)인지 정규화한다(카드 t_dc0a3a80).
+
+    진행 중 판정(_episode_is_open)의 단일 소스를 같은 분류로 재사용한다 —
+    미확정 상태는 open 쪽으로 기운다(fail-safe).
+    """
+
+    return EPISODE_STATE_OPEN if _episode_is_open(episode) else EPISODE_STATE_CLOSED
+
+
 def _episode_line(episode: EpisodeWindow, cfg: ThresholdConfig, *, now: datetime) -> str:
     stats = episode.stats
     triggers = ",".join(token for token, _count in stats.triggers) or MISSING
+    # 성공 0 창은 수치 비율을 싣지 않는다(정의상 100.000% 고정 — 오인 방지).
+    # 판정(warns)은 원시 비율 그대로이고 표시 자리만 마커로 대체한다.
+    no_success_sample = stats.success == 0
+    rate_text = MISSING if no_success_sample else _fmt_pct(stats.rate_percent)
+    ratio_text = MISSING if no_success_sample else _fmt_ratio(stats.ratio(cfg))
+    sample_field = f" sample={SAMPLE_NONE_ZERO_SUCCESS}" if no_success_sample else ""
+    recovered_flag = "yes" if episode.recovered_at is not None else "no"
     if _episode_is_open(episode):
         # 진행 중 에피소드: recovered_at 자리표시자('-')를 내보내지 않는다 —
         # 일일 점검 보고 행에서 'RECOVERED(없음)'으로 오독됐다(카드 t_0ef714e6,
@@ -455,14 +494,17 @@ def _episode_line(episode: EpisodeWindow, cfg: ThresholdConfig, *, now: datetime
     return (
         "TREND_EPISODE "
         f"status={episode.status} "
+        f"state={_episode_state(episode)} "
         f"first={_fmt_iso(stats.first_restricted)} "
         f"last={_fmt_iso(stats.last_restricted)} "
         f"{recovery_part} "
+        f"recovered={recovered_flag} "
         f"restricted={stats.restricted} "
         f"success={stats.success} "
         f"total={stats.total} "
-        f"rate_pct={_fmt_pct(stats.rate_percent)} "
-        f"ratio_x={_fmt_ratio(stats.ratio(cfg))} "
+        f"rate_pct={rate_text} "
+        f"ratio_x={ratio_text}"
+        f"{sample_field} "
         f"warn={_flag(stats.warns(cfg))} "
         f"triggers={triggers}"
     )
@@ -568,6 +610,7 @@ def build_report(
         stats = episode.stats
         episode_json = {
             "status": episode.status,
+            "state": _episode_state(episode),
             "first": _iso_or_none(stats.first_restricted),
             "last": _iso_or_none(stats.last_restricted),
             "recovered_at": _iso_or_none(episode.recovered_at),
@@ -576,6 +619,9 @@ def build_report(
             "elapsed_min": _elapsed_minutes(episode.started_at, now)
             if _episode_is_open(episode)
             else None,
+            # 텍스트 모드만 성공 0 창 수치를 마커로 대체한다 — 기계 소비자는
+            # 원시 비율·카운트를 그대로 받는다(판정은 동일).
+            "recovered": episode.recovered_at is not None,
             "restricted": stats.restricted,
             "success": stats.success,
             "total": stats.total,

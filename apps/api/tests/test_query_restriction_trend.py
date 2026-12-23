@@ -647,17 +647,22 @@ def test_episode_line_open_episode_reports_elapsed_not_recovered(
     assert code == 11
     episode = episode_fields(out)
     assert episode is not None
-    # 행 전체가 닫힌 계약이다 — 필드 집합·철자·순서를 통째로 고정한다.
+    # 행 전체가 닫힌 계약이다 — 필드 집합·철자·순서를 통째로 고정한다
+    # (t_dc0a3a80 통합: 진행 중 행은 elapsed_min+state/recovered 마커를 싣고,
+    # 성공 0 창은 수치 비율 대신 표본없음 마커를 단정한다).
     assert episode == {
         "status": "OPEN",
+        "state": "open",
         "first": kst(21, 15, 10).isoformat(),
         "last": kst(21, 15, 20).isoformat(),
         "elapsed_min": "120",  # 개시(14:00)~현재(16:00)
+        "recovered": "no",
         "restricted": "2",
         "success": "0",
         "total": "2",
-        "rate_pct": "100.000",
-        "ratio_x": "333.3",
+        "rate_pct": "-",
+        "ratio_x": "-",
+        "sample": "표본없음(창내성공0)",
         "warn": "yes",
         "triggers": "marker_code_8003",
     }
@@ -702,9 +707,11 @@ def test_episode_line_recovered_episode_keeps_recovered_at_snapshot(
     assert episode is not None
     assert episode == {
         "status": "RECOVERED",
+        "state": "closed",
         "first": kst(20, 15, 10).isoformat(),
         "last": kst(20, 15, 10).isoformat(),  # 제한 관측 1건 — 첫/막이 동일
         "recovered_at": kst(20, 15, 40).isoformat(),
+        "recovered": "yes",
         "restricted": "1",
         "success": "1",
         "total": "2",
@@ -771,6 +778,174 @@ def test_state_file_is_read_only(script: ModuleType, tmp_path: Path) -> None:
     assert code == 0
     assert state_path.read_bytes() == before_bytes
     assert state_path.stat().st_mtime_ns == before_mtime
+
+
+def test_episode_open_zero_success_shows_no_sample_marker(
+    script: ModuleType, tmp_path: Path
+) -> None:
+    """성공 0인 OPEN 에피소드: 비율 대신 표본없음 마커 + 미복구·진행중 표기를 고정한다.
+
+    카드 t_dc0a3a80 회귀 — 운영에서 진행 중 에피소드가 점검 행에서
+    ``RECOVERED(없음) 100.000%``로 전사됐다. 성공 0 창의 제한율은 정의상
+    100.000%로 고정되고 복구 필드는 ``-``이라 그 조합이 오인을 샀다. 수정 후
+    텍스트 행은 ``state=open``·``recovered=no``·``sample=표본없음(창내성공0)``을
+    싣고 수치 비율 자리를 비운다. WARN 판정은 원시 비율 그대로(불변).
+    """
+
+    lines = [
+        # 에피소드 창(15:00 KST~now) 안: 거부만 존재 — 성공 0건(운영 사건 형태).
+        restricted_line(kst(21, 15, 10), n=0),
+        restricted_line(kst(21, 15, 20), n=1),
+        # 에피소드 창 밖 성공 — 창 집계와 섞이면 안 된다.
+        success_line(kst(21, 9, 30), n=2),
+    ]
+    state = write_state(tmp_path, episode_first=utc_iso(kst(21, 15, 0)), last_status="OPEN")
+    extra = ["--state-file", state, "--min-sample", "2"]
+    code, out, _err = run_trend(script, tmp_path, lines=lines, extra_argv=extra)
+    assert code == 11  # 원시 비율 100% ≥ 임계 + 표본 충족 → WARN(판정 불변)
+    episode = episode_fields(out)
+    assert episode is not None
+    assert episode["status"] == "OPEN"
+    assert episode["state"] == "open"
+    assert episode["recovered"] == "no"
+    # 진행 중 행은 recovered_at 자리표시자를 내보내지 않는다(t_0ef714e6 계약
+    # 통합 — 미복구 의미는 recovered=no 마커가 전달한다).
+    assert "recovered_at" not in episode
+    assert episode["restricted"] == "2"
+    assert episode["success"] == "0"
+    assert episode["total"] == "2"
+    # 성공 0 창: 수치 비율·배율 자리에 표본없음 마커 — '100.000' 조합이 사라진다.
+    assert episode["rate_pct"] == "-"
+    assert episode["ratio_x"] == "-"
+    assert episode["sample"] == "표본없음(창내성공0)"
+    assert episode["warn"] == "yes"
+    assert set(episode) == {
+        "status",
+        "state",
+        "first",
+        "last",
+        "elapsed_min",
+        "recovered",
+        "restricted",
+        "success",
+        "total",
+        "rate_pct",
+        "ratio_x",
+        "sample",
+        "warn",
+        "triggers",
+    }
+    assert "rate_pct=100.000" not in "\n".join(out)
+
+    # JSON 문서는 원시 비율(100.0)을 그대로 싣고 상태 마커를 함께 제공한다.
+    code_json, out_json, _ = run_trend(script, tmp_path, lines=lines, extra_argv=extra + ["--json"])
+    assert code_json == 11
+    document = json.loads(out_json[0])
+    episode_json = document["trend"]["episode"]
+    assert episode_json["state"] == "open"
+    assert episode_json["recovered"] is False
+    assert episode_json["success"] == 0
+    assert episode_json["rate_pct"] == 100.0
+
+
+def test_episode_open_with_success_keeps_numeric_rate(script: ModuleType, tmp_path: Path) -> None:
+    """진행 중 에피소드라도 창 내 성공이 있으면 수치 비율을 그대로 싣는다.
+
+    표본없음 마커는 성공 0 창에만 붙는다(과도 적용 금지). 상태 마커
+    (state=open·recovered=no)는 성공 유무와 무관하게 싣는다.
+    """
+
+    lines = [
+        restricted_line(kst(21, 15, 10), n=0),
+        success_line(kst(21, 15, 20), n=1),
+    ]
+    state = write_state(tmp_path, episode_first=utc_iso(kst(21, 15, 0)), last_status="OPEN")
+    # 베이스라인을 60%로 올려 임계(300%) 미만 — 판정은 OK로 둔다(표시 계약만 검증).
+    extra = ["--state-file", state, "--baseline-percent", "60"]
+    code, out, _err = run_trend(script, tmp_path, lines=lines, extra_argv=extra)
+    assert code == 0
+    episode = episode_fields(out)
+    assert episode is not None
+    assert episode["state"] == "open"
+    assert episode["recovered"] == "no"
+    assert episode["rate_pct"] == "50.000"
+    assert episode["ratio_x"] == "0.8"
+    assert episode["warn"] == "no"
+    assert "sample" not in episode
+
+
+def test_episode_recovered_line_format_is_preserved(script: ModuleType, tmp_path: Path) -> None:
+    """복구 사례 행 형식(크론 프롬프트·과거 보고서가 의존)을 고정 피처스로 보존한다.
+
+    행 예시 ``에피소드 RECOVERED(15:47~15:58) 16.129%``의 원천이 되는 수치
+    (제한 10/총 62 = 16.129%)를 재현해 기존 필드 값·서식이 불변임을 박는다.
+    추가된 상태 마커(state=closed·recovered=yes)는 추가 토큰일 뿐이고, 성공
+    0이 아닌 복구 사례에는 표본없음 마커가 없다.
+    """
+
+    lines = [restricted_line(kst(20, 15, 47 + index), n=index) for index in range(10)]
+    lines += [success_line(kst(20, 15, 47 + index % 11), n=100 + index) for index in range(52)]
+    state = write_state(
+        tmp_path,
+        episode_first=utc_iso(kst(20, 15, 47)),
+        last_status="RECOVERED",
+        resolved_at=utc_iso(kst(20, 15, 58)),
+    )
+    code, out, _err = run_trend(script, tmp_path, lines=lines, extra_argv=["--state-file", state])
+    assert code == 11  # 에피소드 창 임계 초과(기존 판정 불변)
+    episode = episode_fields(out)
+    assert episode is not None
+    assert episode["status"] == "RECOVERED"
+    assert episode["state"] == "closed"
+    assert episode["recovered"] == "yes"
+    assert episode["first"] == kst(20, 15, 47).isoformat()
+    assert episode["last"] == kst(20, 15, 56).isoformat()
+    assert episode["recovered_at"] == kst(20, 15, 58).isoformat()
+    assert episode["restricted"] == "10"
+    assert episode["success"] == "52"
+    assert episode["total"] == "62"
+    assert episode["rate_pct"] == "16.129"
+    assert episode["ratio_x"] == "53.8"
+    assert episode["warn"] == "yes"
+    assert "sample" not in episode
+    assert set(episode) == {
+        "status",
+        "state",
+        "first",
+        "last",
+        "recovered_at",
+        "recovered",
+        "restricted",
+        "success",
+        "total",
+        "rate_pct",
+        "ratio_x",
+        "warn",
+        "triggers",
+    }
+
+
+def test_episode_empty_window_reports_no_sample_marker(script: ModuleType, tmp_path: Path) -> None:
+    """에피소드 창에 신호가 0건이어도(로그 회전 경계) 같은 표본없음 계약을 따른다."""
+
+    lines = [
+        success_line(kst(21, 9, 0), n=0),
+        restricted_line(kst(21, 9, 30), n=1),
+    ]
+    state = write_state(tmp_path, episode_first=utc_iso(kst(21, 15, 0)), last_status="OPEN")
+    code, out, _err = run_trend(script, tmp_path, lines=lines, extra_argv=["--state-file", state])
+    assert code == 0
+    episode = episode_fields(out)
+    assert episode is not None
+    assert episode["state"] == "open"
+    assert episode["recovered"] == "no"
+    assert episode["restricted"] == "0"
+    assert episode["success"] == "0"
+    assert episode["total"] == "0"
+    assert episode["rate_pct"] == "-"
+    assert episode["ratio_x"] == "-"
+    assert episode["sample"] == "표본없음(창내성공0)"
+    assert episode["warn"] == "no"
 
 
 # ---------------------------------------------------------------------------

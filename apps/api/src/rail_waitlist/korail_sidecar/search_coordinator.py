@@ -27,6 +27,7 @@ from .browser_service_availability import (
     BrowserProviderUnavailable,
     ProviderUnavailableTrigger,
 )
+from .protection_backoff import protection_backoff_seconds
 from .provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
 from .search_progress import (
     IDLE_SEARCH_PROGRESS,
@@ -146,6 +147,9 @@ class KorailBrowserAutomation:
         self._cooldown: _Cooldown | None = None
         self._failure_backoffs: dict[tuple[str, str, str, str, str, int], _Cooldown] = {}
         self._failure_counts: dict[tuple[str, str, str, str, str, int], int] = {}
+        # 조회 단계 보호(거부) 연속 관측 수 — 백오프 램프(t_935016a2)의 유일한 상태.
+        # 성공 관측에서 0으로 리셋되며, 거부가 이어질수록 쿨다운을 넓힌다.
+        self._consecutive_protection_failures = 0
 
     async def search(
         self,
@@ -462,13 +466,25 @@ class KorailBrowserAutomation:
                             # 가 풀리기 전에 프로세스 로컬 쿨다운을 먼저 열어, 제한 판정
                             # 직후 대기열의 후속 조회가 같은 창에 Chromium에 재진입하지
                             # 못하게 한다(버스트 방지). 외부 핸들러의 동일 오픈은 멱등이다.
-                            protection = isinstance(error, BrowserProtectionDetected)
-                            await self._open_cooldown(
-                                "provider_access_restricted" if protection else "rate_limited",
-                                self._protection_cooldown_seconds
-                                if protection
-                                else self._rate_limit_cooldown_seconds,
-                            )
+                            if isinstance(error, BrowserProtectionDetected):
+                                # 거부 1건을 실제로 관측한 시점이므로 카운터를 여기서
+                                # 한 번만 올린다(t_935016a2 램프). 외부 핸들러는 올리지
+                                # 않고 같은 카운터로 대기 초수만 다시 계산한다(이중 증가 금지).
+                                async with self._state_lock:
+                                    self._consecutive_protection_failures += 1
+                                    hold_seconds = protection_backoff_seconds(
+                                        self._protection_cooldown_seconds,
+                                        self._consecutive_protection_failures,
+                                    )
+                                await self._open_cooldown(
+                                    "provider_access_restricted",
+                                    hold_seconds,
+                                )
+                            else:
+                                await self._open_cooldown(
+                                    "rate_limited",
+                                    self._rate_limit_cooldown_seconds,
+                                )
                             raise
             async with self._state_lock:
                 inflight = self._inflight.get(key)
@@ -476,6 +492,9 @@ class KorailBrowserAutomation:
                     raise TimeoutError
                 self._failure_counts.pop(key, None)
                 self._failure_backoffs.pop(key, None)
+                # 성공 관측 = 램프 리셋(t_935016a2): 다음 거부는 base(60초급)부터
+                # 다시 시작해 관측 루프의 빠른 복구 경로를 살린다.
+                self._consecutive_protection_failures = 0
                 self._cache[key] = _CacheEntry(
                     expires_at=self._monotonic() + self._cache_ttl_seconds,
                     result=result,
@@ -546,9 +565,17 @@ class KorailBrowserAutomation:
         except BrowserProtectionDetected as error:
             if not query_started:
                 raise
+            # 게이트 핸들러가 이미 카운터를 올렸다. 여기서는 대기 초수만 다시
+            # 계산해 멱등 오픈과 로그의 cooldown_seconds가 램프 단계와 일치하게
+            # 한다(값이 현재 홀드보다 짧아져도 _open_cooldown은 더 늦은 만료를 유지한다).
+            async with self._state_lock:
+                hold_seconds = protection_backoff_seconds(
+                    self._protection_cooldown_seconds,
+                    self._consecutive_protection_failures,
+                )
             await self._open_cooldown(
                 "provider_access_restricted",
-                self._protection_cooldown_seconds,
+                hold_seconds,
             )
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
@@ -557,7 +584,7 @@ class KorailBrowserAutomation:
                 "cooldown_seconds=%s provider_call_id=%s elapsed_ms=%s",
                 error.stage,
                 error.trigger,
-                self._protection_cooldown_seconds,
+                hold_seconds,
                 provider_call_id,
                 max(0, round((self._monotonic() - started_at) * 1000)),
             )

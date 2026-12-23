@@ -12,6 +12,11 @@
   중 보호 신호(auth_actor/reservation_actor 경로)일 때만 유지한다.
 - 조회 단계 제한이 반복되어도 계정이 동결되지 않고, 어댑터가 보고하는 60초급
   쿨다운 이후 재시도가 브라우저 조회에 그대로 성립한다(12-19 리드 추가 기준 ⑩).
+- 12-23 포렌식 후속(t_935016a2): 연속 거부가 관측되면 조회 쿨다운이
+  base×(1,2,5,10) 램프로 점진 확장(기본 60초면 60→120→300→600초 상한)되고,
+  성공 관측 시 카운터를 리셋해 다음 거부는 다시 base부터 시작한다. '반복 무동결'
+  계약은 그대로다 — 램프는 공유 로그인 홀드나 계정 강등을 열지 않으며, 홀드 만료
+  후 재시도가 브라우저 조회에 도달하는 것(관측 루프의 빠른 복구 경로)을 보존한다.
 """
 
 from __future__ import annotations
@@ -152,18 +157,72 @@ async def test_query_stage_protection_keeps_only_query_cooldown_and_retry_recove
 
 async def test_repeated_query_stage_restrictions_never_freeze_the_account() -> None:
     # 리드 추가 기준 ⑩: 조회 성공과 제한이 교대로 재발해도 계정 동결이 없어야 한다.
+    # t_935016a2 램프: 연속 거부가 이어지면 쿨다운이 base×(1,2,5,10)로 넓어져
+    # 600초에서 상한에 고정된다. 각 사이클은 확장된 홀드가 만료될 때까지 브라우저
+    # 조회를 늘리지 않고, 만료 후 재시도가 그대로 성립한다 — 계정은 여전히 동결되지 않는다.
     clock = _Clock()
     client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "http_replay"))
     hold = MemoryProviderCooldown(clock=clock)
     automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
 
-    for cycle in range(3):
+    expected_holds = [60, 120, 300, 600, 600, 600]
+    for cycle in range(6):
         with pytest.raises(BrowserProtectionDetected):
             await automation.search(request())
         await assert_no_shared_hold(hold)
         # 매 사이클 정확히 한 번의 브라우저 조회가 재시도 경로로 통과한다.
         assert client.calls == cycle + 1
-        clock.now += 61.0
+        assert automation._cooldown is not None
+        # 홀드 길이가 램프 단계와 일치한다(상한 도달 뒤에는 더 넓어지지 않는다).
+        assert round(automation._cooldown.expires_at - clock.now) == expected_holds[cycle]
+        # 홀드 안의 재시도는 Chromium에 도달하지 않는다 — 램프가 '거부 후 강제
+        # 재시도'를 줄이는 동작 그 자체(버스트 방지).
+        with pytest.raises(BrowserProtectionDetected):
+            await automation.search(request())
+        assert client.calls == cycle + 1
+        clock.now += float(expected_holds[cycle]) + 1.0
+
+
+async def test_query_success_resets_the_restriction_ramp() -> None:
+    # t_935016a2 완료 기준 '성공 관측 시 정상 주기로 즉시 복귀': 거부 2회로 램프를
+    # 2단계(120초)까지 올린 뒤 성공을 관측하면, 다음 거부는 다시 base(60초)부터
+    # 시작한다 — 램프 잔존이 복구 경로를 느리게 하면 안 된다.
+    clock = _Clock()
+    failure = BrowserProtectionDetected("marker_code_8003", "http_replay")
+    client = FakeClient(failure=failure)
+    hold = MemoryProviderCooldown(clock=clock)
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    clock.now = 61.0
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 2
+    assert automation._cooldown is not None
+    assert round(automation._cooldown.expires_at - clock.now) == 120
+
+    # 성공 관측 → 램프 리셋.
+    client.failure = None
+    clock.now = 182.0
+    await automation.search(request())
+    assert client.calls == 3
+
+    # 다시 거부 → 다음 홀드는 base(60초). 램프가 남아 있었다면 120초라 아래
+    # +61초 프로브가 Chromium에 도달하지 못했을 것이다.
+    client.failure = failure
+    clock.now = 183.0
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 4
+    assert automation._cooldown is not None
+    assert round(automation._cooldown.expires_at - clock.now) == 60
+
+    # base 홀드 만료 후 재시도가 그대로 성립한다(관측 루프의 빠른 복구 경로).
+    clock.now = 244.0
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 5
 
 
 async def test_query_stage_rate_limit_does_not_open_shared_login_hold() -> None:

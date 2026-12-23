@@ -9,6 +9,7 @@ from typing import Any
 
 from ..korail_sidecar.browser_contracts import BrowserSeatSearchRequest, BrowserSeatSearchResult
 from ..korail_sidecar.client import _AdapterFailure
+from ..korail_sidecar.protection_backoff import protection_backoff_seconds
 from ..korail_sidecar.provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
 from ..maintenance.admission import create_admitted_task
 from ..provider_call_context import (
@@ -78,6 +79,10 @@ class KorailBrowserQueryRuntime:
         self._state_lock = asyncio.Lock()
         self._provider_gate = asyncio.Semaphore(1)
         self._failure_count = 0
+        # 조회 단계 보호(거부) 연속 관측 수 — 어댑터 코디네이터와 같은 램프
+        # (t_935016a2). 공유 홀드(KORAIL_BROWSER_COOLDOWN_KEY)의 대기 길이를 넓히는
+        # 데 쓰이며, 관측 루프의 조회 지연(observation_deferred_until)에 그대로 반영된다.
+        self._consecutive_protection_failures = 0
         self._query_failure_counts: dict[QueryKey, int] = {}
         self._query_cooldowns: dict[QueryKey, _QueryCooldown] = {}
 
@@ -322,6 +327,9 @@ class KorailBrowserQueryRuntime:
                         deadline_exceeded=True,
                     )
                 self._failure_count = 0
+                # 성공 관측 = 램프 리셋(t_935016a2): 어댑터 코디네이터와 동일한
+                # 규칙 — 다음 거부는 base부터 다시 시작해 복구 경로를 살린다.
+                self._consecutive_protection_failures = 0
                 self._query_failure_counts.pop(key, None)
                 self._query_cooldowns.pop(key, None)
                 self._cache[key] = _CacheEntry(
@@ -356,8 +364,15 @@ class KorailBrowserQueryRuntime:
             )
             return
         if error.protection:
+            # 연속 거부 램프(t_935016a2): 어댑터 코디네이터와 같은 사다리로 공유
+            # 홀드를 점진 확장한다. 성공 관측은 load의 성공 블록에서 카운터를 리셋한다.
             self._failure_count += 1
-            duration = protection_seconds()
+            async with self._state_lock:
+                self._consecutive_protection_failures += 1
+                duration = protection_backoff_seconds(
+                    protection_seconds(),
+                    self._consecutive_protection_failures,
+                )
         elif error.rate_limited:
             self._failure_count += 1
             duration = rate_limit_seconds()

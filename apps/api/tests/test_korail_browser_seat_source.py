@@ -636,6 +636,73 @@ async def test_protection_cooldown_blocks_second_sidecar_request() -> None:
     }
 
 
+async def test_consecutive_protection_failures_widen_the_shared_cooldown() -> None:
+    # t_935016a2: API 쪽 공유 홀드(KORAIL_BROWSER_COOLDOWN_KEY)도 어댑터 코디네이터와
+    # 같은 램프(base×(1,2,5,10))로 점진 확장된다. 피처스처 base=300초 → 300/600/1500/3000.
+    # 관측 지연(observation_deferred_until)은 이 홀드를 읽으므로 조회 간격 확대가
+    # 관측 루프에 그대로 반영된다.
+    now = 100.0
+    cooldown = MemoryCooldownStore(lambda: now)
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+    seat_source = source(transport, cooldown_store=cooldown)
+
+    expected_holds = [300, 600, 1500, 3000, 3000]
+    for stage, expected_hold in enumerate(expected_holds):
+        result = await seat_source.overlay([timetable_item()], **overlay_arguments())
+        assert transport.calls == stage + 1
+        assert {seat.provenance.reason for seat in result[0].seat_classes} == {
+            "provider_access_restricted"
+        }
+        stored = await cooldown.get("korail-browser")
+        assert stored is not None
+        assert stored.reason == "provider_access_restricted"
+        assert stored.retry_after_seconds == expected_hold
+        # 홀드 안의 후속 조회는 트랜스포트에 도달하지 않는다(버스트 방지 유지).
+        await seat_source.overlay([timetable_item()], **overlay_arguments())
+        assert transport.calls == stage + 1
+        now += float(expected_hold) + 1.0
+
+
+async def test_query_success_resets_the_protection_ramp_on_the_shared_cooldown() -> None:
+    # t_935016a2: 성공 관측이 공유 홀드 램프 카운터를 리셋한다 — 복구 뒤 첫 거부는
+    # 다시 base(300초)이며, 관측 루프의 빠른 복구 경로를 해치지 않는다.
+    now = 100.0
+    cooldown = MemoryCooldownStore(lambda: now)
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+    seat_source = source(transport, cooldown_store=cooldown)
+
+    # 거부 2회 → 램프 2단계(600초) 홀드.
+    await seat_source.overlay([timetable_item()], **overlay_arguments())
+    now += 301.0
+    await seat_source.overlay([timetable_item()], **overlay_arguments())
+    assert transport.calls == 2
+    stored = await cooldown.get("korail-browser")
+    assert stored is not None
+    assert stored.retry_after_seconds == 600
+
+    # 성공 관측(기본 키) → 카운터 리셋. 성공 결과는 캐시되어 기본 키 재호출은
+    # 트랜스포트에 도달하지 않으므로, 리셋 확인은 다른 출발 시간대 키로 수행한다
+    # (연속 거부 카운터는 캐시 키와 무관한 런타임 전역 상태다).
+    transport.error = None
+    now += 601.0
+    await seat_source.overlay([timetable_item()], **overlay_arguments())
+    assert transport.calls == 3
+
+    transport.error = _AdapterFailure("provider_access_restricted", protection=True)
+    reset_window = {
+        **overlay_arguments(),
+        "departure_from": datetime(2026, 8, 3, 8, tzinfo=KOREA),
+        "departure_to": datetime(2026, 8, 3, 12, tzinfo=KOREA),
+    }
+    await seat_source.overlay([timetable_item()], **reset_window)
+    assert transport.calls == 4
+    stored = await cooldown.get("korail-browser")
+    assert stored is not None
+    assert stored.reason == "provider_access_restricted"
+    # 리셋 확인: 램프가 남아 있었다면 600초였다.
+    assert stored.retry_after_seconds == 300
+
+
 async def test_ordinary_failures_never_open_more_than_five_minute_cooldown() -> None:
     now = 100.0
     cooldown = MemoryCooldownStore(lambda: now)

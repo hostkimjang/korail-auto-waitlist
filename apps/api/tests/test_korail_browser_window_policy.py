@@ -48,7 +48,7 @@ def test_source_keeps_window_owner_identity_and_exact_legacy_surface() -> None:
         legacy_source.KorailBrowserSeatSource._select_browser_departure_from
         is policy.select_browser_departure_from
     )
-    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 56
+    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 57
     assert (
         len(
             {

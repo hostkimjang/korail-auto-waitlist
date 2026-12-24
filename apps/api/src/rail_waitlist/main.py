@@ -59,7 +59,7 @@ from .provider_adapters.srt_fullstack_fixture import fullstack_srt_client_factor
 from .provider_adapters.srt_seat_source import SrtLiveSeatSource
 from .provider_adapters.tago import TagoClient
 from .provider_registry.http import router as provider_registry_router
-from .seat_status_cooldown import RedisCooldownStore
+from .seat_status_cooldown import RedisCooldownStore, RedisProtectionStreakStore
 from .seat_status_operations.http import router as seat_status_operations_router
 from .srt_sidecar.client import SrtProviderAdapterClient
 from .timetable_management.catalog_application import StationCatalogService
@@ -177,6 +177,9 @@ def create_app(
     app.state.seat_status_redis = Redis.from_url(settings.redis_url, decode_responses=True)
     seat_status_cooldown_store = RedisCooldownStore(app.state.seat_status_redis)
     app.state.seat_status_cooldown_store = seat_status_cooldown_store
+    # t_a7df7e15: 거부 카운터(람프 단계) 영속 스토어 — 동일 클라이언트를 빌린다.
+    # API 상주 프로세스의 카운터도 스윕·재기동 경계를 넘어 적산을 유지한다.
+    korail_protection_streak_store = RedisProtectionStreakStore(app.state.seat_status_redis)
     app.state.heartbeat_reader = RedisHeartbeatReader(app.state.seat_status_redis)
     app.state.notice_observation_reader = RedisNoticeObservationReader(app.state.seat_status_redis)
     app.state.korail_provider_cooldown = RedisProviderCooldown(
@@ -223,6 +226,7 @@ def create_app(
         rate_limit_cooldown_seconds=settings.seat_status_rate_limit_cooldown_seconds,
         protection_cooldown_seconds=settings.seat_status_protection_cooldown_seconds,
         cooldown_store=seat_status_cooldown_store,
+        protection_streak=korail_protection_streak_store,
         allow_fullstack_test_url=settings.environment == "test",
         provider_cooldown=app.state.korail_provider_cooldown,
     )

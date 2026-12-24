@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +22,10 @@ from rail_waitlist.korail_execution import (
 )
 from rail_waitlist.korail_execution import (
     korail_background_monitoring_enabled as legacy_korail_background_monitoring_enabled,
+)
+from rail_waitlist.seat_status_cooldown import (
+    RedisCooldownStore,
+    RedisProtectionStreakStore,
 )
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -118,3 +123,34 @@ print(json.dumps({
         "identities": [True, True, True, True, True],
         "modules": ["rail_waitlist.provider_adapters.korail_execution"] * 5,
     }
+
+
+async def test_korail_execution_source_wires_a_redis_backed_protection_streak(monkeypatch) -> None:
+    # t_a7df7e15: 워커 경로(셀러리 스윕마다 새 소스·새 런타임)의 거부 카운터 램프가
+    # 실효되려면 쿼리 런타임이 공유 Redis 카운터 스토어를 사용해야 한다. 홀드 저장소와
+    # 같은 Redis 클라이언트로 배선되는지 고정한다 — 배선이 빠지면 카운터가 프로세스
+    # 메모리로 되돌아와 스윕마다 베이스 홀드로 리셋된다(람프 무력화의 근원).
+    sentinel = object()
+    monkeypatch.setattr(
+        canonical, "Redis", SimpleNamespace(from_url=lambda url, **kwargs: sentinel)
+    )
+    config = canonical.KorailExecutionSourceConfig(
+        redis_url="redis://redis:6379/9",
+        adapter_url="http://korail-browser-adapter:8001",
+        adapter_token=None,
+        cache_ttl_seconds=17,
+        timeout_seconds=45,
+        rate_limit_cooldown_seconds=601,
+        protection_cooldown_seconds=501,
+        allow_fullstack_test_url=False,
+    )
+
+    managed = canonical._source_for_config(config)
+    try:
+        runtime = managed.source._query_runtime
+        assert isinstance(runtime._protection_streak, RedisProtectionStreakStore)
+        assert runtime._protection_streak._redis is sentinel
+        assert isinstance(managed.source._cooldown_store, RedisCooldownStore)
+        assert managed.source._cooldown_store._redis is sentinel
+    finally:
+        await managed.source.close()

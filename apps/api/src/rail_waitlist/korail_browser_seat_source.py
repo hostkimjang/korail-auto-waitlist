@@ -74,7 +74,7 @@ from .reservations.provider_confirmation.contracts import (
     ReservationConfirmationResult,
     ReservationConfirmationTarget,
 )
-from .seat_status_cooldown import CooldownStore, MemoryCooldownStore
+from .seat_status_cooldown import CooldownStore, MemoryCooldownStore, ProtectionStreakStore
 from .timetable_management import korail_browser_projection as _projection_owner
 from .timetable_management.schemas import (
     SeatAvailability as SeatAvailability,
@@ -154,6 +154,7 @@ class KorailBrowserSeatSource:
         monotonic: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] | None = None,
         cooldown_store: CooldownStore | None = None,
+        protection_streak: ProtectionStreakStore | None = None,
         allow_fullstack_test_url: bool = False,
         provider_cooldown: _client_owner.ProviderCooldown | None = None,
     ) -> None:
@@ -178,7 +179,8 @@ class KorailBrowserSeatSource:
         self._cooldown_store = cooldown_store or MemoryCooldownStore(monotonic)
         self._provider_cooldown = provider_cooldown
         self._query_runtime = _query_runtime_owner.KorailBrowserQueryRuntime(
-            provider_cooldown=provider_cooldown
+            provider_cooldown=provider_cooldown,
+            protection_streak=protection_streak,
         )
 
     @property

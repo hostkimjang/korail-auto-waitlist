@@ -41,6 +41,7 @@ from rail_waitlist.schemas import (
 from rail_waitlist.seat_status_cooldown import (
     KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY,
     MemoryCooldownStore,
+    MemoryProtectionStreakStore,
 )
 
 KOREA = ZoneInfo("Asia/Seoul")
@@ -165,6 +166,7 @@ def source(
     transport: FakeTransport,
     *,
     cooldown_store: MemoryCooldownStore | None = None,
+    protection_streak: MemoryProtectionStreakStore | None = None,
     now: datetime | None = None,
     timeout_seconds: float = 35,
 ) -> KorailBrowserSeatSource:
@@ -179,6 +181,7 @@ def source(
         monotonic=lambda: 100.0,
         now=lambda: now or datetime(2026, 8, 2, 2, 47, tzinfo=KOREA),
         cooldown_store=cooldown_store,
+        protection_streak=protection_streak,
     )
 
 
@@ -701,6 +704,84 @@ async def test_query_success_resets_the_protection_ramp_on_the_shared_cooldown()
     assert stored.reason == "provider_access_restricted"
     # 리셋 확인: 램프가 남아 있었다면 600초였다.
     assert stored.retry_after_seconds == 300
+
+
+async def test_protection_ramp_accumulates_across_worker_style_fresh_sources() -> None:
+    # t_a7df7e15: 워커는 셀러리 스윕(`process_due_watches`)마다 새 쿼리 런타임 소스를
+    # 만든다 — 거부 카운터가 프로세스 메모리에 있으면 매 스윕의 첫 거부만 base×1 홀드로
+    # 공유 홀드를 덮어써 ~64초 강제 재시도 루프가 유지됐다(t_11786671 인계 ②).
+    # 영속 카운터 스토어를 공유한 채 스윕을 횡단하면 유예 간격이 램프로 적산된다.
+    now = 100.0
+    cooldown = MemoryCooldownStore(lambda: now)
+    streak = MemoryProtectionStreakStore(monotonic=lambda: now)
+    expected_holds = [300, 600, 1500, 3000, 3000]  # 피처스처 base=300초 → 사다리+상한.
+    for stage, expected_hold in enumerate(expected_holds):
+        transport = FakeTransport(
+            error=_AdapterFailure("provider_access_restricted", protection=True)
+        )
+        # 스윕마다 새 소스·새 트랜스포트 — 운영의 Celery 태스크 반복과 동일한 수명.
+        seat_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+        result = await seat_source.overlay([timetable_item()], **overlay_arguments())
+        # 홀드가 만료된 뒤의 새 스윕은 조회 표면에 실제로 한 번 도달한다.
+        assert transport.calls == 1
+        assert {seat.provenance.reason for seat in result[0].seat_classes} == {
+            "provider_access_restricted"
+        }
+        stored = await cooldown.get("korail-browser")
+        assert stored is not None
+        assert stored.reason == "provider_access_restricted"
+        assert stored.retry_after_seconds == expected_hold
+        # 카운터는 스윕 간 리셋되지 않고 적산된다 — 영속 스토어의 직접 관측.
+        assert await streak.get() == stage + 1
+        # 같은 스윕 안의 후속 조회는 홀드 창에서 버스트 방지된다(기존 계약 보존).
+        await seat_source.overlay([timetable_item()], **overlay_arguments())
+        assert transport.calls == 1
+        now += float(expected_hold) + 1.0
+
+
+async def test_successful_observation_in_one_sweep_resets_the_ramp_for_later_sweeps() -> None:
+    # t_a7df7e15: 성공 관측의 리셋 계약이 인스턴스 경계를 넘는다 — 한 스윕의 성공이
+    # 영속 카운터를 내리고, 다음 스윕의 새 소스는 다시 베이스부터 램프를 시작한다.
+    now = 100.0
+    cooldown = MemoryCooldownStore(lambda: now)
+    streak = MemoryProtectionStreakStore(monotonic=lambda: now)
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+
+    # 거부 2건(스윕 2건) → 램프 2단계(600초) 홀드 + 적산 카운터 2.
+    for expected_hold in (300, 600):
+        seat_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+        await seat_source.overlay([timetable_item()], **overlay_arguments())
+        stored = await cooldown.get("korail-browser")
+        assert stored is not None
+        assert stored.retry_after_seconds == expected_hold
+        now += float(expected_hold) + 1.0
+    assert await streak.get() == 2
+
+    # 성공 관측 스윕(새 소스). 복구 경로와 동일하게 공유 홀드는 이미 만료된 상태이며,
+    # 성공은 카운터만 리셋한다(홀드는 만료로 사라진다 — 기존 소유자 계약 불변).
+    transport.error = None
+    success_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+    await success_source.overlay([timetable_item()], **overlay_arguments())
+    assert transport.calls == 3
+    assert await streak.get() == 0
+
+    # 리셋 뒤 첫 거부(또는 다른 스윕의 새 소스)는 다시 베이스부터 — 캐시 키와 무관한
+    # 다른 출발 시간대 키로 수행한다(성공 결과가 기본 키를 캐시하므로).
+    transport.error = _AdapterFailure("provider_access_restricted", protection=True)
+    reset_window = {
+        **overlay_arguments(),
+        "departure_from": datetime(2026, 8, 3, 8, tzinfo=KOREA),
+        "departure_to": datetime(2026, 8, 3, 12, tzinfo=KOREA),
+    }
+    rejection_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+    await rejection_source.overlay([timetable_item()], **reset_window)
+    assert transport.calls == 4
+    stored = await cooldown.get("korail-browser")
+    assert stored is not None
+    assert stored.reason == "provider_access_restricted"
+    # 리셋 확인: 적산 램프가 남아 있었다면 600초였다.
+    assert stored.retry_after_seconds == 300
+    assert await streak.get() == 1
 
 
 async def test_ordinary_failures_never_open_more_than_five_minute_cooldown() -> None:

@@ -1698,12 +1698,18 @@ API가 아니라 워커의 만료 워치 처리(`process_due_watches`)임이 확
 아니다 — 마커는 `observations/group_application.py:1010-1011`(before_query)·`:1094-1100`
 (after_error)에서 유예 기록(DB 쓰기)보다 먼저 남는다. `defer_seconds`는 그룹 시작(now)부터
 유예 지평선까지의 정수 초(`:267`)로, Redis TTL이나 램프 단계 증거나 아니다 — 마커의 정확값을
-램프 확장·Redis 홀드 증거로 쓰지 말 것. 또 워커 경로는 스윕마다 새 쿼리 런타임이 생겨
-카운터가 0부터 시작하므로(`provider_adapters/korail_browser_query_runtime.py:85`) 스윕당
-첫 거부만 base×1=60초 공유 홀드를 무조건 덮어써서(`:366-375`·`:394`) 에피소드 중 워커
-유예 간격은 베이스 60초에 고정된다 — 램프가 워커 간격까지 실제 전달되는 데는 카운터
-영속화·공유 홀드 전파 후속 구현이 필요하며, 위 '같은 램프를 따른다'는 관측 그룹의 소비
-계약 기준이다(POLICY_AND_SAFETY.md 조회 단계 제한 단락 참조).
+램프 확장·Redis 홀드 증거로 쓰지 말 것. 워커 경로의 카운터 리셋 결함(스윕마다 새 쿼리
+런타임이 생겨 프로세스 메모리 카운터가 0부터 다시 올라가던 구조 — 구
+`provider_adapters/korail_browser_query_runtime.py:85`)은 t_a7df7e15(12-24)에 해소됐다:
+거부 카운터를 Redis 등재 영속 스토어(`seat_status_cooldown.py:147`
+`RedisProtectionStreakStore`)가 소유해 스윕·재기동 경계를 넘어 적산되고 성공 관측 시
+리셋한다 — 에피소드 중 워커 유예 간격(유예가 읽는 공유 홀드 TTL)이 베이스에 고정되지
+ 않고 램프 값(60→120→300→600)을 따른다. 진단: 카운터 키
+`rail-waitlist:seat-status:protection-streak:korail-browser`(정수 값, 거부마다 TTL
+갱신 — 상한 홀드의 2배)를 Redis에서 직접 확인할 수 있고, Redis 복원 시 권위는 Redis
+값으로 되돌아간다(장애 창에는 로컬 미러가 카운팅을 이어간다). 어댑터 코디네이터
+(사이드카)의 조회 쿨다운은 장수 프로세스 내 버스트 가드로 프로세스 로컬을 유지한다
+(POLICY_AND_SAFETY.md 조회 단계 제한 단락 참조).
 
 조회 단계
 제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을

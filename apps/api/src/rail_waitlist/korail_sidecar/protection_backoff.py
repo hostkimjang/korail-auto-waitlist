@@ -10,6 +10,9 @@ POLICY_AND_SAFETY가 금지하는 '과잉 반복·거부 후 강제 재시도' �
 - 리셋은 소유자가 맡는다: 어댑터 코디네이터와 API 쿼리 런타임은 성공 관측에서
   연속 거부 카운터를 0으로 되돌려 다음 거부를 base부터 다시 시작한다. 관측
   루프의 빠른 복구 경로를 보존한다 — 성공 뒤 첫 거부는 기존과 동일하게 60초급이다.
+- API 쿼리 런타임의 카운터는 영속 스토어에 둔다(t_a7df7e15): 워커는 셀러리 스윕마다
+  새 런타임을 만들어 프로세스 메모리 카운터면 매 스윕이 base로 리셋된다. 영속 키는
+  거부마다 갱신되는 TTL 창(protection_streak_ttl_seconds)을 갖는다.
 - 이 모듈은 순수 정책이다. 카운터·저장소·로그는 호출자(소유자)가 갖고, 여기서는
   연속 거부 횟수를 받아 대기 초수만 계산한다.
 """
@@ -30,3 +33,17 @@ def protection_backoff_seconds(base_seconds: int, consecutive_rejections: int) -
         return base_seconds
     index = min(consecutive_rejections, len(PROTECTION_BACKOFF_MULTIPLIERS)) - 1
     return base_seconds * PROTECTION_BACKOFF_MULTIPLIERS[index]
+
+
+#: 영속 카운터 키의 수명 배수 — 상한 홀드(기본 600초)의 2배로 잡아 정상 에피소드
+#: 중 카운터가 중간에 만료되지 않는다.
+PROTECTION_STREAK_TTL_MULTIPLIER = 2
+
+
+def protection_streak_ttl_seconds(base_seconds: int) -> int:
+    """연속 거부 카운터 영속 키의 TTL(초) — 거부마다 갱신되는 슬라이딩 창.
+
+    마지막 거부 후 이 창을 넘게 조용하면 에피소드가 끝난 것으로 보고, 다음
+    거부는 베이스 램프부터 다시 시작한다(성공 리셋과 함께 빠른 복구 경로 보존).
+    """
+    return base_seconds * PROTECTION_BACKOFF_MULTIPLIERS[-1] * PROTECTION_STREAK_TTL_MULTIPLIER

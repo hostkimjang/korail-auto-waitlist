@@ -20,7 +20,7 @@ from ..reservations.provider_confirmation.contracts import (
     ReservationConfirmationResult,
     ReservationConfirmationTarget,
 )
-from ..seat_status_cooldown import RedisCooldownStore
+from ..seat_status_cooldown import RedisCooldownStore, RedisProtectionStreakStore
 from ..timetable_management.schemas import StationCatalog, TimetableItem
 from .base import RailProviderAdapter
 from .execution import ProviderCredentialLoader, default_provider_credential_loader
@@ -158,6 +158,9 @@ def _source_for_config(config: KorailExecutionSourceConfig) -> ManagedKorailSeat
         rate_limit_cooldown_seconds=config.rate_limit_cooldown_seconds,
         protection_cooldown_seconds=config.protection_cooldown_seconds,
         cooldown_store=RedisCooldownStore(redis),
+        # t_a7df7e15: 워커는 스윕마다 새 소스를 만든다 — 거부 카운터(람프 단계)는
+        # 홀드와 같은 Redis 클라이언트의 영속 스토어가 소유해 적산이 유지된다.
+        protection_streak=RedisProtectionStreakStore(redis),
         allow_fullstack_test_url=config.allow_fullstack_test_url,
         provider_cooldown=RedisProviderCooldown(
             redis, protection_seconds=config.protection_cooldown_seconds

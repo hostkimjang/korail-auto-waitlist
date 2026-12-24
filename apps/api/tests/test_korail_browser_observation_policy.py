@@ -140,7 +140,7 @@ def test_source_keeps_observation_owner_identity_and_exact_legacy_surface() -> N
         legacy_source.KorailBrowserSeatSource._project_observation_result
         is policy.project_observation_result
     )
-    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 56
+    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 57
     assert (
         len(
             {

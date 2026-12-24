@@ -152,7 +152,7 @@ def test_source_keeps_static_owner_identity_and_exact_legacy_surface() -> None:
         legacy_source.KorailBrowserSeatSource._project_reservation_result
         is policy.project_reservation_result
     )
-    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 56
+    assert len({name for name in vars(legacy_source) if not name.startswith("_")}) == 57
     assert (
         len(
             {

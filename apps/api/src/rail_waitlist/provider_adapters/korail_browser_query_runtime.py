@@ -9,7 +9,10 @@ from typing import Any
 
 from ..korail_sidecar.browser_contracts import BrowserSeatSearchRequest, BrowserSeatSearchResult
 from ..korail_sidecar.client import _AdapterFailure
-from ..korail_sidecar.protection_backoff import protection_backoff_seconds
+from ..korail_sidecar.protection_backoff import (
+    protection_backoff_seconds,
+    protection_streak_ttl_seconds,
+)
 from ..korail_sidecar.provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
 from ..maintenance.admission import create_admitted_task
 from ..provider_call_context import (
@@ -23,6 +26,8 @@ from ..seat_status_cooldown import (
     KORAIL_BROWSER_COOLDOWN_KEY,
     KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY,
     CooldownStore,
+    MemoryProtectionStreakStore,
+    ProtectionStreakStore,
 )
 from ..timetable_management.schemas import SeatAvailabilityNotObservedReason
 
@@ -72,7 +77,12 @@ class _ProviderCooldown(RuntimeError):
 class KorailBrowserQueryRuntime:
     """Coordinate one API process's KORAIL browser queries and cooldown evidence."""
 
-    def __init__(self, *, provider_cooldown: ProviderCooldown | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        provider_cooldown: ProviderCooldown | None = None,
+        protection_streak: ProtectionStreakStore | None = None,
+    ) -> None:
         self._shared_provider_cooldown = provider_cooldown
         self._cache: dict[QueryKey, _CacheEntry] = {}
         self._inflight: dict[QueryKey, _InflightQuery] = {}
@@ -82,7 +92,10 @@ class KorailBrowserQueryRuntime:
         # 조회 단계 보호(거부) 연속 관측 수 — 어댑터 코디네이터와 같은 램프
         # (t_935016a2). 공유 홀드(KORAIL_BROWSER_COOLDOWN_KEY)의 대기 길이를 넓히는
         # 데 쓰이며, 관측 루프의 조회 지연(observation_deferred_until)에 그대로 반영된다.
-        self._consecutive_protection_failures = 0
+        # 카운터는 영속 스토어가 소유한다(t_a7df7e15): 워커는 셀러리 스윕마다 새
+        # 런타임을 만들므로 프로세스 메모리 카운터면 매 스윕이 베이스 홀드로 리셋돼
+        # 램프가 무효화된다. 기본값은 프로세스 로컬 스토어(테스트·단일 인스턴스 경로).
+        self._protection_streak = protection_streak or MemoryProtectionStreakStore()
         self._query_failure_counts: dict[QueryKey, int] = {}
         self._query_cooldowns: dict[QueryKey, _QueryCooldown] = {}
 
@@ -329,7 +342,8 @@ class KorailBrowserQueryRuntime:
                 self._failure_count = 0
                 # 성공 관측 = 램프 리셋(t_935016a2): 어댑터 코디네이터와 동일한
                 # 규칙 — 다음 거부는 base부터 다시 시작해 복구 경로를 살린다.
-                self._consecutive_protection_failures = 0
+                # 영속 카운터(t_a7df7e15)는 다른 스윕·프로세스의 적산까지 지운다.
+                await self._protection_streak.reset()
                 self._query_failure_counts.pop(key, None)
                 self._query_cooldowns.pop(key, None)
                 self._cache[key] = _CacheEntry(
@@ -366,13 +380,15 @@ class KorailBrowserQueryRuntime:
         if error.protection:
             # 연속 거부 램프(t_935016a2): 어댑터 코디네이터와 같은 사다리로 공유
             # 홀드를 점진 확장한다. 성공 관측은 load의 성공 블록에서 카운터를 리셋한다.
+            # 카운터 출처는 영속 스토어(t_a7df7e15) — 스윕·프로세스 경계를 넘어 적산되고,
+            # 거부마다 TTL 창이 갱신되어 조용한 기간이 지나면 베이스 램프부터 다시 시작한다.
             self._failure_count += 1
+            base_seconds = protection_seconds()
             async with self._state_lock:
-                self._consecutive_protection_failures += 1
-                duration = protection_backoff_seconds(
-                    protection_seconds(),
-                    self._consecutive_protection_failures,
+                count = await self._protection_streak.bump(
+                    ttl_seconds=protection_streak_ttl_seconds(base_seconds),
                 )
+                duration = protection_backoff_seconds(base_seconds, count)
         elif error.rate_limited:
             self._failure_count += 1
             duration = rate_limit_seconds()

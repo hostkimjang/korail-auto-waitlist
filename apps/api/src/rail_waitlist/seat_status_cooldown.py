@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -11,6 +12,7 @@ from .timetable_management.schemas import SeatAvailabilityNotObservedReason
 
 KORAIL_BROWSER_COOLDOWN_KEY = "korail-browser"
 KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY = "korail-browser-outage"
+KORAIL_BROWSER_PROTECTION_STREAK_KEY = "korail...reak"
 SRT_COOLDOWN_KEY = "srt"
 
 
@@ -94,5 +96,105 @@ class RedisCooldownStore:
         await self._fallback.set(provider, reason, duration_seconds)
         try:
             await self._redis.set(self._key(provider), reason, ex=duration_seconds, nx=False)
+        except RedisError:
+            return
+
+
+class ProtectionStreakStore(Protocol):
+    """연속 거부 카운터(람프 단계)의 저장소 계약 — 카드 t_a7df7e15.
+
+    워커는 셀러리 스윕마다 새 쿼리 런타임을 만든다. 카운터가 프로세스 메모리에
+    있으면 매 스윕이 베이스 홀드로 리셋돼 램프가 무효화됐다(t_11786671 인계 ②
+    포렌식: 거부 728건의 강제 재시도 간격 중앙값 64.1초). 공유 스토어가 스윕·
+    프로세스 경계를 넘어 적산을 유지하고, 성공 관측 시 리셋한다.
+    """
+
+    async def get(self) -> int: ...
+
+    async def bump(self, *, ttl_seconds: int) -> int: ...
+
+    async def reset(self) -> None: ...
+
+
+class MemoryProtectionStreakStore:
+    """TTL 만료 창을 갖는 프로세스 로컬 카운터 — 기본 폴백과 테스트 대역용."""
+
+    def __init__(self, monotonic: Callable[[], float] = time.monotonic) -> None:
+        self._monotonic = monotonic
+        self._count = 0
+        self._expires_at: float | None = None
+
+    def _drop_if_expired(self) -> None:
+        if self._expires_at is not None and self._monotonic() >= self._expires_at:
+            self._count = 0
+            self._expires_at = None
+
+    async def get(self) -> int:
+        self._drop_if_expired()
+        return self._count
+
+    async def bump(self, *, ttl_seconds: int) -> int:
+        self._drop_if_expired()
+        self._count += 1
+        self._expires_at = self._monotonic() + ttl_seconds
+        return self._count
+
+    async def reset(self) -> None:
+        self._count = 0
+        self._expires_at = None
+
+
+class RedisProtectionStreakStore:
+    """Redis 등재 연속 거부 카운터 — Redis 장애용 프로세스 로컬 미러를 동반한다.
+
+    - 키 ``rail-waitlist:seat-status:protection-streak:korail-browser``: 쿨다운
+      홀드(``…:cooldown:``)와 별도 네임스페이스. 값은 정수 카운터이고 TTL은
+      거부마다 갱신되는 슬라이딩 창(protection_streak_ttl_seconds)이다.
+    - 안전 방향: Redis 오류 중에도 미러가 카운팅을 이어간다 — 장애 창에 램프가
+      베이스로 초기화돼 과잉 조회로 회귀하는 것(과잉 반복 금지)을 막는다.
+      Redis 복원 시 권위는 Redis 값으로 되돌아간다(장애 중 유실분은 이후 다시 쌓인다).
+    - 해석 불가 값(외부 오염)은 0으로 강등한다 — 오염이 과잉 서리를 유발하지
+      않도록 fail-closed로 베이스 램프부터 다시 시작한다.
+    """
+
+    def __init__(
+        self,
+        redis: Redis,
+        *,
+        key: str = KORAIL_BROWSER_PROTECTION_STREAK_KEY,
+        fallback: ProtectionStreakStore | None = None,
+    ) -> None:
+        self._redis = redis
+        self._key = f"rail-waitlist:seat-status:protection-streak:{key}"
+        self._fallback: ProtectionStreakStore = fallback or MemoryProtectionStreakStore()
+
+    async def get(self) -> int:
+        try:
+            raw = await self._redis.get(self._key)
+        except RedisError:
+            return await self._fallback.get()
+        if raw is None:
+            return 0
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return 0
+
+    async def bump(self, *, ttl_seconds: int) -> int:
+        # 미러를 먼저 갱신한다 — Redis 쓰기 실패 시에도 로컬 카운팅이 단절되지 않게.
+        await self._fallback.bump(ttl_seconds=ttl_seconds)
+        try:
+            async with self._redis.pipeline(transaction=True) as pipeline:
+                pipeline.incr(self._key)
+                pipeline.expire(self._key, ttl_seconds)
+                count, _ttl = await pipeline.execute()
+            return max(0, int(count))
+        except RedisError:
+            return await self._fallback.get()
+
+    async def reset(self) -> None:
+        await self._fallback.reset()
+        try:
+            await self._redis.delete(self._key)
         except RedisError:
             return

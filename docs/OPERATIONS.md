@@ -1692,7 +1692,20 @@ API가 아니라 워커의 만료 워치 처리(`process_due_watches`)임이 확
 유예가 끝나는 순간 프로브가 방금 만료된 홀드 대신 조회 표면에 다시 닿고, 처리 오버헤드(~4초)
 만큼 주기가 밀린다. 이 워치 수준 유예는 워커 로그 `event=observation_group_deferred`
 (`stage=before_query|after_error`, `defer_seconds=`, `watch_count=`)로 남으므로 다음
-에피소드에서는 Redis TTL·DB 필드 역산 없이 서리 지평선을 바로 읽을 수 있다. 조회 단계
+에피소드에서는 Redis TTL·DB 필드 역산 없이 서리 지평선을 바로 읽을 수 있다.
+
+단, 마커 값의 해석 주의: `watch_count`는 유예 시점의 후보 워치 수이며 DB 쓰기 완료 건수가
+아니다 — 마커는 `observations/group_application.py:1010-1011`(before_query)·`:1094-1100`
+(after_error)에서 유예 기록(DB 쓰기)보다 먼저 남는다. `defer_seconds`는 그룹 시작(now)부터
+유예 지평선까지의 정수 초(`:267`)로, Redis TTL이나 램프 단계 증거나 아니다 — 마커의 정확값을
+램프 확장·Redis 홀드 증거로 쓰지 말 것. 또 워커 경로는 스윕마다 새 쿼리 런타임이 생겨
+카운터가 0부터 시작하므로(`provider_adapters/korail_browser_query_runtime.py:85`) 스윕당
+첫 거부만 base×1=60초 공유 홀드를 무조건 덮어써서(`:366-375`·`:394`) 에피소드 중 워커
+유예 간격은 베이스 60초에 고정된다 — 램프가 워커 간격까지 실제 전달되는 데는 카운터
+영속화·공유 홀드 전파 후속 구현이 필요하며, 위 '같은 램프를 따른다'는 관측 그룹의 소비
+계약 기준이다(POLICY_AND_SAFETY.md 조회 단계 제한 단락 참조).
+
+조회 단계
 제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을
 열지 않는다(12-19 개정, t_3d9c9b56 — '인증·조회·예약의 공통 대기' 단락의 개정 경계 참조). 두
 sidecar의 이 구조화 로그는 서비스별 파일과 Docker stdout/stderr에 함께 남습니다.

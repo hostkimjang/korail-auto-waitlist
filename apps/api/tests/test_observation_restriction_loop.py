@@ -28,6 +28,7 @@ KORAIL 소유자 쪽 램프 배선 자체는 ``test_korail_browser_seat_source.p
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 
 import pytest
@@ -42,9 +43,11 @@ from rail_waitlist.domain import (
 from rail_waitlist.korail_sidecar.protection_backoff import protection_backoff_seconds
 from rail_waitlist.models import Watch, WatchCandidate
 from rail_waitlist.observations.group_application import (
+    WATCH_DEFERRAL_JITTER_MAX_RATIO,
     ObservationGroupDependencies,
     ObservationTarget,
     process_watch_group_observation,
+    watch_deferral_jitter_seconds,
 )
 from rail_waitlist.reservations.attempt_policy import (
     is_unresolved_unknown_manual_rearm_source,
@@ -380,3 +383,91 @@ async def test_post_error_deferral_logs_the_restriction_horizon(
     assert "stage=after_error" in caplog.text
     assert "watch_count=1" in caplog.text
     assert "defer_seconds=60" in caplog.text
+
+
+def test_watch_deferral_jitter_is_deterministic_and_capped_by_policy() -> None:
+    # 카드 t_ebeebe7f ①: 지터는 워치 ID 해시 기반 결정론 함수다 — 재기동·다수
+    # 프로세스에서 동일 워치가 같은 오프셋을 유지하고, 유예 시간의 10% 상한을
+    # 넘지 않으며, 해시 분산으로 동시 깨어남이 나뉜다.
+    span = 600
+    cap = int(span * WATCH_DEFERRAL_JITTER_MAX_RATIO)
+    assert cap == 60
+    sample_ids = [f"jitter-sample-{index}" for index in range(50)]
+    values = [
+        watch_deferral_jitter_seconds(watch_id, span, WATCH_DEFERRAL_JITTER_MAX_RATIO)
+        for watch_id in sample_ids
+    ]
+    assert all(0 <= value <= cap for value in values)
+    # 분산 실증: 서로 다른 워치 ID가 서로 다른 기상 오프셋을 만든다(전원 동일 아님).
+    assert len(set(values)) >= 2
+    # 결정론: 동일 입력은 동일 출력 — 실행·재기동 간 드리프트가 없다.
+    assert values == [
+        watch_deferral_jitter_seconds(watch_id, span, WATCH_DEFERRAL_JITTER_MAX_RATIO)
+        for watch_id in sample_ids
+    ]
+    # 비율 방어: 기본 0·음수는 무지터, 상한 초과 비율은 클램프 — 실패 시 안전 방향.
+    assert watch_deferral_jitter_seconds(sample_ids[0], span, 0.0) == 0
+    assert watch_deferral_jitter_seconds(sample_ids[0], span, -1.0) == 0
+    assert watch_deferral_jitter_seconds(sample_ids[0], span, 1.0) <= cap
+    # 짧은 유예는 정수 초 캡이 0 — 지터 없이 지평선을 그대로 따른다.
+    assert watch_deferral_jitter_seconds(sample_ids[0], 5, WATCH_DEFERRAL_JITTER_MAX_RATIO) == 0
+    assert watch_deferral_jitter_seconds(sample_ids[0], 0, WATCH_DEFERRAL_JITTER_MAX_RATIO) == 0
+    assert watch_deferral_jitter_seconds(sample_ids[0], -5, WATCH_DEFERRAL_JITTER_MAX_RATIO) == 0
+
+
+async def test_watch_deferral_jitter_spreads_wakes_without_touching_markers_or_contract(
+    app,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # 카드 t_ebeebe7f ①: 지터 활성 조성에서 워치 기상 시각만 나뉜다 — 그룹 마커는
+    # 비지터 지평선을 그대로 기록하고, 워치 유예 계약(cooldown_until ==
+    # next_check_at)과 지평선 하한(공유 홀드 만료 전에 깨어나지 않음)은 보존된다.
+    session_factory = app.state.test_session_factory
+    start = datetime(2026, 12, 24, 0, 0, 0, tzinfo=UTC)
+    clock = [start]
+    watch_ids = [
+        await persist_due_watch(
+            session_factory,
+            dedupe_key=f"restriction-jitter-{index}",
+            now=start,
+        )
+        for index in range(3)
+    ]
+    adapter = RampingRestrictionAdapter(clock=clock)
+    adapter.hold_until = start + timedelta(minutes=10)
+    group_dependencies = replace(
+        dependencies(session_factory, []),
+        watch_deferral_jitter_ratio=WATCH_DEFERRAL_JITTER_MAX_RATIO,
+    )
+    caplog.set_level(logging.INFO, logger="rail_waitlist.observations.group_application")
+
+    await process_watch_group_observation(
+        watch_ids,
+        start,
+        provider=Provider.MOCK,
+        adapter=adapter,
+        lease_grant=None,
+        dependencies=group_dependencies,
+    )
+
+    # 마커 불변: 지터와 무관하게 그룹 지평선(비지터)·리터럴 필드를 그대로 남긴다.
+    assert DEFER_LOG_MARKER in caplog.text
+    assert "stage=before_query" in caplog.text
+    assert "defer_seconds=600" in caplog.text
+    assert adapter.observe_calls == 0
+    horizon = start + timedelta(minutes=10)
+    span_seconds = 600
+    for watch_id in watch_ids:
+        watch = await load_watch(session_factory, watch_id)
+        expected_jitter = watch_deferral_jitter_seconds(
+            watch_id,
+            span_seconds,
+            WATCH_DEFERRAL_JITTER_MAX_RATIO,
+        )
+        assert expected_jitter <= int(span_seconds * WATCH_DEFERRAL_JITTER_MAX_RATIO)
+        # 워치 유예 계약: 두 필드는 항상 같은(지터 포함) 시각을 가리킨다.
+        assert utc(watch.cooldown_until) == utc(watch.next_check_at)
+        # 지터는 지평선에 더하는 방향만 — 홀드 만료 전에 깨어나지 않는다(안전 방향).
+        assert utc(watch.next_check_at) == horizon + timedelta(seconds=expected_jitter)
+        assert utc(watch.next_check_at) >= horizon
+        assert watch.observation_in_flight_until is None

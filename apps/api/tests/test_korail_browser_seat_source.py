@@ -169,6 +169,7 @@ def source(
     protection_streak: MemoryProtectionStreakStore | None = None,
     now: datetime | None = None,
     timeout_seconds: float = 35,
+    protection_cooldown_seconds: int = 300,
 ) -> KorailBrowserSeatSource:
     return KorailBrowserSeatSource(
         enabled=True,
@@ -176,7 +177,7 @@ def source(
         cache_ttl_seconds=30,
         timeout_seconds=timeout_seconds,
         rate_limit_cooldown_seconds=1800,
-        protection_cooldown_seconds=300,
+        protection_cooldown_seconds=protection_cooldown_seconds,
         transport=transport,
         monotonic=lambda: 100.0,
         now=lambda: now or datetime(2026, 8, 2, 2, 47, tzinfo=KOREA),
@@ -782,6 +783,71 @@ async def test_successful_observation_in_one_sweep_resets_the_ramp_for_later_swe
     # 리셋 확인: 적산 램프가 남아 있었다면 600초였다.
     assert stored.retry_after_seconds == 300
     assert await streak.get() == 1
+
+
+async def test_base_restoration_regresses_the_protection_ladder_to_design_values() -> None:
+    # 카드 t_ebeebe7f ②(리드 #1754 요청): 운영 즉시 완화로 베이스를 600으로
+    # 올렸다가 에피소드 종료 후 60으로 되돌리면, 램프 사다리가 설계값
+    # (60→120→300→600)으로 회귀하는지를 소스→쿼리 런타임→영속 카운터 체인으로
+    # 고정한다(캐릭터라이제이션 — 현재 구현이 이미 만족하는 계약의 문서화).
+    now = 100.0
+    cooldown = MemoryCooldownStore(lambda: now)
+    streak = MemoryProtectionStreakStore(monotonic=lambda: now)
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+
+    # 단계 A — 고베이스(600) 시기: 1·2단계 홀드는 600/1200초, 적산 카운터 2.
+    # 리드 실측(제한 간격 정확히 600초, 12-24)이 이 시기의 베이스×1 홀드다.
+    for expected_hold in (600, 1200):
+        high_base_source = source(
+            transport,
+            cooldown_store=cooldown,
+            protection_streak=streak,
+            protection_cooldown_seconds=600,
+        )
+        await high_base_source.overlay([timetable_item()], **overlay_arguments())
+        stored = await cooldown.get("korail-browser")
+        assert stored is not None
+        assert stored.retry_after_seconds == expected_hold
+        now += float(expected_hold) + 1.0
+    assert await streak.get() == 2
+
+    # 단계 B — 베이스 복원(60): 잔여 카운터(2)가 새 베이스 사다리와 결합해 3단계
+    # (60×5=300초)부터 이어진다 — 안전 방향(조회를 더 줄이는 쪽)이며, 거부마다
+    # 갱신되는 TTL 창도 새 베이스 기준(60×20=1200초)으로 수축한다.
+    restored_source = source(
+        transport,
+        cooldown_store=cooldown,
+        protection_streak=streak,
+        protection_cooldown_seconds=60,
+    )
+    await restored_source.overlay([timetable_item()], **overlay_arguments())
+    stored = await cooldown.get("korail-browser")
+    assert stored is not None
+    assert stored.retry_after_seconds == 300
+    assert await streak.get() == 3
+
+    # 단계 C — 카운터 창 만료: 구 베이스-era 창(12000초)이라면 아직 생존해 있어야
+    # 하나, 복원 베이스의 1200초 창을 넘으면 0으로 내린다(에피소드 종료 semantics).
+    now += 1199.0
+    assert await streak.get() == 3
+    now += 2.0
+    assert await streak.get() == 0
+
+    # 단계 D — 설계값 회귀 확정: 창 만료 후 첫 거부는 베이스×1(60초), 다음 거부
+    # 는 120초 — 사다리 형태가 새 베이스로 복구된다(상한 600까지의 전체 형태는
+    # 순수 정책 테스트와 스윕 횡단 적산 회귀 테스트가 고정한다).
+    for expected_hold in (60, 120):
+        design_source = source(
+            transport,
+            cooldown_store=cooldown,
+            protection_streak=streak,
+            protection_cooldown_seconds=60,
+        )
+        await design_source.overlay([timetable_item()], **overlay_arguments())
+        stored = await cooldown.get("korail-browser")
+        assert stored is not None
+        assert stored.retry_after_seconds == expected_hold
+        now += float(expected_hold) + 1.0
 
 
 async def test_ordinary_failures_never_open_more_than_five_minute_cooldown() -> None:

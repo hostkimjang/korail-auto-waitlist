@@ -104,6 +104,7 @@ DEPENDENCY_WIRING = {
         "record_seat_observation": "record_seat_observation",
         "reserve_winner": "reserve_winner",
         "session_factory": "SessionFactory",
+        "watch_deferral_jitter_ratio": "WATCH_DEFERRAL_JITTER_MAX_RATIO",
     },
     ("_observation_group_dependencies", "ObservationRecordingDependencies"): {
         "add_outbox_event": "add_outbox_event",

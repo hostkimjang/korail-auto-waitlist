@@ -31,6 +31,7 @@ from .observations.due_provider_policy import (
 from .observations.due_runtime import DueSweepRuntimeDependencies
 from .observations.due_runtime import process_due_watches as process_due_watches_runtime
 from .observations.group_application import (
+    WATCH_DEFERRAL_JITTER_MAX_RATIO,
     LockedLeaseCurrent,
     ObservationGroupDependencies,
     ObservationTarget,
@@ -328,6 +329,7 @@ def _observation_group_dependencies(
             lock_execution_lease_current,
         ),
         provider_call_errors=(ProviderUnavailable, RuntimeError, ValueError),
+        watch_deferral_jitter_ratio=WATCH_DEFERRAL_JITTER_MAX_RATIO,
     )
 
 

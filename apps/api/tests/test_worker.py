@@ -34,6 +34,7 @@ from rail_waitlist.models import (
     WatchTransitionHistory,
 )
 from rail_waitlist.observations.group_application import (
+    WATCH_DEFERRAL_JITTER_MAX_RATIO,
     ObservationGroupDependencies,
     ObservationTarget,
     defer_watch_group_observation,
@@ -4514,8 +4515,18 @@ async def test_provider_source_cooldown_defers_due_watch_without_error_observati
             .where(WatchCandidate.watch_id == watch_id)
         )
         assert watch.status is WatchStatus.SCHEDULED
-        assert watch.cooldown_until.replace(tzinfo=timezone.utc) == deferred_until
-        assert watch.next_check_at.replace(tzinfo=timezone.utc) == deferred_until
+        # 카드 t_ebeebe7f: 운영 조성이 유예 지터 상한을 주입하므로 워치 기상 시각은
+        # 비지터 지평선 이상 '지평선+유예 시간의 10%' 이하 밴드 안에 있고, 두 필드는
+        # 항상 같은 값이다(워치 유예 계약 cooldown_until == next_check_at 유지).
+        cooldown_utc = watch.cooldown_until.replace(tzinfo=timezone.utc)
+        next_check_utc = watch.next_check_at.replace(tzinfo=timezone.utc)
+        assert cooldown_utc == next_check_utc
+        max_jitter_seconds = int(
+            (deferred_until - now).total_seconds() * WATCH_DEFERRAL_JITTER_MAX_RATIO
+        )
+        assert (
+            deferred_until <= cooldown_utc <= deferred_until + timedelta(seconds=max_jitter_seconds)
+        )
         assert observation_count == 0
         assert await session.scalar(select(func.count()).select_from(ReservationAttempt)) == 0
         lease = await session.get(
@@ -4841,3 +4852,10 @@ async def test_elapsed_active_watches_expire_without_provider_work(app, db_engin
         )
         assert len(notifications) == len(active_statuses)
         assert {event.payload["status"] for event in notifications} == {"expired"}
+
+
+def test_worker_observation_dependencies_enable_the_watch_deferral_jitter() -> None:
+    # 카드 t_ebeebe7f ①: 지터는 단위 조성 기본값(0=비활성)이 아니라 운영 조성이
+    # 상한 비율을 주입한다 — 워커 팩토리의 배선을 핀으로 고정한다.
+    group_dependencies = worker_module._observation_group_dependencies()
+    assert group_dependencies.watch_deferral_jitter_ratio == WATCH_DEFERRAL_JITTER_MAX_RATIO

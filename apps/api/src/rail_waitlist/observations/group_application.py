@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -236,6 +237,9 @@ class ObservationGroupDependencies:
     lease_is_current: LeaseCurrent
     lease_is_current_in_session: LockedLeaseCurrent
     provider_call_errors: tuple[type[Exception], ...]
+    # 워치 유예 지터 비율(카드 t_ebeebe7f): 0=비활성 기본값 — 기존 계약 테스트의
+    # 지평선 정확 일치를 보존하고, 운영 조성(워커 팩토리)만 상한 비율을 주입한다.
+    watch_deferral_jitter_ratio: float = 0.0
     now: UtcNow = _utc_now
 
 
@@ -266,6 +270,32 @@ def _log_group_deferred(
         horizon.isoformat(),
         max(0, int((horizon - _as_utc(now)).total_seconds())),
     )
+
+
+#: 워치 유예 지터 상한(카드 t_ebeebe7f) — POLICY_AND_SAFETY가 정의한 대역이다:
+#: 유예 시간의 0~10%를 넘길 수 없으며 워치 유예 계층에만 적용한다(어댑터 마커 불변).
+WATCH_DEFERRAL_JITTER_MAX_RATIO: float = 0.1
+
+
+def watch_deferral_jitter_seconds(watch_id: str, defer_seconds: int, ratio: float) -> int:
+    """동시 깨어남을 나누는 결정론적 워치 유예 지터 — 정수 초, [0, 유예×ratio].
+
+    동일 만료 지점에 유예된 다중 워치가 함께 깨어나 프로브가 동시화되는 것을 막는다.
+    워치 ID의 SHA-256 해시로 [0,1) 단위 분수를 만들어 유예 시간의 ``ratio``(상한
+    ``WATCH_DEFERRAL_JITTER_MAX_RATIO``) 이내 오프셋으로 환산한다. 해시 기반이라
+    재기동·다수 프로세스에서 동일 워치가 같은 오프셋을 유지하고 회귀 테스트가
+    비결정성이 아니다. 지터는 지평선에 '더하는' 방향뿐이라 워치가 공유 홀드가
+    만료되기 전에 깨어나지 않는다(안전 방향). 그룹 유예 마커
+    (``event=observation_group_deferred``)와 어댑터 ``cooldown_seconds=`` 리터럴은
+    이 함수 바깥에서 그대로 남는다 — 이 계층 전용 정책이다.
+    """
+    bounded = min(max(ratio, 0.0), WATCH_DEFERRAL_JITTER_MAX_RATIO)
+    cap = int(defer_seconds * bounded)
+    if cap <= 0:
+        return 0
+    digest = hashlib.sha256(watch_id.encode("utf-8")).digest()
+    fraction = int.from_bytes(digest[:8], "big") / float(1 << 64)
+    return min(int(fraction * (cap + 1)), cap)
 
 
 async def retryable_reservation_episode_key(
@@ -779,9 +809,24 @@ async def defer_watch_group_observation(
                     )
                 ).all()
             )
+            defer_span_seconds = max(
+                0,
+                int((deferred_until - _as_utc(now)).total_seconds()),
+            )
             for watch in watches:
-                watch.cooldown_until = deferred_until
-                watch.next_check_at = deferred_until
+                # 지터는 워치별 기상 시각만 나눈다 — 두 필드에 같은 값을 박아 워치
+                # 유예 계약(cooldown_until == next_check_at)을 보존하고, 그룹 마커는
+                # 비지터 지평선을 그대로 남긴다. 더하는 방향뿐이라 홀드 만료 전에
+                # 깨어나지 않는다(실패 시 안전 방향).
+                wake_at = deferred_until + timedelta(
+                    seconds=watch_deferral_jitter_seconds(
+                        watch.id,
+                        defer_span_seconds,
+                        dependencies.watch_deferral_jitter_ratio,
+                    )
+                )
+                watch.cooldown_until = wake_at
+                watch.next_check_at = wake_at
                 watch.observation_in_flight_until = None
             await session.commit()
         except Exception:

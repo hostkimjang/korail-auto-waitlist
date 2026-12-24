@@ -1686,7 +1686,14 @@ base×(1, 2, 5, 10) 램프로 점진 확장된다(t_935016a2): 기본값 60초�
 '과잉 반복·거부 후 강제 재시도' 금지 원칙에 맞게 간격을 점진 넓힌다. 로그의 `cooldown_seconds=`
 값은 지금 단계의 램프 값이고, API 쪽 공유 홀드(`korail-browser` 키)와 관측 지연
 (`observation_deferred_until`)도 같은 램프를 따르므로 에피소드 중 조회 주기 확대가 관측 루프에
-그대로 반영된다. 조회 단계 제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을
+그대로 반영된다. 12-24 포렌식(t_11786671)에서 에피소드 중 ~64초 주기의 강제 재시도 호출자는
+API가 아니라 워커의 만료 워치 처리(`process_due_watches`)임이 확인됐다 — 관측 실패 시 워치
+다음 확인(`cooldown_until == next_check_at`)을 공유 홀드 만료 지점만큼 유예하기 때문에
+유예가 끝나는 순간 프로브가 방금 만료된 홀드 대신 조회 표면에 다시 닿고, 처리 오버헤드(~4초)
+만큼 주기가 밀린다. 이 워치 수준 유예는 워커 로그 `event=observation_group_deferred`
+(`stage=before_query|after_error`, `defer_seconds=`, `watch_count=`)로 남으므로 다음
+에피소드에서는 Redis TTL·DB 필드 역산 없이 서리 지평선을 바로 읽을 수 있다. 조회 단계
+제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을
 열지 않는다(12-19 개정, t_3d9c9b56 — '인증·조회·예약의 공통 대기' 단락의 개정 경계 참조). 두
 sidecar의 이 구조화 로그는 서비스별 파일과 Docker stdout/stderr에 함께 남습니다.
 분류되지 않은 내부 예외는 `outcome=source_unavailable stage=unexpected_backend_error`로 끝나며, 로그 끝에

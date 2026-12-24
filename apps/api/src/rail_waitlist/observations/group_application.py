@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -66,6 +67,7 @@ CONCLUSIVE_UNAVAILABLE_SEAT_STATUSES = frozenset(
         SeatObservationStatus.OUT_OF_SERVICE,
     }
 )
+logger = logging.getLogger("rail_waitlist.observations.group_application")
 
 
 class AsyncSessionFactory(Protocol):
@@ -241,6 +243,29 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _log_group_deferred(
+    provider: Provider,
+    watch_ids: list[str],
+    deferred_until: datetime,
+    now: datetime,
+    *,
+    stage: str,
+) -> None:
+    # 에피소드 포렌식(t_11786671): 워치 수준 유예는 그때까지 로그 자국이 없어 ~64초
+    # 강제 재시도 루프를 Redis TTL과 DB next_check_at 역산으로만 재구성할 수 있었다.
+    # 이 마커가 다음 확인을 미루는 지평선(서리)을 출처 모듈에서 바로 보이게 한다.
+    horizon = _as_utc(deferred_until)
+    logger.info(
+        "Observation group deferred event=observation_group_deferred "
+        "provider=%s stage=%s watch_count=%d deferred_until=%s defer_seconds=%d",
+        provider.value,
+        stage,
+        len(watch_ids),
+        horizon.isoformat(),
+        max(0, int((horizon - _as_utc(now)).total_seconds())),
+    )
 
 
 async def retryable_reservation_episode_key(
@@ -982,6 +1007,7 @@ async def process_watch_group_observation(
     if deferred_until is not None and _as_utc(deferred_until) > now:
         if not await _lease_allows_external_work(lease_grant, dependencies=dependencies):
             return
+        _log_group_deferred(provider, watch_ids, deferred_until, now, stage="before_query")
         await defer_watch_group_observation(
             watch_ids,
             deferred_until,
@@ -1065,6 +1091,13 @@ async def process_watch_group_observation(
                         lease_grant, dependencies=dependencies
                     ):
                         return
+                    _log_group_deferred(
+                        provider,
+                        list(prepared),
+                        deferred_until,
+                        now,
+                        stage="after_error",
+                    )
                     await defer_watch_group_observation(
                         list(prepared),
                         deferred_until,

@@ -12,7 +12,7 @@ from .timetable_management.schemas import SeatAvailabilityNotObservedReason
 
 KORAIL_BROWSER_COOLDOWN_KEY = "korail-browser"
 KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY = "korail-browser-outage"
-KORAIL_BROWSER_PROTECTION_STREAK_KEY = "korail...reak"
+KORAIL_BROWSER_PROTECTION_STREAK_KEY = "korail-browser"
 SRT_COOLDOWN_KEY = "srt"
 
 

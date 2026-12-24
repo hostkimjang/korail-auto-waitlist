@@ -149,6 +149,24 @@ def streak_full_key() -> str:
     return f"rail-waitlist:seat-status:protection-streak:{KORAIL_BROWSER_PROTECTION_STREAK_KEY}"
 
 
+# 문서(CHECKLIST 운영 확인 행·OPERATIONS·POLICY)와 RedisProtectionStreakStore
+# docstring이 명시하는 풀 키 리터럴 — 상수에서 파생하지 않고 하드코딩한다.
+# 상수 오타는 파생 헬퍼(streak_full_key)를 통과하므로 리터럴 대조로만 잡힌다.
+DOCUMENTED_STREAK_FULL_KEY = "rail-waitlist:seat-status:protection-streak:korail-browser"
+
+
+async def test_protection_streak_writes_the_documented_full_key_literal() -> None:
+    # 재발 방지 핀(카드 t_54fd4716): 실제로 기록되는 풀 키가 문서 계약 리터럴과
+    # 일치해야 한다. 수정 전 상수("korail...reak")에서는 실패한다.
+    redis = FakeStreakRedis()
+    store = RedisProtectionStreakStore(redis)
+
+    await store.bump(ttl_seconds=1200)
+
+    assert list(redis.values) == [DOCUMENTED_STREAK_FULL_KEY]
+    assert redis.ttls[DOCUMENTED_STREAK_FULL_KEY] == 1200
+
+
 async def test_protection_streak_is_visible_to_a_new_store_instance() -> None:
     # 워커 스윕·프로세스 재시작이 이어져도 적산 카운터가 살아 있어야 램프가 실효된다.
     redis = FakeStreakRedis()

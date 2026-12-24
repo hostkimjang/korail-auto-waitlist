@@ -4525,9 +4525,17 @@ async def test_idle_owner_read_error_closes_gate_then_rechecks_only_proven_login
     assert delay is not None and (delay > 0) is retry
 
 
-@pytest.mark.parametrize("failure", ["db", "cancel", "get"])
+@pytest.mark.parametrize(
+    ("failure", "ready_before_commit"),
+    [
+        pytest.param("db", False, id="db"),
+        pytest.param("cancel", False, id="cancel"),
+        pytest.param("get", False, id="get"),
+        pytest.param("db", True, id="db-ready-before-commit"),
+    ],
+)
 async def test_idle_login_settlement_survives_demotion_interruption(
-    app, db_engine, monkeypatch, failure
+    app, db_engine, monkeypatch, failure, ready_before_commit
 ) -> None:
     class Budget(MemoryIdleLoginBudgetStore):
         offline = False
@@ -4541,10 +4549,19 @@ async def test_idle_login_settlement_survives_demotion_interruption(
             refunds.append(owner)
             await super().refund_budget(provider, account_id, credential_version, owner)
 
+        async def reserve_budget(
+            self, provider: Provider, account_id: str, credential_version: int, owner: str
+        ) -> bool:
+            reserved = await super().reserve_budget(provider, account_id, credential_version, owner)
+            if reserved:
+                charges.append(owner)
+            return reserved
+
     provider = Provider.KORAIL
     key = (provider, await _seed_account(app, auth_status="not_checked"), 9)
     store = Budget()
     refunds: list[str] = []
+    charges: list[str] = []
     verifier = StubRuntimeVerifier(snapshots={provider: _cold_snapshot(provider)})
 
     async def tick():
@@ -4591,13 +4608,43 @@ async def test_idle_login_settlement_survives_demotion_interruption(
             event.remove(db_engine.sync_engine, "before_cursor_execute", fail_settlement)
     assert (await _halt_row(app)).last_auth_status == "not_checked"
     assert refunds == [] and await store.budget_owner(*key) == old
-    # Two restarted managers see the same pending release. Only one may refund
-    # it and perform a new login; the losing manager cannot spend the new claim.
-    assert sum(await asyncio.gather(tick(), tick())) == 1
+    if ready_before_commit:
+        # Hold the first manager after it publishes READY but before it can
+        # persist authentication. The second manager reconciles locally.
+        ready = asyncio.Event()
+        reconciled = asyncio.Event()
+        prewarm = verifier.prewarm
+
+        async def publish_ready_and_wait(provider, credentials):
+            verification = await prewarm(provider, credentials)
+            ready.set()
+            await reconciled.wait()
+            return verification
+
+        async def reconcile_before_commit():
+            await ready.wait()
+            result = await tick()
+            assert (await _halt_row(app)).last_auth_status == "authenticated"
+            reconciled.set()
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(verifier, "prewarm", publish_ready_and_wait)
+            async with asyncio.timeout(10), asyncio.TaskGroup() as managers:
+                login = managers.create_task(tick())
+                reconcile = managers.create_task(reconcile_before_commit())
+        assert login.result() == reconcile.result() == 1
+    else:
+        await asyncio.gather(tick(), tick())
+
+    # The tick count includes local reconciliation. Assert the actual settlement
+    # and login effects: one refund of the old claim and one new login charge.
     assert await tick() == 0
     assert refunds == [old] and verifier.prewarm_calls == [(provider, 9)] * 2
     assert (await _halt_row(app)).last_auth_status == "authenticated"
-    assert await store.budget_owner(*key) not in (None, old)
+    current = await store.budget_owner(*key)
+    assert current is not None and current != old
+    assert charges == [old, current]
     assert await store.reserve_automatic(*key[:2], "third") == 0
     await store.finish_automatic(*key[:2], "third", refund=False)
     delay = await store.reserve_automatic(*key[:2], "limit")

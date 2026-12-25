@@ -1010,12 +1010,12 @@ class _PydollSession:
             if (type(error).__module__, type(error).__name__) != self._PAGE_LOAD_TIMEOUT_TYPE:
                 raise
             logger.warning("KORAIL initial search load timed out; validating redacted DOM")
-        initial_snapshot = await self._snapshot()
+        initial_snapshot = await self._pre_submit_snapshot()
         if classify_pydoll_page_block(initial_snapshot) is not None:
             return initial_snapshot
-        await self._search_driver.dismiss_search_notice(initial_snapshot)
+        await self._search_driver.dismiss_search_notice(initial_snapshot, pre_submit=True)
         await self._wait_for_exact_text("button", "열차 조회")
-        return await self._snapshot()
+        return await self._pre_submit_snapshot()
 
     async def navigate(self, url: str) -> PydollPageSnapshot:
         try:
@@ -1304,6 +1304,12 @@ class _PydollSession:
         previous_rows: set[tuple[str, str, str]],
     ) -> tuple[PydollPageSnapshot, bool]:
         return await self._search_driver.wait_for_result_growth(previous_rows)
+
+    async def _pre_submit_snapshot(self) -> PydollPageSnapshot:
+        try:
+            return await self._search_driver.pre_submit_snapshot()
+        except Exception:  # noqa: BLE001 -- DOM read failure degrades to full snapshot.
+            return await self._snapshot()
 
     async def _snapshot(self) -> PydollPageSnapshot:
         evidence = await self._search_response_protection.drain(

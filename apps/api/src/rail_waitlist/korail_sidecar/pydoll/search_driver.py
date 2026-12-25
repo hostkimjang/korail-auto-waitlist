@@ -14,6 +14,7 @@ from ..browser_contracts import BrowserSourceUnavailable
 from ..browser_protection import protection_trigger_from_text
 from ..browser_service_availability import provider_unavailable_trigger_from_page
 from ..search_progress import publish_search_progress
+from .dom_snapshot import pre_submit_snapshot as _dom_pre_submit_snapshot
 from .page_contracts import (
     PageContextLost,
     PydollIssuedTicketListSnapshot,
@@ -305,12 +306,41 @@ class PydollSearchDomDriver:
         self._applied_stations: dict[str, str] = {}
         self._applied_schedule: tuple[date, int] | None = None
 
+    async def pre_submit_snapshot(self) -> PydollPageSnapshot:
+        """Read body text, URL and title via ``DOM.getDocument`` only.
+
+        Pre-POST callers need only protection classification and the notice
+        presence gate, so this avoids the script-based ``snapshot()`` (which
+        collects train rows) and sends no ``Runtime.*`` command. Without the
+        CDP seam (unit-test drivers) the port snapshot is used instead.
+        """
+
+        if self._execute_command is None:
+            return await self._port._snapshot()
+        execute_command = self._execute_command
+
+        async def _send(command: dict[str, Any]) -> Mapping[str, Any]:
+            response = await execute_command(command)
+            if not isinstance(response, Mapping):
+                raise ValueError("CDP command returned an invalid response")
+            return response
+
+        try:
+            return await _dom_pre_submit_snapshot(
+                _send, network_responses=tuple(self._network_responses())
+            )
+        except Exception:  # noqa: BLE001 -- DOM read failure degrades to full snapshot.
+            return await self._port._snapshot()
+
+    async def _pre_submit_snapshot_or_port(self) -> PydollPageSnapshot:
+        return await self.pre_submit_snapshot()
+
     async def choose_station(self, kind: str, station: str) -> None:
         # The public announcement can arrive after open() returned. Observe its
         # existing shape at this control boundary before dispatching a station click.
-        snapshot = await self._port._snapshot()
+        snapshot = await self._pre_submit_snapshot_or_port()
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
-        snapshot = await self.dismiss_search_notice(snapshot, observe_current=True)
+        snapshot = await self.dismiss_search_notice(snapshot, observe_current=True, pre_submit=True)
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
         station_triggers = {"departure": "출발역 선택", "arrival": "도착역 선택"}
         trigger = await self._port._find_exact_visible("a", station_triggers[kind])
@@ -378,9 +408,7 @@ class PydollSearchDomDriver:
             await element.clear()
             return
         execute_command = self._execute_command
-        await execute_command(
-            {"method": "DOM.focus", "params": {"objectId": element._object_id}}
-        )
+        await execute_command({"method": "DOM.focus", "params": {"objectId": element._object_id}})
 
         async def key_event(
             event_type: str, key: str, code: str, virtual_key_code: int, *, modifiers: int = 0
@@ -407,7 +435,7 @@ class PydollSearchDomDriver:
         deadline = self._monotonic() + self._timeout_seconds
         retried_after_notice = False
         while self._monotonic() < deadline:
-            snapshot = await self._port._snapshot()
+            snapshot = await self._pre_submit_snapshot_or_port()
             _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
             dialogs = await self._port._visible_elements("[role='dialog']")
             station_dialogs = [dialog for dialog in dialogs if "기차역 조회" in await dialog.text]
@@ -424,7 +452,7 @@ class PydollSearchDomDriver:
                 report_unrecognized=self._notice_report_sink,
             )
             if closed:
-                snapshot = await self._port._snapshot()
+                snapshot = await self._pre_submit_snapshot_or_port()
                 _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
                 # A click may have opened the station dialog behind the announcement.
                 # Inspect again after verified dismissal before considering another click.
@@ -655,9 +683,7 @@ class PydollSearchDomDriver:
             raise BrowserSourceUnavailable("departure_hour_find")
         apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
         await apply_button.click()
-        await self._wait_for_dialog_closed(
-            "날짜 선택", failure_stage="departure_schedule_readback"
-        )
+        await self._wait_for_dialog_closed("날짜 선택", failure_stage="departure_schedule_readback")
         self._applied_schedule = (travel_date, departure_hour)
 
     async def current_station(self, kind: str) -> str:
@@ -729,7 +755,11 @@ class PydollSearchDomDriver:
             last = await self._port._snapshot()
 
     async def dismiss_search_notice(
-        self, snapshot: PydollPageSnapshot, *, observe_current: bool = False
+        self,
+        snapshot: PydollPageSnapshot,
+        *,
+        observe_current: bool = False,
+        pre_submit: bool = False,
     ) -> PydollPageSnapshot:
         if self._snapshot_requires_expansion_stop(snapshot):
             return snapshot
@@ -743,6 +773,8 @@ class PydollSearchDomDriver:
             timeout_seconds=self._timeout_seconds,
             report_unrecognized=self._notice_report_sink,
         )
+        if pre_submit:
+            return await self._pre_submit_snapshot_or_port() if closed else snapshot
         return await self._port._snapshot() if closed else snapshot
 
     async def expand_results(
@@ -856,9 +888,7 @@ class PydollSearchDomDriver:
             centre_y = sum(points[1::2]) / 4
             scroll_x = 0.0
             scroll_y = 0.0
-            metrics = await self._execute_command(
-                {"method": "Page.getLayoutMetrics", "params": {}}
-            )
+            metrics = await self._execute_command({"method": "Page.getLayoutMetrics", "params": {}})
             if isinstance(metrics, Mapping):
                 viewport = metrics.get("result", {}).get("visualViewport", {})
                 if isinstance(viewport, Mapping):

@@ -496,7 +496,8 @@ async def test_window_polling_and_animation_preserve_stability_errors_and_cancel
         (8, 9),
         sleep=animation_sleep,
     )
-    animation_sleep.assert_awaited_once_with(0.3)
+    # Polling returns on the first matching read without a script duration.
+    animation_sleep.assert_not_awaited()
 
     for dialog, expected_error in (
         (_Dialog(250), BrowserSourceUnavailable),
@@ -504,7 +505,10 @@ async def test_window_polling_and_animation_preserve_stability_errors_and_cancel
         (_Dialog(error=asyncio.CancelledError()), asyncio.CancelledError),
     ):
         failing = _Port()
-        failing.reads = [[_candidate(7)]]
+        if isinstance(expected_error, type) and issubclass(expected_error, asyncio.CancelledError):
+            failing.reads = [asyncio.CancelledError()]
+        else:
+            failing.reads = [[_candidate(7)] for _ in range(32)]
         with pytest.raises(expected_error) as raised:
             await owner.wait_for_hour_animation(
                 failing,

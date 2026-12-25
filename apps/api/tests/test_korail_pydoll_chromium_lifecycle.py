@@ -293,10 +293,13 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert options.arguments.count("--disable-blink-features=AutomationControlled") == 1
     # The probed Mac UA is part of the launch contract: the container Linux UA
     # was a KORAIL rejection signal, and this exact string is the verified value.
-    assert options.arguments.count(
-        "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-    ) == 1
+    assert (
+        options.arguments.count(
+            "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        )
+        == 1
+    )
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
     assert browser_facade._set_chromium_binary is set_chromium_binary

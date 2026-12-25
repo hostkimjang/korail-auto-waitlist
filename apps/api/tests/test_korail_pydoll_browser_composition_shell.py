@@ -169,6 +169,7 @@ METHOD_INVENTORIES = {
         "_row_matches_reservation",
         "_probe_reservation_terminal",
         "_wait_for_result_growth",
+        "_pre_submit_snapshot",
         "_snapshot",
         "_issued_ticket_snapshot",
         "_evaluate_value",
@@ -425,7 +426,10 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # `_search_execute_command` seam bound to tab._execute_command plus its
     # blank line, wired into PydollSearchDomDriver for the Runtime-free
     # 더보기 hit test and station-input clear.
-    assert len(source.splitlines()) <= 1_639
+    # Pre-POST DOM snapshot wiring (card t_6714fc94 round 2) adds 6 lines:
+    # the `_pre_submit_snapshot` seam delegating to the driver's DOM-only
+    # snapshot with a full-snapshot fallback (logic lives in dom_snapshot).
+    assert len(source.splitlines()) <= 1_645
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

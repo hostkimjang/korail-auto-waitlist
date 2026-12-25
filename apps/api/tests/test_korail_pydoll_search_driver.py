@@ -304,6 +304,11 @@ async def test_search_driver_resolves_station_helpers_after_construction(
     monkeypatch.setattr(session, "_find_exact_visible", find_exact)
     monkeypatch.setattr(session, "_visible_elements", visible_elements)
     monkeypatch.setattr(session, "_snapshot", AsyncMock(return_value=PydollPageSnapshot("", ())))
+    monkeypatch.setattr(
+        session._search_driver,
+        "pre_submit_snapshot",
+        AsyncMock(return_value=PydollPageSnapshot("", ())),
+    )
     session._tab = SimpleNamespace(
         execute_script=AsyncMock(return_value={"result": {"result": {"value": "absent"}}})
     )
@@ -696,11 +701,7 @@ class _LatePopupWorld:
         if method == "DOM.describeNode":
             params = command["params"]
             if isinstance(params, dict) and params.get("nodeId") == 42:
-                return {
-                    "result": {
-                        "node": {"nodeType": 1, "backendNodeId": self._hit_backend}
-                    }
-                }
+                return {"result": {"node": {"nodeType": 1, "backendNodeId": self._hit_backend}}}
             return {"result": {"node": {"nodeType": 1, "backendNodeId": 7}}}
         raise AssertionError(f"unexpected command {method!r}")
 
@@ -947,9 +948,7 @@ def _make_search_driver(execute_command=None) -> search_driver_module.PydollSear
         raise AssertionError("unused seam called")
 
     return search_driver_module.PydollSearchDomDriver(
-        port=cast(
-            "search_driver_module.SearchDomCompatibilityPort", SimpleNamespace()
-        ),
+        port=cast("search_driver_module.SearchDomCompatibilityPort", SimpleNamespace()),
         timeout_seconds=1.0,
         query=_unused,  # type: ignore[arg-type]
         execute_script=_unused,  # type: ignore[arg-type]
@@ -994,9 +993,7 @@ def _hit_test_execute_command(
             params = command["params"]
             if isinstance(params, dict) and params.get("nodeId") == 42:
                 return {
-                    "result": {
-                        "node": {"nodeType": hit_node_type, "backendNodeId": hit_backend}
-                    }
+                    "result": {"node": {"nodeType": hit_node_type, "backendNodeId": hit_backend}}
                 }
             return {"result": {"node": {"nodeType": 1, "backendNodeId": 7}}}
         raise AssertionError(f"unexpected command {method!r}")
@@ -1018,9 +1015,7 @@ async def test_more_button_covered_uses_dom_hit_test_not_runtime() -> None:
         "DOM.getNodeForLocation",
         "DOM.describeNode",
     }
-    assert not any(
-        str(command["method"]).startswith("Runtime.") for command in commands
-    )
+    assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
 
 
 @pytest.mark.asyncio
@@ -1042,9 +1037,7 @@ async def test_more_button_covered_fails_open_on_command_error() -> None:
 
     driver = _make_search_driver(execute_command=failing_command)
     assert await driver._more_button_click_is_covered(_FakeMoreButton()) is False
-    assert await _make_search_driver()._more_button_click_is_covered(
-        _FakeMoreButton()
-    ) is False
+    assert await _make_search_driver()._more_button_click_is_covered(_FakeMoreButton()) is False
 
 
 @pytest.mark.asyncio
@@ -1064,13 +1057,9 @@ async def test_clear_search_input_uses_dom_focus_and_input_keys() -> None:
         "params": {"objectId": "input-object-1"},
     }
     key_events = commands[1:]
-    assert [command["method"] for command in key_events] == [
-        "Input.dispatchKeyEvent"
-    ] * 6
+    assert [command["method"] for command in key_events] == ["Input.dispatchKeyEvent"] * 6
     keys = [
-        command["params"]["key"]
-        for command in key_events
-        if isinstance(command["params"], dict)
+        command["params"]["key"] for command in key_events if isinstance(command["params"], dict)
     ]
     assert keys == [
         "Control",
@@ -1083,29 +1072,82 @@ async def test_clear_search_input_uses_dom_focus_and_input_keys() -> None:
     assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
 
 
-def test_search_runtime_free_seams_have_no_runtime_calls() -> None:
-    """Pre-POST form reads and the 더보기 guard must not use Runtime.*.
+@pytest.mark.asyncio
+async def test_driver_pre_submit_snapshot_uses_dom_commands_only() -> None:
+    commands: list[dict[str, object]] = []
 
-    ``evaluate_value``/``evaluate_text`` are DOM-backed in dom_interaction;
-    the driver methods below must reach them only through those seams and
-    must not call ``execute_script`` themselves. Snapshot/notice observation
-    remain script-based and are covered by their own tests.
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        if command["method"] == "DOM.getDocument":
+            return {
+                "result": {
+                    "root": {
+                        "nodeType": 9,
+                        "nodeName": "#document",
+                        "children": [
+                            {
+                                "nodeType": 1,
+                                "nodeName": "BODY",
+                                "children": [{"nodeType": 3, "nodeValue": "열차 조회"}],
+                            }
+                        ],
+                    }
+                }
+            }
+        return {"result": {"currentIndex": -1, "entries": []}}
+
+    driver = _make_search_driver(execute_command=execute_command)
+    snapshot = await driver.pre_submit_snapshot()
+
+    assert snapshot.body_text == "열차 조회"
+    assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
+
+
+def test_pre_post_path_never_enables_runtime_domain() -> None:
+    """Pre-POST search modules must not enable the Runtime domain.
+
+    KORAIL's macro scoring keys on ``Runtime.enable`` (t_9eda32ce A/B:
+    Page+Network only succeeded, adding Runtime.enable rejected). The
+    converted seams read via ``DOM.*``/``Page.*``/``Input.*``; the only
+    remaining script evaluation on the pre-POST path is the public-notice
+    classifier in ``search_notice.py``, which evaluates without enabling
+    the domain. Pydoll element query/click internals may still send
+    ``Runtime.evaluate``/``callFunctionOn`` but never ``Runtime.enable``.
     """
 
     source_root = Path(__file__).resolve().parents[1] / "src" / "rail_waitlist"
-    dom_source = (
-        source_root / "korail_sidecar" / "pydoll" / "dom_interaction.py"
-    ).read_text(encoding="utf-8")
-    assert "execute_script" not in dom_source
-    assert "Runtime." not in dom_source
+    pydoll_root = source_root / "korail_sidecar" / "pydoll"
+    for name in (
+        "dom_interaction.py",
+        "dom_snapshot.py",
+        "live_dom.py",
+        "search_driver.py",
+        "search_hour_carousel_input.py",
+        "search_hour_carousel_observation.py",
+    ):
+        source = (pydoll_root / name).read_text(encoding="utf-8")
+        assert "Runtime.enable" not in source, name
+        assert "enable_runtime_events" not in source, name
+    dom_snapshot_source = (pydoll_root / "dom_snapshot.py").read_text(encoding="utf-8")
+    assert "Runtime." not in dom_snapshot_source
+    assert "execute_script" not in dom_snapshot_source
 
-    driver_path = source_root / "korail_sidecar" / "pydoll" / "search_driver.py"
-    tree = ast.parse(driver_path.read_text(encoding="utf-8"), filename=str(driver_path))
+    driver_path = pydoll_root / "search_driver.py"
+    driver_source = driver_path.read_text(encoding="utf-8")
+    tree = ast.parse(driver_source, filename=str(driver_path))
     methods = {
         node.name: node
         for node in ast.walk(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    for name in ("choose_station", "_wait_for_station_dialog"):
+        segment = ast.get_source_segment(driver_source, methods[name])
+        assert segment is not None
+        assert "await self._port._snapshot()" not in segment, name
+        assert "_pre_submit_snapshot_or_port" in segment, name
+    dismiss_segment = ast.get_source_segment(driver_source, methods["dismiss_search_notice"])
+    assert dismiss_segment is not None
+    assert "pre_submit: bool = False" in dismiss_segment
     for name in (
         "_more_button_click_is_covered",
         "_clear_search_input",
@@ -1116,9 +1158,7 @@ def test_search_runtime_free_seams_have_no_runtime_calls() -> None:
         "choose_schedule",
         "_wait_for_dialog_closed",
     ):
-        segment = ast.get_source_segment(
-            driver_path.read_text(encoding="utf-8"), methods[name]
-        )
+        segment = ast.get_source_segment(driver_source, methods[name])
         assert segment is not None
         assert "execute_script" not in segment, name
         assert "Runtime." not in segment, name

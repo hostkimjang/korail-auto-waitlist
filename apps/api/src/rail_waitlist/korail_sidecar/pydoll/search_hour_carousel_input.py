@@ -46,12 +46,45 @@ async def swipe_hour_carousel(
     dialog: Any,
     direction: str,
 ) -> None:
+    async def _dom_bounds(element: Any) -> dict[str, float] | None:
+        """Return viewport bounds from ``DOM.getContentQuads`` or ``None``.
+
+        ``get_bounds_using_js`` runs a script evaluation; production Pydoll
+        elements carry the DOM command seam, so the quad read keeps the
+        pre-POST path free of ``Runtime.*`` commands.
+        """
+
+        execute_command = getattr(element, "_execute_command", None)
+        object_id = getattr(element, "_object_id", None)
+        if not callable(execute_command) or not isinstance(object_id, str) or not object_id:
+            return None
+        response = await execute_command(
+            {"method": "DOM.getContentQuads", "params": {"objectId": object_id}}
+        )
+        result = response.get("result") if isinstance(response, dict) else None
+        quads = result.get("quads") if isinstance(result, dict) else None
+        if not isinstance(quads, list) or not quads:
+            return None
+        points = [point for quad in quads if isinstance(quad, list) for point in quad]
+        if len(points) < 8 or not all(isinstance(point, (int, float)) for point in points):
+            return None
+        xs = points[0::2]
+        ys = points[1::2]
+        return {
+            "x": float(min(xs)),
+            "y": float(min(ys)),
+            "width": float(max(xs) - min(xs)),
+            "height": float(max(ys) - min(ys)),
+        }
+
     viewports = await port._visible_elements(".slideWrap .slick-list", scope=dialog)
     if len(viewports) != 1:
         raise BrowserSourceUnavailable("departure_hour_navigate")
     try:
         await viewports[0].scroll_into_view()
-        bounds = await viewports[0].get_bounds_using_js()
+        bounds = await _dom_bounds(viewports[0])
+        if bounds is None:
+            bounds = await viewports[0].get_bounds_using_js()
         x = float(bounds["x"])
         y = float(bounds["y"])
         width = float(bounds["width"])
@@ -118,6 +151,40 @@ async def navigate_hour_carousel_by_keyboard(
 ) -> bool:
     """Use the picker viewport's documented keyboard-style navigation when focusable."""
 
+    async def _dispatch_key(
+        port: PydollHourCarouselInputPort, key: str, code: str, virtual_key_code: int
+    ) -> None:
+        for event_type in ("rawKeyDown", "keyUp"):
+            await port._tab._execute_command(
+                {
+                    "method": "Input.dispatchKeyEvent",
+                    "params": {
+                        "type": event_type,
+                        "key": key,
+                        "code": code,
+                        "windowsVirtualKeyCode": virtual_key_code,
+                        "nativeVirtualKeyCode": virtual_key_code,
+                    },
+                }
+            )
+
+    key, code, virtual_key_code = (
+        ("ArrowLeft", "ArrowLeft", 37)
+        if direction == ".slick-prev"
+        else ("ArrowRight", "ArrowRight", 39)
+    )
+    try:
+        viewports = await port._visible_elements(".slideWrap .slick-list", scope=dialog)
+        if len(viewports) == 1:
+            viewport = viewports[0]
+            execute_command = getattr(viewport, "_execute_command", None)
+            object_id = getattr(viewport, "_object_id", None)
+            if callable(execute_command) and isinstance(object_id, str) and object_id:
+                await execute_command({"method": "DOM.focus", "params": {"objectId": object_id}})
+                await _dispatch_key(port, key, code, virtual_key_code)
+                return True
+    except Exception:  # noqa: BLE001 -- fall through to the scripted focus check.
+        pass
     try:
         response = await dialog.execute_script(
             """
@@ -135,35 +202,7 @@ async def navigate_hour_carousel_by_keyboard(
         focused = response.get("result", {}).get("result", {}).get("value")
         if focused is not True:
             return False
-        key, code, virtual_key_code = (
-            ("ArrowLeft", "ArrowLeft", 37)
-            if direction == ".slick-prev"
-            else ("ArrowRight", "ArrowRight", 39)
-        )
-        await port._tab._execute_command(
-            {
-                "method": "Input.dispatchKeyEvent",
-                "params": {
-                    "type": "rawKeyDown",
-                    "key": key,
-                    "code": code,
-                    "windowsVirtualKeyCode": virtual_key_code,
-                    "nativeVirtualKeyCode": virtual_key_code,
-                },
-            }
-        )
-        await port._tab._execute_command(
-            {
-                "method": "Input.dispatchKeyEvent",
-                "params": {
-                    "type": "keyUp",
-                    "key": key,
-                    "code": code,
-                    "windowsVirtualKeyCode": virtual_key_code,
-                    "nativeVirtualKeyCode": virtual_key_code,
-                },
-            }
-        )
+        await _dispatch_key(port, key, code, virtual_key_code)
         return True
     except Exception:  # noqa: BLE001 -- unsupported browser input remains fail-closed.
         return False

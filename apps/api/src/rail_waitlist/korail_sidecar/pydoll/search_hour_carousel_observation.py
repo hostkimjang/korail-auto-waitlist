@@ -141,37 +141,27 @@ async def wait_for_hour_animation(
     *,
     sleep: Callable[[float], Awaitable[object]],
 ) -> None:
+    """Wait until the active window settles on ``expected_hours``.
+
+    The transition duration is a computed style, which only script
+    evaluation can read, so instead of measuring it this polls the DOM
+    candidate reads until the window matches or the bounded attempt budget
+    (32 reads at 50 ms, about the previous 1.5 s cap) is exhausted.
+    """
+
     try:
-        response = await dialog.execute_script(
-            """
-            function() {
-              const track = this.querySelector('.slideWrap .slick-track');
-              if (!track) return null;
-              const style = getComputedStyle(track);
-              const milliseconds = (value) => value.split(',').map((part) => {
-                const token = part.trim();
-                if (token.endsWith('ms')) return Number.parseFloat(token);
-                if (token.endsWith('s')) return Number.parseFloat(token) * 1000;
-                return 0;
-              });
-              const duration = Math.max(0, ...milliseconds(style.transitionDuration));
-              const delay = Math.max(0, ...milliseconds(style.transitionDelay));
-              return Math.min(1500, duration + delay);
-            }
-            """,
-            return_by_value=True,
-        )
-        value = response.get("result", {}).get("result", {}).get("value")
-        if not isinstance(value, (int, float)) or not 0 <= value <= 1500:
-            raise ValueError("invalid hour transition duration")
-        await sleep((value / 1000) + 0.05)
-        candidates = await port._read_hour_candidates(
-            ".slideWrap .slick-slide.slick-active a",
-            scope=dialog,
-        )
-        settled_hours = tuple(candidate.hour for candidate in port._current_hour_window(candidates))
-        if settled_hours != expected_hours:
-            raise ValueError("hour transition did not settle")
+        for _attempt in range(32):
+            candidates = await port._read_hour_candidates(
+                ".slideWrap .slick-slide.slick-active a",
+                scope=dialog,
+            )
+            settled_hours = tuple(
+                candidate.hour for candidate in port._current_hour_window(candidates)
+            )
+            if settled_hours == expected_hours:
+                return
+            await sleep(0.05)
+        raise ValueError("hour transition did not settle")
     except BrowserSourceUnavailable:
         raise
     except Exception as error:
@@ -185,6 +175,91 @@ async def hour_carousel_control_metadata(
 ) -> tuple[object, ...]:
     """Return bounded structural metadata only; never page text, URLs, or request values."""
 
+    def _node_class_tokens(node: Any) -> list[str]:
+        if not isinstance(node, dict):
+            return []
+        raw = node.get("attributes")
+        if not isinstance(raw, list):
+            return []
+        for position in range(0, len(raw) - 1, 2):
+            if raw[position] == "class":
+                class_value = raw[position + 1]
+                if isinstance(class_value, str):
+                    return class_value.split()
+        return []
+
+    def _walk_dom_nodes(node: Any) -> list[dict[str, Any]]:
+        collected: list[dict[str, Any]] = []
+        stack: list[Any] = [node]
+        while stack:
+            current = stack.pop()
+            if not isinstance(current, dict):
+                continue
+            collected.append(current)
+            children = current.get("children")
+            if isinstance(children, list):
+                stack.extend(reversed(children))
+        return collected
+
+    async def _dom_hour_carousel_control_metadata(
+        dialog: Any,
+        *,
+        sanitize_class_tokens: Callable[[object], tuple[str, ...]],
+    ) -> tuple[object, ...] | None:
+        """DOM-tree metadata for the carousel, or ``None`` without a DOM seam."""
+
+        execute_command = getattr(dialog, "_execute_command", None)
+        object_id = getattr(dialog, "_object_id", None)
+        if not callable(execute_command) or not isinstance(object_id, str) or not object_id:
+            return None
+        response = await execute_command(
+            {
+                "method": "DOM.describeNode",
+                "params": {"objectId": object_id, "depth": -1, "pierce": True},
+            }
+        )
+        result = response.get("result") if isinstance(response, dict) else None
+        root = result.get("node") if isinstance(result, dict) else None
+        if not isinstance(root, dict):
+            return ()
+        nodes = _walk_dom_nodes(root)
+        wrap = next(
+            (
+                node
+                for node in nodes
+                if node.get("nodeType") == 1 and "slideWrap" in _node_class_tokens(node)
+            ),
+            None,
+        )
+        if wrap is None:
+            return ()
+        entries: list[tuple[object, ...]] = []
+        for node in nodes:
+            if node.get("nodeType") != 1 or str(node.get("nodeName", "")).upper() not in {
+                "BUTTON",
+                "A",
+            }:
+                continue
+            entries.append(
+                (
+                    str(node.get("nodeName", "")).lower()[:16],
+                    sanitize_class_tokens(" ".join(_node_class_tokens(node)[:8])),
+                    "inside" if _is_descendant(wrap, node) else "after",
+                    (),
+                )
+            )
+            if len(entries) >= 24:
+                break
+        return tuple(entries)
+
+    def _is_descendant(ancestor: dict[str, Any], node: dict[str, Any]) -> bool:
+        return any(child is node for child in _walk_dom_nodes(ancestor) if child is not ancestor)
+
+    dom_metadata = await _dom_hour_carousel_control_metadata(
+        dialog, sanitize_class_tokens=sanitize_class_tokens
+    )
+    if dom_metadata is not None:
+        return dom_metadata
     try:
         response = await dialog.execute_script(
             """

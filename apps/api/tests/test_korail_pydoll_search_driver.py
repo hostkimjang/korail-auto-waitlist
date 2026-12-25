@@ -1113,6 +1113,14 @@ def test_pre_post_path_never_enables_runtime_domain() -> None:
     classifier in ``search_notice.py``, which evaluates without enabling
     the domain. Pydoll element query/click internals may still send
     ``Runtime.evaluate``/``callFunctionOn`` but never ``Runtime.enable``.
+
+    DOM-first caveat: when a DOM read fails, the seams fall back to
+    script reads -- ``pre_submit_snapshot`` degrades to
+    ``_port._snapshot()`` and ``read_control_state`` falls back to
+    ``element.execute_script`` -- so ``Runtime.evaluate`` may re-enter
+    on the pre-POST path in that case. The fallback never sends
+    ``Runtime.enable``; this test pins only the ``Runtime.enable``
+    absence, not ``Runtime.evaluate`` absence.
     """
 
     source_root = Path(__file__).resolve().parents[1] / "src" / "rail_waitlist"

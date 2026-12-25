@@ -2267,7 +2267,9 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
 - 크롬 기동에는 Macintosh Chrome 158 User-Agent(`--user-agent=...`)도 고정합니다. 컨테이너의 Linux 지문은 코레일
   조회 제한(`macro_err1`)의 거부 사유 중 하나로 판별됐고, 이 UA는 판별에 사용한 값과 동일하게 유지합니다. 열차 조회
   폼 상호작용(역·날짜·인원 설정과 조회 클릭)은 조회 POST 이전 구간에 `Runtime.enable`을 보내지 않고 폼 값 읽기·
-  pre-POST 스냅샷·시간 캐러셀 상태 읽기는 `DOM`/`Input` 도메인으로 수행합니다. 판별 근거는 `Runtime.enable` 감지뿐이라
+  pre-POST 스냅샷·시간 캐러셀 상태 읽기는 `DOM`/`Input` 도메인으로 수행합니다. 다만 DOM 읽기 실패 시에는 script
+  폴백으로 강등됩니다(`pre_submit_snapshot`→`_port._snapshot`, `read_control_state`→`execute_script`) — 폴백에서도
+  `Runtime.enable`은 미발송이지만 `Runtime.evaluate`가 재유입될 수 있습니다. 판별 근거는 `Runtime.enable` 감지뿐이라
   공지 분류기(`search_notice`)의 `Runtime.evaluate`와 pydoll 요소 조회·클릭 내부의 `Runtime.evaluate`/`callFunctionOn`은
   잔존합니다(도메인 enable 없음). 폼 값 확인은 다이얼로그 닫힘과 적용한 값의 드라이버 측 기록으로 대체합니다. 결과 수신은
   기존 네트워크 응답 캡처를 유지합니다.

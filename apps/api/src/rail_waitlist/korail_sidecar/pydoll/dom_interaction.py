@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from html.parser import HTMLParser
 from logging import Logger
 from typing import Any, Protocol
 
@@ -42,20 +43,87 @@ class PydollDomInteractionPort(Protocol):
     def _control_state_log_value(self, state: PydollControlState) -> tuple[object, ...]: ...
 
 
-async def evaluate_value(tab: Any, selector: str) -> object:
-    response = await tab.execute_script(
-        f"document.querySelector({selector!r})?.value ?? ''",
-        return_by_value=True,
+async def _dom_command(tab: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    response = await tab._execute_command({"method": method, "params": params})
+    result = response.get("result") if isinstance(response, dict) else None
+    if not isinstance(result, dict):
+        raise ValueError(f"DOM command {method} returned an invalid response")
+    return result
+
+
+async def _dom_first_node_id(tab: Any, selector: str) -> int:
+    document = await _dom_command(tab, "DOM.getDocument", {"depth": 1, "pierce": True})
+    root = document.get("root")
+    if not isinstance(root, dict) or not isinstance(root.get("nodeId"), int):
+        raise ValueError("DOM.getDocument returned an invalid root node")
+    found = await _dom_command(
+        tab, "DOM.querySelector", {"nodeId": root["nodeId"], "selector": selector}
     )
-    return response["result"]["result"].get("value", "")
+    node_id = found.get("nodeId")
+    return node_id if isinstance(node_id, int) else 0
+
+
+class _TextExtractor(HTMLParser):
+    """Collect rendered text from DOM.getOuterHTML without running page JS."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skipped_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style"):
+            self._skipped_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style") and self._skipped_depth:
+            self._skipped_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._skipped_depth:
+            self.parts.append(data)
+
+
+async def evaluate_value(tab: Any, selector: str) -> object:
+    """Read a form control's ``value`` attribute via the DOM domain only.
+
+    KORAIL scores any Runtime-domain traffic before the search POST as macro
+    traffic, so this must not fall back to script evaluation. The DOM
+    domain exposes attributes, not live JS properties; the KORAIL form controls
+    read here keep their value in the ``value`` attribute (verified in the
+    t_9eda32ce container probe). A missing control reads as ``""``, matching
+    the previous ``?? ''`` fallback.
+    """
+
+    node_id = await _dom_first_node_id(tab, selector)
+    if node_id == 0:
+        return ""
+    # DOM.getAttributes (not getAttributeValue) so a control without a
+    # ``value`` attribute reads as "" instead of an error envelope.
+    result = await _dom_command(tab, "DOM.getAttributes", {"nodeId": node_id})
+    attributes = result.get("attributes")
+    if not isinstance(attributes, list):
+        return ""
+    for position in range(0, len(attributes) - 1, 2):
+        if attributes[position] == "value":
+            value = attributes[position + 1]
+            return value if isinstance(value, str) else ""
+    return ""
 
 
 async def evaluate_text(tab: Any, selector: str) -> str:
-    response = await tab.execute_script(
-        f"document.querySelector({selector!r})?.innerText ?? ''",
-        return_by_value=True,
-    )
-    return str(response["result"]["result"].get("value", ""))
+    """Read an element's text via DOM.getOuterHTML, without script evaluation."""
+
+    node_id = await _dom_first_node_id(tab, selector)
+    if node_id == 0:
+        return ""
+    result = await _dom_command(tab, "DOM.getOuterHTML", {"nodeId": node_id})
+    outer_html = result.get("outerHTML")
+    if not isinstance(outer_html, str):
+        return ""
+    extractor = _TextExtractor()
+    extractor.feed(outer_html)
+    return "".join(extractor.parts)
 
 
 async def wait_for_value(

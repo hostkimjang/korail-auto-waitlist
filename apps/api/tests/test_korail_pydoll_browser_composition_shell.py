@@ -125,6 +125,7 @@ METHOD_INVENTORIES = {
         "_login_execute_script",
         "_search_query",
         "_search_execute_script",
+        "_search_execute_command",
         "_mark_search_submitted",
         "reset_search_state",
         "__aenter__",
@@ -420,7 +421,11 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # Replay pacing guards add 6 lines (card t_3d9c9b56): the two constructor
     # passthrough flags for the replay pacing guards and their wiring comments
     # into the search actor call (guard logic lives in the replay manager).
-    assert len(source.splitlines()) <= 1_635
+    # DOM-only search guard (card t_6714fc94) adds 4 lines: the
+    # `_search_execute_command` seam bound to tab._execute_command plus its
+    # blank line, wired into PydollSearchDomDriver for the Runtime-free
+    # 더보기 hit test and station-input clear.
+    assert len(source.splitlines()) <= 1_639
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

@@ -34,6 +34,15 @@ DEDICATED_PROFILE_SINGLETON_NAMES = (
 # so leftovers of hard-killed process generations are unambiguously reclaimable
 # at the next startup without touching foreign /tmp entries (GitHub issue #3).
 PYDOLL_TEMP_PROFILE_PREFIX = "railwait-korail-browser-"
+# KORAIL's macro scoring rejects the container Chrome's Linux UA/platform
+# fingerprint even when no Runtime command is sent. This exact Mac UA was
+# verified in the isolated container probe (card t_9eda32ce): with it and no
+# Runtime traffic, the timetable result list was received normally. Keep the
+# string byte-identical to the probed value.
+KORAIL_CHROMIUM_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+)
 # Younger than the floor a directory may belong to a sibling process that just
 # started (Chrome has not written SingletonLock yet); never reclaimed.
 STALE_TEMP_PROFILE_MIN_AGE_SECONDS = 300.0
@@ -208,7 +217,13 @@ def chromium_launch_argv_text(command: list[str]) -> str:
         "--restore-last-session",
         "--profile-directory=Default",
     }
-    masked_flags = {"--proxy-server", "--user-data-dir", "--profile-directory", "--password"}
+    masked_flags = {
+        "--proxy-server",
+        "--user-data-dir",
+        "--profile-directory",
+        "--password",
+        "--user-agent",
+    }
     binaries = {"chrome", "chromium", "chromium-browser", "google-chrome", "Google Chrome"}
     binary = Path(command[0]).name if command else ""
     safe = [binary if binary in binaries else "[REDACTED]"]
@@ -434,9 +449,11 @@ def configure_chromium_options(
     chromium_options.add_argument("--disable-save-password-bubble")
     # KORAIL scores credential submissions as macro traffic; a CDP-controlled Chrome
     # otherwise reports navigator.webdriver=true on every request. This flag is the
-    # dependency-free suppression (no UA override: a mismatched UA would itself be a
-    # fingerprint inconsistency on the real headful Chrome we ship).
+    # dependency-free suppression. The Mac UA below supersedes the earlier
+    # no-override stance: the container's Linux UA was itself a rejection signal
+    # in the t_9eda32ce probe, and the probed Mac UA is the verified value.
     chromium_options.add_argument("--disable-blink-features=AutomationControlled")
+    chromium_options.add_argument(f"--user-agent={KORAIL_CHROMIUM_USER_AGENT}")
     profile = (
         dedicated_browser_profile_directory(headless=headless) if allow_dedicated_profile else None
     )

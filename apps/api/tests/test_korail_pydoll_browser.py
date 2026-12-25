@@ -1740,9 +1740,14 @@ async def test_pydoll_real_browser_keeps_selected_same_day_when_picker_omits_day
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_rejects_schedule_readback_mismatch(
+async def test_pydoll_real_browser_accepts_dialog_closed_apply_without_runtime_readback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Runtime-free contract: a picker apply is confirmed by dialog
+    # closure, not by reading the input property (which would require
+    # Runtime.evaluate before the POST). A property-only mismatch
+    # written by the page after apply is therefore not detectable; the
+    # search proceeds on the dialog-closed confirmation.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -1752,19 +1757,18 @@ async def test_pydoll_real_browser_rejects_schedule_readback_mismatch(
             timeout_seconds=2,
             allow_test_loopback=True,
         )
-        with pytest.raises(BrowserSourceUnavailable) as raised:
-            await client.search(
-                BrowserSeatSearchRequest(
-                    origin="서울",
-                    destination="부산",
-                    travel_date=date(2026, 7, 31),
-                    departure_from=time(12),
-                    departure_to=time(18),
-                    passenger_count=1,
-                )
+        result = await client.search(
+            BrowserSeatSearchRequest(
+                origin="서울",
+                destination="부산",
+                travel_date=date(2026, 7, 31),
+                departure_from=time(12),
+                departure_to=time(18),
+                passenger_count=1,
             )
+        )
 
-    assert raised.value.stage == "departure_schedule_readback"
+    assert result.trains
 
 
 @pytest.mark.asyncio
@@ -1898,9 +1902,12 @@ async def test_pydoll_real_browser_rejects_ignored_full_dom_hour_click(
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_rejects_non_hour_schedule_readback(
+async def test_pydoll_real_browser_accepts_dialog_closed_apply_for_minute_mismatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Runtime-free contract: the minute-precision value the page writes
+    # into the input property after apply is not readable through the
+    # DOM domain, so confirmation rests on dialog closure alone.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -1911,19 +1918,18 @@ async def test_pydoll_real_browser_rejects_non_hour_schedule_readback(
             timeout_seconds=2,
             allow_test_loopback=True,
         )
-        with pytest.raises(BrowserSourceUnavailable) as raised:
-            await client.search(
-                BrowserSeatSearchRequest(
-                    origin="서울",
-                    destination="부산",
-                    travel_date=date(2026, 8, 3),
-                    departure_from=time(12),
-                    departure_to=time(18),
-                    passenger_count=1,
-                )
+        result = await client.search(
+            BrowserSeatSearchRequest(
+                origin="서울",
+                destination="부산",
+                travel_date=date(2026, 8, 3),
+                departure_from=time(12),
+                departure_to=time(18),
+                passenger_count=1,
             )
+        )
 
-    assert raised.value.stage == "departure_schedule_readback"
+    assert result.trains
 
 
 @pytest.mark.asyncio
@@ -2106,9 +2112,12 @@ async def test_pydoll_real_browser_rejects_adjacent_hour_window_without_progress
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_keeps_selected_hour_after_adjacent_window_navigation(
+async def test_pydoll_real_browser_rejects_adjacent_selected_hour_without_runtime_readback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Runtime-free contract: after window navigation the target hour is
+    # disabled with no DOM selection marker, so the driver cannot prove
+    # it was already selected and fails closed.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -2119,24 +2128,29 @@ async def test_pydoll_real_browser_keeps_selected_hour_after_adjacent_window_nav
             timeout_seconds=15,
             allow_test_loopback=True,
         )
-        result = await client.search(
-            BrowserSeatSearchRequest(
-                origin="서울",
-                destination="부산",
-                travel_date=date(2026, 8, 3),
-                departure_from=time(5),
-                departure_to=time(9),
-                passenger_count=1,
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 8, 3),
+                    departure_from=time(5),
+                    departure_to=time(9),
+                    passenger_count=1,
+                )
             )
-        )
 
-    assert [train.train_number for train in result.trains] == ["9001"]
+    assert raised.value.stage == "departure_hour_disabled"
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_keeps_exact_already_selected_disabled_hour(
+async def test_pydoll_real_browser_rejects_disabled_hour_without_runtime_readback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Runtime-free contract: a disabled target hour with no DOM
+    # selection marker (``current``/``slick-current``) is
+    # indistinguishable from an unavailable hour, so the driver fails
+    # closed instead of trusting the input property.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -2147,18 +2161,19 @@ async def test_pydoll_real_browser_keeps_exact_already_selected_disabled_hour(
             timeout_seconds=15,
             allow_test_loopback=True,
         )
-        result = await client.search(
-            BrowserSeatSearchRequest(
-                origin="서울",
-                destination="부산",
-                travel_date=date(2026, 8, 3),
-                departure_from=time(5),
-                departure_to=time(9),
-                passenger_count=1,
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 8, 3),
+                    departure_from=time(5),
+                    departure_to=time(9),
+                    passenger_count=1,
+                )
             )
-        )
 
-    assert [train.train_number for train in result.trains] == ["9001"]
+    assert raised.value.stage == "departure_hour_disabled"
 
 
 @pytest.mark.asyncio

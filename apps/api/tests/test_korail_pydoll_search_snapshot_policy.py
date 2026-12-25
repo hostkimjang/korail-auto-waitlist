@@ -96,13 +96,14 @@ def test_session_keeps_constructor_time_policy_callback_capture(
     driver = session._search_driver
     for name, callback in callbacks.items():
         assert getattr(driver, name) is callback
-    parameters = inspect.signature(PydollSearchDomDriver.__init__).parameters
-    assert tuple(parameters)[-8:-4] == (
+    parameters = list(inspect.signature(PydollSearchDomDriver.__init__).parameters)
+    start = parameters.index("deduplicate_snapshot")
+    assert parameters[start : start + 4] == [
         "deduplicate_snapshot",
         "merge_page_snapshots",
         "snapshot_requires_expansion_stop",
         "train_row_identity",
-    )
+    ]
 
 
 def test_snapshot_merge_preserves_order_last_wins_and_latest_envelope() -> None:

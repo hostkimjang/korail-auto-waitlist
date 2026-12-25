@@ -133,16 +133,37 @@ class _Element:
 
 
 class _Tab:
+    """Fake tab speaking only the DOM CDP protocol used by evaluate_*.
+
+    ``values`` is consumed in order: an entry is either the value returned for
+    the first DOM command that needs one (getAttributeValue / getOuterHTML)
+    or an exception raised by the first command overall.
+    """
+
     def __init__(self, values: list[object | BaseException]) -> None:
         self.values = values
-        self.scripts: list[tuple[str, bool]] = []
+        self.commands: list[dict[str, object]] = []
 
-    async def execute_script(self, script: str, *, return_by_value: bool) -> object:
-        self.scripts.append((script, return_by_value))
-        current = self.values.pop(0)
-        if isinstance(current, BaseException):
-            raise current
-        return {"result": {"result": {"value": current}}}
+    async def _execute_command(self, command: dict[str, object]) -> object:
+        self.commands.append(command)
+        method = command.get("method")
+        if self.values and isinstance(self.values[0], BaseException) and len(self.commands) == 1:
+            error = self.values.pop(0)
+            assert isinstance(error, BaseException)
+            raise error
+        if method == "DOM.getDocument":
+            return {"result": {"root": {"nodeId": 1}}}
+        if method == "DOM.querySelector":
+            return {"result": {"nodeId": 7}}
+        if method == "DOM.getAttributes":
+            value = self.values.pop(0)
+            attributes: list[object] = ["name", "txtGoStart", "aria-label", "출발역"]
+            if isinstance(value, str) and value:
+                attributes += ["value", value]
+            return {"result": {"attributes": attributes}}
+        if method == "DOM.getOuterHTML":
+            return {"result": {"outerHTML": self.values.pop(0)}}
+        raise AssertionError(f"unexpected DOM command {method!r}")
 
 
 class _Port:
@@ -294,6 +315,7 @@ def test_dom_interaction_owner_has_exact_surface_and_dependency_boundary() -> No
         node.name
         for node in tree.body
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.name.startswith("_")
     }
     direct_imports = {
         (alias.name, alias.asname)
@@ -313,6 +335,7 @@ def test_dom_interaction_owner_has_exact_surface_and_dependency_boundary() -> No
     assert from_imports == {
         (0, "__future__", (("annotations", None),)),
         (0, "collections.abc", (("Awaitable", None), ("Callable", None))),
+        (0, "html.parser", (("HTMLParser", None),)),
         (0, "logging", (("Logger", None),)),
         (0, "typing", (("Any", None), ("Protocol", None))),
         (2, "browser_contracts", (("BrowserSourceUnavailable", None),)),
@@ -457,9 +480,34 @@ print(json.dumps({
 
 
 @pytest.mark.asyncio
+async def test_dom_evaluation_missing_node_reads_as_empty_without_runtime() -> None:
+    class _MissingTab:
+        def __init__(self) -> None:
+            self.commands: list[dict[str, object]] = []
+
+        async def _execute_command(self, command: dict[str, object]) -> object:
+            self.commands.append(command)
+            if command["method"] == "DOM.getDocument":
+                return {"result": {"root": {"nodeId": 1}}}
+            if command["method"] == "DOM.querySelector":
+                return {"result": {"nodeId": 0}}
+            raise AssertionError(f"unexpected command {command['method']!r}")
+
+    tab = _MissingTab()
+    assert await owner.evaluate_value(tab, "#absent") == ""
+    assert await owner.evaluate_text(tab, "#absent") == ""
+    assert [command["method"] for command in tab.commands] == [
+        "DOM.getDocument",
+        "DOM.querySelector",
+        "DOM.getDocument",
+        "DOM.querySelector",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_evaluation_and_exact_actions_use_current_live_dependencies() -> None:
     first = _Tab(["station-value"])
-    second = _Tab([123])
+    second = _Tab(["<span class='count'>123</span>"])
     session = browser._PydollSession(
         "https://www.korail.com/ticket/search/general",
         1_000,
@@ -469,8 +517,20 @@ async def test_evaluation_and_exact_actions_use_current_live_dependencies() -> N
     assert await session._evaluate_value("#station") == "station-value"
     session._tab = second
     assert await session._evaluate_text(".count") == "123"
-    assert "document.querySelector('#station')?.value" in first.scripts[0][0]
-    assert "document.querySelector('.count')?.innerText" in second.scripts[0][0]
+    # DOM-only reads: no Runtime.evaluate, and the selector goes to
+    # DOM.querySelector against the document root.
+    assert [command["method"] for command in first.commands] == [
+        "DOM.getDocument",
+        "DOM.querySelector",
+        "DOM.getAttributes",
+    ]
+    assert first.commands[1]["params"] == {"nodeId": 1, "selector": "#station"}
+    assert [command["method"] for command in second.commands] == [
+        "DOM.getDocument",
+        "DOM.querySelector",
+        "DOM.getOuterHTML",
+    ]
+    assert second.commands[1]["params"] == {"nodeId": 1, "selector": ".count"}
 
     for error in (RuntimeError("opaque"), asyncio.CancelledError()):
         with pytest.raises(type(error)):

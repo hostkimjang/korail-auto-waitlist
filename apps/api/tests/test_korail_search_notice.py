@@ -119,10 +119,13 @@ async def test_late_notice_closes_before_station_control_dispatch(
     assert [call.args[0] for call in controls.await_args_list] == [
         CLOSE_SELECTOR,
         "[role='dialog']",
+        "[role='dialog']",
     ]
     assert snapshots.await_count == 3
     assert finder.await_args_list[0].args == ("a", trigger_label)
-    readback.assert_awaited_once_with(f"input[name='{input_name}']", station)
+    # Selection is confirmed by dialog closure, not a value readback.
+    readback.assert_not_awaited()
+    assert await session.current_station(kind) == station
     assert session._submitted is False
 
 
@@ -254,9 +257,15 @@ def station_notice_race(monkeypatch, *, outcome="retry", network=None):
             return script_result("public_search_notice", key=f"{state['clicks']}:abc")
         return script_result("absent")
 
+    def select_target():
+        events.append("station_select")
+        # Selecting a station closes the dialog; the driver confirms
+        # the selection by dialog closure instead of a value readback.
+        state["surface"] = "none"
+
     trigger = SimpleNamespace(click=AsyncMock(side_effect=click_trigger))
     close = SimpleNamespace(click=AsyncMock(side_effect=close_notice))
-    target = SimpleNamespace(click=AsyncMock(side_effect=lambda: events.append("station_select")))
+    target = SimpleNamespace(click=AsyncMock(side_effect=select_target))
 
     async def visible(selector, *, scope=None):
         assert scope is None
@@ -305,7 +314,9 @@ async def test_notice_arriving_after_station_click_is_resolved_without_duplicate
     assert trigger.click.await_count == (2 if outcome == "retry" else 1)
     close.click.assert_awaited_once()
     target.click.assert_awaited_once()
-    session._wait_for_value.assert_awaited_once_with("input[name='txtGoStart']", "대전")
+    # Selection is confirmed by dialog closure, not a value readback.
+    session._wait_for_value.assert_not_awaited()
+    assert await session.current_station("departure") == "대전"
     assert session._submitted is False
 
 

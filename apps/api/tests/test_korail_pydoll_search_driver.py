@@ -6,6 +6,7 @@ import logging
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -21,8 +22,14 @@ from rail_waitlist.korail_sidecar.search_progress import SearchProgress, bind_se
 
 
 class _ClickControl:
+    _object_id = "click-control-object"
+
     def __init__(self) -> None:
         self.clicks = 0
+
+    @property
+    async def bounds(self) -> list[float]:
+        return [100.0, 50.0, 120.0, 50.0, 120.0, 70.0, 100.0, 70.0]
 
     async def click(self) -> None:
         self.clicks += 1
@@ -292,11 +299,10 @@ async def test_search_driver_resolves_station_helpers_after_construction(
     target = _ClickControl()
     dialog = SimpleNamespace(text=asyncio.sleep(0, result="기차역 조회"))
     find_exact = AsyncMock(side_effect=[trigger, target])
-    visible_elements = AsyncMock(return_value=[dialog])
-    wait_for_value = AsyncMock()
+    # First poll sees the station dialog, the readback poll sees it closed.
+    visible_elements = AsyncMock(side_effect=[[dialog], [], []])
     monkeypatch.setattr(session, "_find_exact_visible", find_exact)
     monkeypatch.setattr(session, "_visible_elements", visible_elements)
-    monkeypatch.setattr(session, "_wait_for_value", wait_for_value)
     monkeypatch.setattr(session, "_snapshot", AsyncMock(return_value=PydollPageSnapshot("", ())))
     session._tab = SimpleNamespace(
         execute_script=AsyncMock(return_value={"result": {"result": {"value": "absent"}}})
@@ -309,8 +315,8 @@ async def test_search_driver_resolves_station_helpers_after_construction(
     assert find_exact.await_args_list[0].args == ("a", "출발역 선택")
     assert find_exact.await_args_list[1].args == ("a", "대전")
     assert find_exact.await_args_list[1].kwargs == {"scope": dialog}
-    visible_elements.assert_awaited_once_with("[role='dialog']")
-    wait_for_value.assert_awaited_once_with("input[name='txtGoStart']", "대전")
+    assert visible_elements.await_args_list[0].args == ("[role='dialog']",)
+    assert await session.current_station("departure") == "대전"
 
 
 @pytest.mark.asyncio
@@ -664,6 +670,40 @@ class _LatePopupWorld:
             return {"result": {"result": {"value": scripted}}}
         return {"result": {"result": {"value": "absent"}}}
 
+    async def _execute_command(self, command: dict[str, object]) -> object:
+        """DOM hit-test fake for ``_more_button_click_is_covered``.
+
+        Consumes the same ``hit_responses`` queue as the legacy script fake:
+        ``covered`` maps to a topmost overlay node (different backend id),
+        otherwise the hit is the button itself.
+        """
+
+        method = command["method"]
+        if method == "Page.getLayoutMetrics":
+            return {"result": {"visualViewport": {"pageX": 0, "pageY": 0}}}
+        if method == "DOM.getNodeForLocation":
+            self.hit_calls += 1
+            scripted = (
+                self.hit_responses.pop(0)
+                if self.hit_responses
+                else {"found": True, "covered": False}
+            )
+            if isinstance(scripted, Exception):
+                raise scripted
+            assert isinstance(scripted, dict)
+            self._hit_backend = 99 if scripted.get("covered") else 7
+            return {"result": {"nodeId": 42}}
+        if method == "DOM.describeNode":
+            params = command["params"]
+            if isinstance(params, dict) and params.get("nodeId") == 42:
+                return {
+                    "result": {
+                        "node": {"nodeType": 1, "backendNodeId": self._hit_backend}
+                    }
+                }
+            return {"result": {"node": {"nodeType": 1, "backendNodeId": 7}}}
+        raise AssertionError(f"unexpected command {method!r}")
+
 
 def _late_popup_rows() -> tuple[PydollTrainRow, PydollTrainRow]:
     first = PydollTrainRow("KTX 1", "1", "서울 → 대전(06:00 ~ 07:00)", ())
@@ -715,7 +755,9 @@ async def test_expand_results_dismisses_overlay_covering_the_more_button_before_
         "_snapshot",
         AsyncMock(return_value=PydollPageSnapshot(body_text="조회 결과", rows=(first,))),
     )
-    session._tab = SimpleNamespace(execute_script=world.execute_script)
+    session._tab = SimpleNamespace(
+        execute_script=world.execute_script, _execute_command=world._execute_command
+    )
 
     result = await session.expand_results(initial, 19)
 
@@ -770,7 +812,9 @@ async def test_expand_results_retries_once_when_overlay_mounts_after_the_hit_tes
         "_snapshot",
         AsyncMock(return_value=PydollPageSnapshot(body_text="조회 결과", rows=(first,))),
     )
-    session._tab = SimpleNamespace(execute_script=world.execute_script)
+    session._tab = SimpleNamespace(
+        execute_script=world.execute_script, _execute_command=world._execute_command
+    )
 
     result = await session.expand_results(initial, 19)
 
@@ -807,7 +851,9 @@ async def test_expand_results_keeps_repeated_window_when_no_overlay_covers_the_b
     )
     monkeypatch.setattr(session, "_wait_for_result_growth", growth)
     monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[close_control]))
-    session._tab = SimpleNamespace(execute_script=world.execute_script)
+    session._tab = SimpleNamespace(
+        execute_script=world.execute_script, _execute_command=world._execute_command
+    )
 
     with pytest.raises(BrowserSourceUnavailable) as raised:
         await session.expand_results(initial, 19)
@@ -846,7 +892,9 @@ async def test_expand_results_proceeds_when_the_hit_test_script_fails(
     )
     monkeypatch.setattr(session, "_wait_for_result_growth", growth)
     monkeypatch.setattr(session, "_visible_elements", AsyncMock(return_value=[]))
-    session._tab = SimpleNamespace(execute_script=world.execute_script)
+    session._tab = SimpleNamespace(
+        execute_script=world.execute_script, _execute_command=world._execute_command
+    )
 
     with pytest.raises(BrowserSourceUnavailable) as raised:
         await session.expand_results(initial, 19)
@@ -892,3 +940,188 @@ def test_search_driver_has_no_browser_or_actor_dependencies() -> None:
     source = module_path.read_text(encoding="utf-8")
     assert "Input.dispatchMouseEvent" not in source
     assert "parse_official_train_type" not in source
+
+
+def _make_search_driver(execute_command=None) -> search_driver_module.PydollSearchDomDriver:
+    async def _unused(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("unused seam called")
+
+    return search_driver_module.PydollSearchDomDriver(
+        port=cast(
+            "search_driver_module.SearchDomCompatibilityPort", SimpleNamespace()
+        ),
+        timeout_seconds=1.0,
+        query=_unused,  # type: ignore[arg-type]
+        execute_script=_unused,  # type: ignore[arg-type]
+        evaluate_value=_unused,  # type: ignore[arg-type]
+        evaluate_text=_unused,  # type: ignore[arg-type]
+        is_submitted=lambda: False,
+        mark_submitted=lambda: None,
+        network_responses=lambda: (),
+        deduplicate_snapshot=lambda snapshot: snapshot,
+        merge_page_snapshots=lambda first, _second: first,
+        snapshot_requires_expansion_stop=lambda _snapshot: False,
+        train_row_identity=lambda _row: ("", "", ""),
+        monotonic=lambda: 0.0,
+        sleep=_unused,  # type: ignore[arg-type]
+        protection_surface_selector="body",
+        execute_command=execute_command,  # type: ignore[arg-type]
+    )
+
+
+class _FakeMoreButton:
+    _object_id = "button-object-1"
+
+    @property
+    async def bounds(self) -> list[float]:
+        # Quad: x1,y1,x2,y2,x3,y3,x4,y4 -> centre (110, 60) in document coords.
+        return [100.0, 50.0, 120.0, 50.0, 120.0, 70.0, 100.0, 70.0]
+
+
+def _hit_test_execute_command(
+    *, hit_backend: int, hit_node_type: int, commands: list[dict[str, object]]
+):
+    async def execute_command(command: dict[str, object]) -> object:
+        commands.append(command)
+        method = command["method"]
+        if method == "Page.getLayoutMetrics":
+            return {"result": {"visualViewport": {"pageX": 10, "pageY": 20}}}
+        if method == "DOM.getNodeForLocation":
+            # Centre (110, 60) minus scroll (10, 20) -> viewport (100, 40).
+            assert command["params"] == {"x": 100, "y": 40}
+            return {"result": {"nodeId": 42}}
+        if method == "DOM.describeNode":
+            params = command["params"]
+            if isinstance(params, dict) and params.get("nodeId") == 42:
+                return {
+                    "result": {
+                        "node": {"nodeType": hit_node_type, "backendNodeId": hit_backend}
+                    }
+                }
+            return {"result": {"node": {"nodeType": 1, "backendNodeId": 7}}}
+        raise AssertionError(f"unexpected command {method!r}")
+
+    return execute_command
+
+
+@pytest.mark.asyncio
+async def test_more_button_covered_uses_dom_hit_test_not_runtime() -> None:
+    commands: list[dict[str, object]] = []
+    driver = _make_search_driver(
+        execute_command=_hit_test_execute_command(
+            hit_backend=99, hit_node_type=1, commands=commands
+        )
+    )
+    assert await driver._more_button_click_is_covered(_FakeMoreButton()) is True
+    assert {command["method"] for command in commands} == {
+        "Page.getLayoutMetrics",
+        "DOM.getNodeForLocation",
+        "DOM.describeNode",
+    }
+    assert not any(
+        str(command["method"]).startswith("Runtime.") for command in commands
+    )
+
+
+@pytest.mark.asyncio
+async def test_more_button_not_covered_when_hit_is_button_or_text() -> None:
+    for hit_backend, hit_node_type in ((7, 1), (99, 3)):
+        commands: list[dict[str, object]] = []
+        driver = _make_search_driver(
+            execute_command=_hit_test_execute_command(
+                hit_backend=hit_backend, hit_node_type=hit_node_type, commands=commands
+            )
+        )
+        assert await driver._more_button_click_is_covered(_FakeMoreButton()) is False
+
+
+@pytest.mark.asyncio
+async def test_more_button_covered_fails_open_on_command_error() -> None:
+    async def failing_command(_command: dict[str, object]) -> object:
+        raise RuntimeError("cdp down")
+
+    driver = _make_search_driver(execute_command=failing_command)
+    assert await driver._more_button_click_is_covered(_FakeMoreButton()) is False
+    assert await _make_search_driver()._more_button_click_is_covered(
+        _FakeMoreButton()
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_clear_search_input_uses_dom_focus_and_input_keys() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute_command(command: dict[str, object]) -> object:
+        commands.append(command)
+        return {"result": {}}
+
+    driver = _make_search_driver(execute_command=execute_command)
+    element = SimpleNamespace(_object_id="input-object-1")
+    await driver._clear_search_input(element)
+
+    assert commands[0] == {
+        "method": "DOM.focus",
+        "params": {"objectId": "input-object-1"},
+    }
+    key_events = commands[1:]
+    assert [command["method"] for command in key_events] == [
+        "Input.dispatchKeyEvent"
+    ] * 6
+    keys = [
+        command["params"]["key"]
+        for command in key_events
+        if isinstance(command["params"], dict)
+    ]
+    assert keys == [
+        "Control",
+        "a",
+        "a",
+        "Control",
+        "Backspace",
+        "Backspace",
+    ]
+    assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
+
+
+def test_search_runtime_free_seams_have_no_runtime_calls() -> None:
+    """Pre-POST form reads and the 더보기 guard must not use Runtime.*.
+
+    ``evaluate_value``/``evaluate_text`` are DOM-backed in dom_interaction;
+    the driver methods below must reach them only through those seams and
+    must not call ``execute_script`` themselves. Snapshot/notice observation
+    remain script-based and are covered by their own tests.
+    """
+
+    source_root = Path(__file__).resolve().parents[1] / "src" / "rail_waitlist"
+    dom_source = (
+        source_root / "korail_sidecar" / "pydoll" / "dom_interaction.py"
+    ).read_text(encoding="utf-8")
+    assert "execute_script" not in dom_source
+    assert "Runtime." not in dom_source
+
+    driver_path = source_root / "korail_sidecar" / "pydoll" / "search_driver.py"
+    tree = ast.parse(driver_path.read_text(encoding="utf-8"), filename=str(driver_path))
+    methods = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    for name in (
+        "_more_button_click_is_covered",
+        "_clear_search_input",
+        "current_station",
+        "current_schedule",
+        "current_passenger",
+        "choose_station",
+        "choose_schedule",
+        "_wait_for_dialog_closed",
+    ):
+        segment = ast.get_source_segment(
+            driver_path.read_text(encoding="utf-8"), methods[name]
+        )
+        assert segment is not None
+        assert "execute_script" not in segment, name
+        assert "Runtime." not in segment, name
+        assert "_wait_for_value" not in segment, name
+        assert "_wait_for_schedule" not in segment, name
+    assert not hasattr(search_driver_module, "_MORE_BUTTON_COVERED_JS")

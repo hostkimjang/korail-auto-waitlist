@@ -42,38 +42,12 @@ _OFFICIAL_CONNECTION_WAIT_TIMEOUT_SECONDS = 480.0
 _OFFICIAL_CONNECTION_WAIT = re.compile(
     r"서비스\s*연결\s*대기|사용자가\s*많아\s*대기|잠시\s*기다리시면\s*자동으로\s*연결"
 )
-# '더보기' 클릭 좌표의 실제 히트 테스트입니다. 코레일 프로모션 팝업(ReactModal
+# '더보기' 클릭 좌표의 실제 히트 테스트는 DOM/Input 도메인으로 수행합니다
+# (``_more_button_click_is_covered``): 코레일 프로모션 팝업(ReactModal
 # 오버레이, z-index 상시 상단)은 첫 행 렌더 직후 마운트되어 버튼 위를 덮치므로,
 # 클릭 직전에 버튼 중심 좌표의 최상위 요소가 버튼(또는 그 자손)인지 확인합니다.
-_MORE_BUTTON_COVERED_JS = """
-    (() => {
-      const visible = (element) => {
-        if (!element) {
-          return false;
-        }
-        const style = getComputedStyle(element);
-        const rect = element.getBoundingClientRect();
-        return style.display !== 'none' && style.visibility !== 'hidden'
-          && rect.width > 0 && rect.height > 0;
-      };
-      const button = Array.from(document.querySelectorAll('a'))
-        .filter(visible)
-        .find((element) => (element.innerText || '').replace(/\\s+/g, ' ').trim() === '더보기');
-      if (!button) {
-        return {found: false, covered: false};
-      }
-      button.scrollIntoView({block: 'center'});
-      const rect = button.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        Math.round(rect.x + rect.width / 2),
-        Math.round(rect.y + rect.height / 2),
-      );
-      return {
-        found: true,
-        covered: !(hit === button || button.contains(hit)),
-      };
-    })()
-"""
+# Runtime.evaluate 기반 JS 히트 테스트를 쓰면 결과 수신 구간에도 Runtime
+# 명령이 들어가므로 DOM.getNodeForLocation으로 대체했습니다.
 
 __all__ = (
     "Any",
@@ -266,6 +240,12 @@ class ExecuteScript(Protocol):
     def __call__(self, script: str, *, return_by_value: bool) -> Awaitable[object]: ...
 
 
+class ExecuteCommand(Protocol):
+    """Raw CDP command seam (``tab._execute_command``) for DOM/Input-only reads."""
+
+    def __call__(self, command: dict[str, Any]) -> Awaitable[object]: ...
+
+
 type EvaluateValue = Callable[[str], Awaitable[object]]
 type EvaluateText = Callable[[str], Awaitable[str]]
 type SnapshotTransform = Callable[[PydollPageSnapshot], PydollPageSnapshot]
@@ -297,11 +277,13 @@ class PydollSearchDomDriver:
         sleep: Callable[[float], Awaitable[None]],
         protection_surface_selector: str,
         notice_report_sink: NoticeReportSink | None = None,
+        execute_command: ExecuteCommand | None = None,
     ) -> None:
         self._port = port
         self._timeout_seconds = timeout_seconds
         self._query = query
         self._execute_script = execute_script
+        self._execute_command = execute_command
         self._evaluate_value = evaluate_value
         self._evaluate_text = evaluate_text
         self._is_submitted = is_submitted
@@ -315,6 +297,13 @@ class PydollSearchDomDriver:
         self._sleep = sleep
         self._protection_surface_selector = protection_surface_selector
         self._notice_report_sink = notice_report_sink
+        # Applied-state cache: the DOM domain cannot read live JS input
+        # properties (``input.value`` set by picker JS never reaches the
+        # ``value`` attribute), so after a confirmed dialog application
+        # the driver records what it just applied instead of polling a
+        # stale attribute. Confirmations use dialog closure.
+        self._applied_stations: dict[str, str] = {}
+        self._applied_schedule: tuple[date, int] | None = None
 
     async def choose_station(self, kind: str, station: str) -> None:
         # The public announcement can arrive after open() returned. Observe its
@@ -323,7 +312,6 @@ class PydollSearchDomDriver:
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
         snapshot = await self.dismiss_search_notice(snapshot, observe_current=True)
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
-        station_names = {"departure": "txtGoStart", "arrival": "txtGoEnd"}
         station_triggers = {"departure": "출발역 선택", "arrival": "도착역 선택"}
         trigger = await self._port._find_exact_visible("a", station_triggers[kind])
         await trigger.click()
@@ -337,13 +325,83 @@ class PydollSearchDomDriver:
             )
             if len(inputs) != 1:
                 raise BrowserSourceUnavailable("station_search_input") from None
-            await inputs[0].clear()
+            await self._clear_search_input(inputs[0])
             await inputs[0].type_text(station)
             search = await self._port._find_exact_visible("button", "검색", scope=dialog)
             await search.click()
             target = await self._port._wait_for_exact_text("a", station, scope=dialog)
         await target.click()
-        await self._port._wait_for_value(f"input[name='{station_names[kind]}']", station)
+        await self._wait_for_dialog_closed("기차역 조회", failure_stage="input_readback")
+        self._applied_stations[kind] = station
+
+    async def _wait_for_dialog_closed(self, marker: str, *, failure_stage: str) -> None:
+        """Wait until no visible dialog carries ``marker`` in its text.
+
+        Dialog closure is the DOM-visible confirmation that a picker
+        application took effect. Reading the resulting input property
+        instead would require script evaluation, which the search path
+        avoids before the POST; the DOM domain only exposes the stale
+        ``value`` attribute for JS-set inputs.
+        """
+        deadline = self._monotonic() + self._timeout_seconds
+        while self._monotonic() < deadline:
+            dialogs = await self._port._visible_elements("[role='dialog']")
+            still_open = False
+            for dialog in dialogs:
+                try:
+                    dialog_text = str(await dialog.text)
+                except RuntimeError:
+                    # Test doubles may expose ``text`` as a single-use
+                    # coroutine already consumed by an earlier wait; real
+                    # pydoll elements expose it as a re-awaitable property.
+                    continue
+                if marker in dialog_text:
+                    still_open = True
+                    break
+            if not still_open:
+                return
+            await self._sleep(0.1)
+        raise BrowserSourceUnavailable(failure_stage)
+
+    async def _clear_search_input(self, element: Any) -> None:
+        """Clear a station-search input via DOM.focus + Input key events.
+
+        ``WebElement.clear()`` runs a script evaluation, which the
+        search path must avoid before the POST. Focusing through the DOM
+        domain and selecting/deleting through ``Input.dispatchKeyEvent``
+        produces real input events, so framework state tracks the clear.
+        Without the CDP seam (unit-test drivers) the previous behaviour is
+        kept.
+        """
+
+        if self._execute_command is None or not hasattr(element, "_object_id"):
+            await element.clear()
+            return
+        execute_command = self._execute_command
+        await execute_command(
+            {"method": "DOM.focus", "params": {"objectId": element._object_id}}
+        )
+
+        async def key_event(
+            event_type: str, key: str, code: str, virtual_key_code: int, *, modifiers: int = 0
+        ) -> None:
+            params: dict[str, Any] = {
+                "type": event_type,
+                "key": key,
+                "code": code,
+                "windowsVirtualKeyCode": virtual_key_code,
+                "nativeVirtualKeyCode": virtual_key_code,
+            }
+            if modifiers:
+                params["modifiers"] = modifiers
+            await execute_command({"method": "Input.dispatchKeyEvent", "params": params})
+
+        await key_event("rawKeyDown", "Control", "ControlLeft", 17, modifiers=2)
+        await key_event("rawKeyDown", "a", "KeyA", 65, modifiers=2)
+        await key_event("keyUp", "a", "KeyA", 65, modifiers=2)
+        await key_event("keyUp", "Control", "ControlLeft", 17)
+        await key_event("keyDown", "Backspace", "Backspace", 8)
+        await key_event("keyUp", "Backspace", "Backspace", 8)
 
     async def _wait_for_station_dialog(self, trigger_label: str) -> Any:
         deadline = self._monotonic() + self._timeout_seconds
@@ -430,25 +488,60 @@ class PydollSearchDomDriver:
         if target_slide is None:
             raise BrowserSourceUnavailable("departure_month_find")
         if not target_date_was_selected:
-            day = await self._port._wait_for_enabled_exact_text(
-                ".datepicker a",
-                str(travel_date.day),
-                scope=target_slide,
-                failure_stage="departure_date_disabled",
-                accepted_labels=(f"{travel_date.day}출발일", f"{travel_date.day} 출발일"),
-            )
-            await day.click()
-            # The official picker can retain the previous service date's hour state.
-            # Commit and verify only the date before reopening the hour controls.
-            apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
-            await apply_button.click()
-            await self._port._wait_for_schedule_date(travel_date)
-            _, applied_hour = await self._port.current_schedule()
-            pre_picker_hour_matches = applied_hour == departure_hour
-            trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
-            await trigger.click()
-            dialog = await self._port._wait_for_dialog("날짜 선택")
-            target_date_was_selected = True
+            try:
+                day = await self._port._wait_for_enabled_exact_text(
+                    ".datepicker a",
+                    str(travel_date.day),
+                    scope=target_slide,
+                    failure_stage="departure_date_disabled",
+                    accepted_labels=(f"{travel_date.day}출발일", f"{travel_date.day} 출발일"),
+                )
+            except BrowserSourceUnavailable as error:
+                if error.stage != "departure_date_disabled":
+                    raise
+                # The picker can omit today's day link entirely when the
+                # date is already selected. That omission is DOM-visible;
+                # a present-but-disabled link is not proof of selection.
+                day_links = await target_slide.query(
+                    ".datepicker a", find_all=True, raise_exc=False
+                )
+                if day_links is None:
+                    day_links = []
+                elif hasattr(day_links, "__aiter__"):
+                    day_links = [link async for link in day_links]
+                else:
+                    day_links = list(day_links)
+                accepted = {
+                    str(travel_date.day),
+                    f"{travel_date.day}출발일",
+                    f"{travel_date.day} 출발일",
+                }
+                has_day_link = False
+                for link in day_links:
+                    if str(await link.text).strip() in accepted:
+                        has_day_link = True
+                        break
+                if has_day_link:
+                    raise
+                target_date_was_selected = True
+                day = None
+            if day is not None:
+                await day.click()
+                # The official picker can retain the previous service date's hour state.
+                # Commit and verify only the date before reopening the hour controls.
+                apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
+                await apply_button.click()
+                await self._wait_for_dialog_closed(
+                    "날짜 선택", failure_stage="departure_schedule_readback"
+                )
+                # The date-only apply does not change the hour; do not assume
+                # the previous hour still matches (it cannot be read without
+                # script evaluation), so the hour phase always re-selects.
+                pre_picker_hour_matches = False
+                trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
+                await trigger.click()
+                dialog = await self._port._wait_for_dialog("날짜 선택")
+                target_date_was_selected = True
 
         seen_signatures: set[tuple[object, ...]] = set()
         await self._port._wait_for_visible_elements(
@@ -562,13 +655,20 @@ class PydollSearchDomDriver:
             raise BrowserSourceUnavailable("departure_hour_find")
         apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
         await apply_button.click()
-        await self._port._wait_for_schedule(travel_date, departure_hour)
+        await self._wait_for_dialog_closed(
+            "날짜 선택", failure_stage="departure_schedule_readback"
+        )
+        self._applied_schedule = (travel_date, departure_hour)
 
     async def current_station(self, kind: str) -> str:
+        if kind in self._applied_stations:
+            return self._applied_stations[kind]
         station_names = {"departure": "txtGoStart", "arrival": "txtGoEnd"}
         return str(await self._evaluate_value(f"input[name='{station_names[kind]}']")).strip()
 
     async def current_schedule(self) -> tuple[date, int]:
+        if self._applied_schedule is not None:
+            return self._applied_schedule
         value = str(await self._evaluate_value("#startDate")).strip()
         match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\([^)]*\)\s+(\d{2}):00", value)
         if match is None:
@@ -678,7 +778,7 @@ class PydollSearchDomDriver:
             # 끼어들 수 있습니다. 클릭 직전 실제 좌표를 히트 테스트하고 오버레이에
             # 가려져 있으면 공지 해제를 한 번 더 시도한 뒤 버튼을 다시 찾습니다.
             for _ in range(2):
-                if not await self._more_button_click_is_covered():
+                if not await self._more_button_click_is_covered(more):
                     break
                 logger.info(
                     "KORAIL '더보기' 클릭 좌표를 오버레이가 가려 검색 공지를 해제합니다 "
@@ -731,29 +831,82 @@ class PydollSearchDomDriver:
                 raise BrowserSourceUnavailable("expand_results_incomplete")
         return state.accumulated
 
-    async def _more_button_click_is_covered(self) -> bool:
+    async def _more_button_click_is_covered(self, more: Any) -> bool:
         """Return True when an overlay covers the '더보기' click coordinates right now.
 
-        히트 테스트 응답을 해석할 수 없거나 스크립트 자체가 실패하면 False를
-        반환해 기존 클릭 동작을 보존합니다(fail-open). 실제로 클릭이 먹혔다면
-        성장 대기 후 재시도(_retry_swallowed_more_click)가 잡아냅니다.
+        DOM-only hit test (no script evaluation): the button's box model
+        gives document coordinates, ``Page.getLayoutMetrics`` converts them to
+        viewport coordinates, and ``DOM.getNodeForLocation`` returns the
+        topmost node at the button centre. A hit on the button itself or on a
+        text node inside it is not covered; any other element node is treated
+        as covering (conservative, as before: the caller retries notice
+        dismissal once and then clicks anyway). Any failure returns False to
+        preserve the existing click behaviour (fail-open), since the growth
+        wait / swallowed-click retry catches a click that really was eaten.
         """
+
+        if self._execute_command is None:
+            return False
         try:
-            response = await self._execute_script(_MORE_BUTTON_COVERED_JS, return_by_value=True)
+            quad = await more.bounds
+            points = [float(value) for value in quad]
+            if len(points) != 8:
+                return False
+            centre_x = sum(points[0::2]) / 4
+            centre_y = sum(points[1::2]) / 4
+            scroll_x = 0.0
+            scroll_y = 0.0
+            metrics = await self._execute_command(
+                {"method": "Page.getLayoutMetrics", "params": {}}
+            )
+            if isinstance(metrics, Mapping):
+                viewport = metrics.get("result", {}).get("visualViewport", {})
+                if isinstance(viewport, Mapping):
+                    scroll_x = float(viewport.get("pageX", 0) or 0)
+                    scroll_y = float(viewport.get("pageY", 0) or 0)
+            hit = await self._execute_command(
+                {
+                    "method": "DOM.getNodeForLocation",
+                    "params": {
+                        "x": round(centre_x - scroll_x),
+                        "y": round(centre_y - scroll_y),
+                    },
+                }
+            )
+            if not isinstance(hit, Mapping):
+                return False
+            hit_node_id = hit.get("result", {}).get("nodeId")
+            if not isinstance(hit_node_id, int) or hit_node_id == 0:
+                return False
+            hit_description = await self._execute_command(
+                {"method": "DOM.describeNode", "params": {"nodeId": hit_node_id}}
+            )
+            hit_node = (
+                hit_description.get("result", {}).get("node", {})
+                if isinstance(hit_description, Mapping)
+                else {}
+            )
+            if not isinstance(hit_node, Mapping):
+                return False
+            if hit_node.get("nodeType") == 3:
+                # Text inside the button itself.
+                return False
+            button_description = await self._execute_command(
+                {
+                    "method": "DOM.describeNode",
+                    "params": {"objectId": more._object_id},
+                }
+            )
+            button_node = (
+                button_description.get("result", {}).get("node", {})
+                if isinstance(button_description, Mapping)
+                else {}
+            )
+            if not isinstance(button_node, Mapping):
+                return False
+            return hit_node.get("backendNodeId") != button_node.get("backendNodeId")
         except Exception:  # noqa: BLE001 -- 가드가 조회 결과를 바꾸지 않아야 합니다.
             return False
-        value: object = response
-        if isinstance(value, Mapping):
-            result = value.get("result")
-            if isinstance(result, Mapping):
-                remote = result.get("result")
-                if isinstance(remote, Mapping):
-                    value = remote.get("value")
-        return (
-            isinstance(value, Mapping)
-            and value.get("found") is True
-            and value.get("covered") is True
-        )
 
     async def _retry_swallowed_more_click(
         self,

@@ -901,6 +901,7 @@ class _PydollSession:
             sleep=asyncio.sleep,
             protection_surface_selector=_PROTECTION_SURFACE_SELECTOR,
             notice_report_sink=notice_report_sink,
+            execute_command=self._search_execute_command,
         )
 
     @property
@@ -969,6 +970,9 @@ class _PydollSession:
             Awaitable[object],
             self._tab.execute_script(script, return_by_value=return_by_value),
         )
+
+    def _search_execute_command(self, command: dict[str, Any]) -> Awaitable[object]:
+        return cast(Awaitable[object], self._tab._execute_command(command))
 
     def _mark_search_submitted(self) -> None:
         self._submitted = True

@@ -117,11 +117,19 @@ def is_exact_selected_hour(
     target_date_is_selected: bool,
     pre_picker_hour_matches: bool,
 ) -> bool:
-    if not target_date_is_selected or not pre_picker_hour_matches:
+    if not target_date_is_selected:
         return False
     if len(target_elements) != 1 or len(candidates) < 2:
         return False
     target_state = target_elements[0].state
+    # A DOM-visible ``current`` marker on the target's container proves
+    # the hour is already selected without reading the input property
+    # (which would require Runtime.evaluate). The pre-picker hour hint
+    # is only needed when no such marker exists.
+    if "current" in target_state.container_classes:
+        return True
+    if not pre_picker_hour_matches:
+        return False
     if (
         target_state.aria_disabled != "true"
         or target_state.disabled_attribute

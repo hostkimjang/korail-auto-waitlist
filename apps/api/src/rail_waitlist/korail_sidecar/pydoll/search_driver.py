@@ -34,6 +34,11 @@ from .search_snapshot_policy import (
 
 logger = logging.getLogger("rail_waitlist.korail_pydoll_browser")
 
+
+class _DomSnapshotUnavailable(RuntimeError):
+    """A ``wait_result`` poll could not be read from the DOM tree."""
+
+
 # 결과가 한 번 더 늘어나기를 기다리는 기본 예산입니다. 목록 끝에서는 더 기다려도
 # 늘어나지 않으므로 전체 조회 예산보다 짧게 잡습니다.
 _RESULT_GROWTH_TIMEOUT_SECONDS = 20.0
@@ -279,6 +284,7 @@ class PydollSearchDomDriver:
         protection_surface_selector: str,
         notice_report_sink: NoticeReportSink | None = None,
         execute_command: ExecuteCommand | None = None,
+        refresh_network_responses: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._port = port
         self._timeout_seconds = timeout_seconds
@@ -298,6 +304,7 @@ class PydollSearchDomDriver:
         self._sleep = sleep
         self._protection_surface_selector = protection_surface_selector
         self._notice_report_sink = notice_report_sink
+        self._refresh_network_responses = refresh_network_responses
         # Applied-state cache: the DOM domain cannot read live JS input
         # properties (``input.value`` set by picker JS never reaches the
         # ``value`` attribute), so after a confirmed dialog application
@@ -714,6 +721,45 @@ class PydollSearchDomDriver:
         self._mark_submitted()
         await self._port._click_exact_text("button", "열차 조회")
 
+    async def _wait_result_snapshot(self) -> PydollPageSnapshot:
+        """Read one ``wait_for_result`` poll from the DOM tree only.
+
+        With the raw CDP seam, the poll uses ``DOM.getDocument`` (plus
+        ``Page.getNavigationHistory`` for the URL) and sends no
+        ``Runtime.*`` command. The network-evidence refresh runs first so
+        ``protection_trigger_from_text`` and
+        ``classify_pydoll_page_block`` keep receiving the same
+        ``network_responses`` the script snapshot carried. A DOM failure
+        is fail-closed: it is recorded by exception type only (never the
+        page body or a script) and raised as ``_DomSnapshotUnavailable``
+        instead of silently falling back to the script snapshot. Without
+        the CDP seam (unit-test drivers) the port snapshot is used.
+        """
+
+        if self._execute_command is None:
+            return await self._port._snapshot()
+        if self._refresh_network_responses is not None:
+            await self._refresh_network_responses()
+        execute_command = self._execute_command
+
+        async def _send(command: dict[str, Any]) -> Mapping[str, Any]:
+            response = await execute_command(command)
+            if not isinstance(response, Mapping):
+                raise ValueError("CDP command returned an invalid response")
+            return response
+
+        try:
+            return await _dom_pre_submit_snapshot(
+                _send, network_responses=tuple(self._network_responses())
+            )
+        except Exception as exc:  # noqa: BLE001 -- DOM failure must not fall back to script.
+            logger.warning(
+                "KORAIL wait_result DOM snapshot failed "
+                "event=wait_result_dom_snapshot_failed error_type=%s",
+                type(exc).__name__,
+            )
+            raise _DomSnapshotUnavailable() from exc
+
     async def wait_for_result(self, *, entry_path: str = "unspecified") -> PydollPageSnapshot:
         # Instrumentation only: the entry path is a closed token so a
         # marker seen in a poll can be attributed to the UI panel submit
@@ -725,12 +771,14 @@ class PydollSearchDomDriver:
         deadline = started_at + self._timeout_seconds
         official_wait_deadline = started_at + _OFFICIAL_CONNECTION_WAIT_TIMEOUT_SECONDS
         saw_official_wait = False
+        snapshot_kind = "dom" if self._execute_command is not None else "script"
 
         def _complete(snapshot: PydollPageSnapshot) -> PydollPageSnapshot:
             logger.info(
                 "KORAIL wait_result completed event=wait_result_completed "
-                "entry_path=%s snapshot_kind=script attempts=%d elapsed_ms=%d rows=%d",
+                "entry_path=%s snapshot_kind=%s attempts=%d elapsed_ms=%d rows=%d",
                 entry_path,
+                snapshot_kind,
                 attempts,
                 int((self._monotonic() - started_at) * 1000),
                 len(snapshot.rows),
@@ -740,19 +788,28 @@ class PydollSearchDomDriver:
         def _failed(reason: str) -> None:
             logger.warning(
                 "KORAIL wait_result stopped event=wait_result_failed "
-                "entry_path=%s snapshot_kind=script attempts=%d elapsed_ms=%d reason=%s",
+                "entry_path=%s snapshot_kind=%s attempts=%d elapsed_ms=%d reason=%s",
                 entry_path,
+                snapshot_kind,
                 attempts,
                 int((self._monotonic() - started_at) * 1000),
                 reason,
             )
 
+        async def _read_poll() -> PydollPageSnapshot:
+            try:
+                return await self._wait_result_snapshot()
+            except _DomSnapshotUnavailable as exc:
+                _failed("dom_snapshot")
+                raise BrowserSourceUnavailable("wait_result") from exc
+
         logger.info(
-            "KORAIL wait_result entered event=wait_result_entry entry_path=%s snapshot_kind=script",
+            "KORAIL wait_result entered event=wait_result_entry entry_path=%s snapshot_kind=%s",
             entry_path,
+            snapshot_kind,
         )
         attempts = 1
-        last = await self._port._snapshot()
+        last = await _read_poll()
         while True:
             if self._snapshot_requires_expansion_stop(last):
                 return _complete(last)
@@ -788,7 +845,7 @@ class PydollSearchDomDriver:
                 raise BrowserSourceUnavailable("wait_result")
             await self._sleep(0.25)
             attempts += 1
-            last = await self._port._snapshot()
+            last = await _read_poll()
 
     async def dismiss_search_notice(
         self,

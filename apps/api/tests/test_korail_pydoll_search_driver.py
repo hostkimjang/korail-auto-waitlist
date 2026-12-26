@@ -18,6 +18,9 @@ from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_pydoll_contracts import PydollPageSnapshot, PydollTrainRow
 from rail_waitlist.korail_sidecar.pydoll.page_contracts import PydollReservationListSnapshot
 from rail_waitlist.korail_sidecar.pydoll.search_notice import OBSERVE_NOTICE_SCRIPT
+from rail_waitlist.korail_sidecar.pydoll.search_snapshot_policy import (
+    snapshot_requires_expansion_stop,
+)
 from rail_waitlist.korail_sidecar.search_progress import SearchProgress, bind_search_progress
 
 
@@ -86,6 +89,8 @@ async def test_search_driver_resolves_snapshot_and_readback_seams_after_construc
 
     assert await session.current_station("departure") == "대전"
     assert await session.current_schedule() == (date(2026, 8, 2), 6)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
     result = await session.wait_for_result()
 
     assert result.network_responses == ((403, "document"),)
@@ -108,6 +113,8 @@ async def test_search_driver_returns_maintenance_snapshot_without_waiting_for_ti
     )
     snapshot_reader = AsyncMock(return_value=outage)
     monkeypatch.setattr(session, "_snapshot", snapshot_reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
 
     assert await session.wait_for_result() == outage
     snapshot_reader.assert_awaited_once_with()
@@ -127,6 +134,8 @@ async def test_wait_result_returns_business_failure_immediately_even_with_partia
     )
     reader = AsyncMock(return_value=failed)
     monkeypatch.setattr(session, "_snapshot", reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
     session._search_driver._sleep = AsyncMock()
 
     assert await session.wait_for_result() == failed
@@ -148,6 +157,8 @@ async def test_confirmed_network_failure_preempts_official_connection_queue(
     )
     reader = AsyncMock(return_value=failed)
     monkeypatch.setattr(session, "_snapshot", reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
     session._search_driver._sleep = AsyncMock()
     progress: list[SearchProgress] = []
 
@@ -193,6 +204,8 @@ async def test_result_wait_reports_actual_queue_and_ignores_rows_behind_overlay(
     ready = PydollPageSnapshot("조회 결과", (row,))
     reader = AsyncMock(side_effect=[waiting, ready])
     monkeypatch.setattr(session, "_snapshot", reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
     session._search_driver._sleep = AsyncMock()
     progress: list[SearchProgress] = []
 
@@ -1103,6 +1116,122 @@ async def test_driver_pre_submit_snapshot_uses_dom_commands_only() -> None:
     assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
 
 
+def _dom_tree_with_body(body_text: str) -> dict[str, object]:
+    return {
+        "nodeType": 9,
+        "nodeName": "#document",
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "BODY",
+                "children": [{"nodeType": 3, "nodeValue": body_text}],
+            }
+        ],
+    }
+
+
+def _dom_execute_command(commands: list[dict[str, object]], body_text: str):
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": _dom_tree_with_body(body_text)}}
+        if command["method"] == "Page.getNavigationHistory":
+            return {
+                "result": {
+                    "currentIndex": 0,
+                    "entries": [{"url": "https://www.korail.com/ticket/search/list"}],
+                }
+            }
+        raise AssertionError(command)
+
+    return execute_command
+
+
+@pytest.mark.asyncio
+async def test_wait_result_dom_poll_detects_8003_without_runtime(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    commands: list[dict[str, object]] = []
+    driver = _make_search_driver(execute_command=_dom_execute_command(commands, "code: -8003"))
+    driver._snapshot_requires_expansion_stop = snapshot_requires_expansion_stop
+
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        snapshot = await driver.wait_for_result()
+
+    assert "code: -8003" in snapshot.body_text
+    assert snapshot.url == "https://www.korail.com/ticket/search/list"
+    assert [command["method"] for command in commands] == [
+        "DOM.getDocument",
+        "Page.getNavigationHistory",
+    ]
+    assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
+    completed = [
+        record.getMessage()
+        for record in caplog.records
+        if "event=wait_result_completed" in record.getMessage()
+    ]
+    assert len(completed) == 1
+    assert "snapshot_kind=dom" in completed[0]
+
+
+@pytest.mark.asyncio
+async def test_wait_result_dom_poll_keeps_network_responses_from_refresh() -> None:
+    order: list[str] = []
+    commands: list[dict[str, object]] = []
+
+    async def refresh() -> None:
+        order.append("refresh")
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        order.append(str(command["method"]))
+        commands.append(command)
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": _dom_tree_with_body("조회 결과")}}
+        return {
+            "result": {
+                "currentIndex": 0,
+                "entries": [{"url": "https://www.korail.com/ticket/search/list"}],
+            }
+        }
+
+    driver = _make_search_driver(execute_command=execute_command)
+    driver._network_responses = lambda: ((403, "document"),)
+    driver._refresh_network_responses = refresh
+
+    snapshot = await driver.wait_for_result()
+
+    assert snapshot.network_responses == ((403, "document"),)
+    assert order == ["refresh", "DOM.getDocument", "Page.getNavigationHistory"]
+
+
+@pytest.mark.asyncio
+async def test_wait_result_dom_failure_is_fail_closed_without_script_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def failing_command(_command: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("cdp down SECRET_BODY")
+
+    driver = _make_search_driver(execute_command=failing_command)
+
+    with caplog.at_level(logging.WARNING, logger="rail_waitlist.korail_pydoll_browser"):
+        with pytest.raises(BrowserSourceUnavailable) as exc_info:
+            await driver.wait_for_result()
+
+    assert exc_info.value.stage == "wait_result"
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "event=wait_result_dom_snapshot_failed error_type=RuntimeError" in message
+        for message in messages
+    )
+    assert any(
+        "event=wait_result_failed" in message
+        and "snapshot_kind=dom" in message
+        and "reason=dom_snapshot" in message
+        for message in messages
+    )
+    assert all("SECRET_BODY" not in message for message in messages)
+
+
 def test_pre_post_path_never_enables_runtime_domain() -> None:
     """Pre-POST search modules must not enable the Runtime domain.
 
@@ -1204,6 +1333,8 @@ async def test_wait_result_logs_ui_panel_entry_and_poll_completion(
         ]
     )
     monkeypatch.setattr(session, "_snapshot", snapshot_reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
     session._search_driver._sleep = AsyncMock()
 
     await session.submit_once()
@@ -1238,6 +1369,8 @@ async def test_wait_result_logs_direct_navigation_entry(
     )
     monkeypatch.setattr(session, "_tab", SimpleNamespace(go_to=AsyncMock()))
     monkeypatch.setattr(session, "_snapshot", AsyncMock(return_value=outage))
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
 
     direct_url = build_korail_general_search_url(
         origin=KorailStationIdentity("0010", "대전"),
@@ -1271,6 +1404,8 @@ async def test_wait_result_entry_path_is_closed_token(
             )
         ),
     )
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
 
     with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
         await session._search_driver.wait_for_result(entry_path="page_text_payload")

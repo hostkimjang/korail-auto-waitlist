@@ -125,15 +125,18 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
 ## 검색 wait_result 계측 마커 (-8003 판별, t_2a6cf61f)
 
 `marker_code_8003`가 이미 화면에 있던 것인지, 폴링 스냅샷 평가가 유발한 것인지는
-아래 마커의 순서와 필드로 가른다. 검색·판별 동작은 바꾸지 않고 로그만 추가했다.
+아래 마커의 순서와 필드로 가른다. 계측(t_2a6cf61f)은 로그만 추가했고, 폴링을
+DOM 우선 판독으로 바꾼 뒤(t_53a227a0)에는 `snapshot_kind=dom`인 폴링에
+`Runtime.evaluate`가 동반되지 않는지 같은 마커로 확인한다.
 
 | 마커 형식 | 출력 지점 | 의미 |
 | --- | --- | --- |
 | `KORAIL search CDP evaluate event=cdp_evaluate_call call_site=_search_execute_script entry_path=<토큰> script_len=<n> return_by_value=<bool>` | `korail_pydoll_browser.py::_search_execute_script` | `Runtime.evaluate` 호출 1건. 스크립트 본문은 남기지 않고 길이와 플래그만 남긴다. |
 | `KORAIL search CDP evaluate event=cdp_evaluate_call call_site=_search_execute_command entry_path=<토큰> method=<CDP 메서드>` | `korail_pydoll_browser.py::_search_execute_command` | 원시 CDP 명령 중 `Runtime.*` 호출만 기록한다. `params`는 남기지 않는다. |
-| `KORAIL wait_result entered event=wait_result_entry entry_path=<토큰> snapshot_kind=script` | `pydoll/search_driver.py::wait_for_result` | 첫 스냅샷 판별 진입 전 기록. `entry_path`는 `ui_panel`(UI 패널 제출) 또는 `direct_navigation`(직접 이동)이며, 그 외 값은 `unspecified`로 강등한다. |
-| `KORAIL wait_result completed event=wait_result_completed entry_path=<토큰> snapshot_kind=script attempts=<n> elapsed_ms=<n> rows=<n>` | 같은 곳 | 폴링 종료 시 스냅샷 방식(`script`: `snapshot()`의 `Runtime.evaluate` 경로)과 시도 횟수·경과 시간·행 수를 남긴다. `snapshot_kind=dom`은 제출 전 `DOM.getDocument` 경로(`pre_submit_snapshot`)이며 이 폴링에는 쓰이지 않는다. |
-| `KORAIL wait_result stopped event=wait_result_failed entry_path=<토큰> snapshot_kind=script attempts=<n> elapsed_ms=<n> reason=no_result\|timeout` | 같은 곳 | 결과 없음·기한 초과로 중단될 때 같은 형태의 시도 기록을 남긴다. |
+| `KORAIL wait_result entered event=wait_result_entry entry_path=<토큰> snapshot_kind=dom\|script` | `pydoll/search_driver.py::wait_for_result` | 첫 스냅샷 판별 진입 전 기록. `entry_path`는 `ui_panel`(UI 패널 제출) 또는 `direct_navigation`(직접 이동)이며, 그 외 값은 `unspecified`로 강등한다. `snapshot_kind=dom`은 `DOM.getDocument` 폴링, `script`는 CDP seam이 없는 단위 테스트 드라이버의 포트 스냅샷이다. |
+| `KORAIL wait_result completed event=wait_result_completed entry_path=<토큰> snapshot_kind=dom\|script attempts=<n> elapsed_ms=<n> rows=<n>` | 같은 곳 | 폴링 종료 시 스냅샷 방식과 시도 횟수·경과 시간·행 수를 남긴다. |
+| `KORAIL wait_result stopped event=wait_result_failed entry_path=<토큰> snapshot_kind=dom\|script attempts=<n> elapsed_ms=<n> reason=no_result\|timeout\|dom_snapshot` | 같은 곳 | 결과 없음·기한 초과·DOM 스냅샷 실패로 중단될 때 같은 형태의 시도 기록을 남긴다. `dom_snapshot`은 script 폴백 없이 fail-closed로 중단한 경우이다. |
+| `KORAIL wait_result DOM snapshot failed event=wait_result_dom_snapshot_failed error_type=<예외 클래스>` | `pydoll/search_driver.py::_wait_result_snapshot` | DOM 폴링 1회가 실패한 경우. 예외 메시지·페이지 본문·스크립트는 남기지 않고 클래스 이름만 남긴다. |
 
 판별 요령: 마커가 보인 스냅샷 시도보다 먼저 같은 `entry_path`의
 `cdp_evaluate_call`이 있으면 그 평가가 마커를 드러낸 것이고, 진입 로그 직후

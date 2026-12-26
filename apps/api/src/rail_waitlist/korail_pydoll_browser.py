@@ -905,6 +905,7 @@ class _PydollSession:
             protection_surface_selector=_PROTECTION_SURFACE_SELECTOR,
             notice_report_sink=notice_report_sink,
             execute_command=self._search_execute_command,
+            refresh_network_responses=self._drain_search_response_protection,
         )
 
     @property
@@ -1339,12 +1340,15 @@ class _PydollSession:
         except Exception:  # noqa: BLE001 -- DOM read failure degrades to full snapshot.
             return await self._snapshot()
 
-    async def _snapshot(self) -> PydollPageSnapshot:
+    async def _drain_search_response_protection(self) -> None:
         evidence = await self._search_response_protection.drain(
             lambda command: self._tab._execute_command(command)
         )
         if evidence is not None:
             self._network_responses.setdefault(evidence, None)
+
+    async def _snapshot(self) -> PydollPageSnapshot:
+        await self._drain_search_response_protection()
         return await self._search_driver.snapshot()
 
     async def _issued_ticket_snapshot(self) -> PydollIssuedTicketListSnapshot:

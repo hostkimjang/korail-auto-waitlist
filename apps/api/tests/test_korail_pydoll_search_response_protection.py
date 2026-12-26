@@ -318,11 +318,42 @@ class FakeSearchTab:
 
     def __init__(self, replies: dict[str, list[object]]) -> None:
         self.cdp = FakeCdp(replies)
+        self.dom_calls: list[str] = []
+        self.execute_script_calls = 0
 
     async def _execute_command(self, command: dict[str, object]) -> object:
+        method = str(command["method"])
+        if method == "DOM.getDocument":
+            self.dom_calls.append(method)
+            return {
+                "result": {
+                    "root": {
+                        "nodeType": 9,
+                        "nodeName": "#document",
+                        "children": [
+                            {
+                                "nodeType": 1,
+                                "nodeName": "BODY",
+                                "children": [
+                                    {"nodeType": 3, "nodeValue": "해당 스케줄 운행 열차 없음"}
+                                ],
+                            }
+                        ],
+                    }
+                }
+            }
+        if method == "Page.getNavigationHistory":
+            self.dom_calls.append(method)
+            return {
+                "result": {
+                    "currentIndex": 0,
+                    "entries": [{"url": SEARCH_URL}],
+                }
+            }
         return await self.cdp(command)
 
     async def execute_script(self, script: str, *, return_by_value: bool) -> object:
+        self.execute_script_calls += 1
         return {
             "result": {
                 "result": {
@@ -348,7 +379,7 @@ def search_session(replies: dict[str, list[object]]) -> tuple[_PydollSession, Fa
 
 @pytest.mark.asyncio
 async def test_empty_schedule_with_macro_json_stops_wait_immediately_as_protection() -> None:
-    session, _tab = search_session({"req-1": [body_reply(MACRO_JSON)]})
+    session, tab = search_session({"req-1": [body_reply(MACRO_JSON)]})
     session._mark_search_submitted()
     session._on_response_received(response_event())
 
@@ -356,6 +387,10 @@ async def test_empty_schedule_with_macro_json_stops_wait_immediately_as_protecti
 
     assert snapshot.rows == ()
     assert snapshot.network_responses == ((200, SEARCH_RESPONSE_MACRO_PROTECTION),)
+    # The poll read the DOM only: no script evaluation, and the network
+    # evidence was still drained before the DOM read.
+    assert tab.execute_script_calls == 0
+    assert tab.dom_calls == ["DOM.getDocument", "Page.getNavigationHistory"]
     with pytest.raises(BrowserProtectionDetected) as raised:
         assert_pydoll_response_allowed(
             snapshot, "wait_result", event_logger=logging.getLogger("fixture")

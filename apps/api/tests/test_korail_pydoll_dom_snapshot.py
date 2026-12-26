@@ -125,6 +125,130 @@ async def test_pre_submit_snapshot_reads_dom_tree_without_runtime() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pre_submit_snapshot_excludes_hidden_rows_and_text() -> None:
+    tree = _tree()
+    root_children = tree.get("children")
+    assert isinstance(root_children, list)
+    html = root_children[0]
+    assert isinstance(html, dict)
+    html_children = html.get("children")
+    assert isinstance(html_children, list)
+    body = html_children[1]
+    assert isinstance(body, dict)
+    body_children = body.get("children")
+    assert isinstance(body_children, list)
+    children: list[object] = body_children
+    # A hidden alert sibling must not leak into body_text.
+    children.append(
+        {
+            "nodeType": 1,
+            "nodeName": "DIV",
+            "attributes": ["hidden", ""],
+            "children": [{"nodeType": 3, "nodeValue": "비정상 접근입니다"}],
+        }
+    )
+    # A second tckList row hidden by its own attribute is excluded, as is
+    # a third row hidden through a display:none ancestor.
+    hidden_row = {
+        "nodeType": 1,
+        "nodeName": "LI",
+        "attributes": ["class", "tckList", "hidden", ""],
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "DIV",
+                "attributes": ["class", "tck_inner"],
+                "children": [
+                    {
+                        "nodeType": 1,
+                        "nodeName": "DIV",
+                        "attributes": ["class", "tit_box"],
+                        "children": [
+                            {
+                                "nodeType": 1,
+                                "nodeName": "SPAN",
+                                "attributes": ["class", "num"],
+                                "children": [{"nodeType": 3, "nodeValue": "9999"}],
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    children.append(hidden_row)
+    children.append(
+        {
+            "nodeType": 1,
+            "nodeName": "UL",
+            "attributes": ["style", "display: none"],
+            "children": [hidden_row],
+        }
+    )
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": tree}}
+        if command["method"] == "Page.getNavigationHistory":
+            return {"result": {"currentIndex": 0, "entries": [{"url": "https://example.test/"}]}}
+        raise AssertionError(command)
+
+    snapshot = await pre_submit_snapshot(execute_command)
+
+    assert [row.train_number for row in snapshot.rows] == ["1161"]
+    assert "비정상 접근입니다" not in snapshot.body_text
+    assert "9999" not in snapshot.body_text
+
+
+@pytest.mark.asyncio
+async def test_pre_submit_snapshot_route_text_matches_innertext_concatenation() -> None:
+    tree = _tree()
+    root_children = tree.get("children")
+    assert isinstance(root_children, list)
+    html = root_children[0]
+    assert isinstance(html, dict)
+    html_children = html.get("children")
+    assert isinstance(html_children, list)
+    body = html_children[1]
+    assert isinstance(body, dict)
+    body_children = body.get("children")
+    assert isinstance(body_children, list)
+    row = body_children[-1]
+    assert isinstance(row, dict)
+    inner = row.get("children")
+    assert isinstance(inner, list)
+    inner_div = inner[0]
+    assert isinstance(inner_div, dict)
+    inner_children = inner_div.get("children")
+    assert isinstance(inner_children, list)
+    route = inner_children[1]
+    assert isinstance(route, dict)
+    route_children = route.get("children")
+    assert isinstance(route_children, list)
+    route_children.append(
+        {"nodeType": 3, "nodeValue": "(15:45 ~ 18:30)"},
+    )
+    route_children.append(
+        {
+            "nodeType": 1,
+            "nodeName": "SPAN",
+            "children": [{"nodeType": 3, "nodeValue": "소요시간: 2시간 45분"}],
+        }
+    )
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": tree}}
+        if command["method"] == "Page.getNavigationHistory":
+            return {"result": {"currentIndex": 0, "entries": [{"url": "https://example.test/"}]}}
+        raise AssertionError(command)
+
+    snapshot = await pre_submit_snapshot(execute_command)
+
+    assert snapshot.rows[0].route_text == "서울 → 부산(15:45 ~ 18:30)소요시간: 2시간 45분"
+
+
+@pytest.mark.asyncio
 async def test_pre_submit_snapshot_rejects_invalid_document_root() -> None:
     async def execute_command(command: dict[str, object]) -> dict[str, object]:
         return {"result": {"root": "not-a-node"}}

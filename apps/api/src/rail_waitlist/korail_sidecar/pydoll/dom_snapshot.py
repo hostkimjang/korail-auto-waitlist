@@ -1,11 +1,14 @@
-"""Read a minimal pre-POST page snapshot through the DOM domain only.
+"""Read a page snapshot through the DOM domain only.
 
 The full ``PydollSearchDomDriver.snapshot`` runs a script to collect train
 rows, which is only needed after the search POST. Before the POST the driver
 only needs body text, URL and title for protection classification and the
 public-notice presence gate, so this module reads those from a
 ``DOM.getDocument`` tree plus ``Page.getNavigationHistory``. No script
-evaluation is sent on this path.
+evaluation is sent on this path. ``wait_for_result`` polling reuses the
+same reader after the POST, so its row and body-text visibility must match
+the script snapshot: ``hidden`` attributes and inline ``display`` /
+``visibility`` declarations are filtered, including through ancestors.
 """
 
 from __future__ import annotations
@@ -32,6 +35,35 @@ def _attributes(node: Mapping[str, Any]) -> dict[str, str]:
     return result
 
 
+def _is_hidden(node: Mapping[str, Any]) -> bool:
+    """Approximate the script snapshot's computed-style visibility check.
+
+    A ``DOM.getDocument`` tree carries no computed styles or geometry, so
+    only the ``hidden`` attribute and inline ``display``/``visibility``
+    declarations are observable. Hidden state propagates from ancestors,
+    matching how ``display: none`` on a container hides its descendants.
+    Stylesheet-driven hiding cannot be seen from the tree and is left
+    unfiltered, the same limitation the pre-submit snapshot already had.
+    """
+    if node.get("nodeType") != 1:
+        return False
+    attributes = _attributes(node)
+    if "hidden" in attributes:
+        return True
+    for declaration in attributes.get("style", "").split(";"):
+        name, separator, raw_value = declaration.partition(":")
+        if not separator:
+            continue
+        value = raw_value.strip().lower()
+        if value.endswith("!important"):
+            value = value[: -len("!important")].strip()
+        if name.strip().lower() == "display" and value == "none":
+            return True
+        if name.strip().lower() == "visibility" and value in ("hidden", "collapse"):
+            return True
+    return False
+
+
 def _collect_text(node: Mapping[str, Any], parts: list[str]) -> None:
     node_type = node.get("nodeType")
     if node_type == 3:
@@ -40,6 +72,8 @@ def _collect_text(node: Mapping[str, Any], parts: list[str]) -> None:
             parts.append(value.strip())
         return
     if node_type == 1 and str(node.get("nodeName", "")).upper() in _SKIPPED_TAGS:
+        return
+    if _is_hidden(node):
         return
     children = node.get("children")
     if isinstance(children, list):
@@ -66,21 +100,6 @@ def _class_tokens(node: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(class_value.split())
 
 
-def _find_descendant(
-    node: Mapping[str, Any], predicate: Callable[[Mapping[str, Any]], bool]
-) -> Mapping[str, Any] | None:
-    children = node.get("children")
-    if isinstance(children, list):
-        for child in children:
-            if isinstance(child, Mapping):
-                if predicate(child):
-                    return child
-                found = _find_descendant(child, predicate)
-                if found is not None:
-                    return found
-    return None
-
-
 def _find_all_descendants(
     node: Mapping[str, Any], predicate: Callable[[Mapping[str, Any]], bool]
 ) -> list[Mapping[str, Any]]:
@@ -95,27 +114,88 @@ def _find_all_descendants(
     return found
 
 
+def _find_visible_descendant(
+    node: Mapping[str, Any], predicate: Callable[[Mapping[str, Any]], bool]
+) -> Mapping[str, Any] | None:
+    if _is_hidden(node):
+        return None
+    children = node.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, Mapping):
+                if not _is_hidden(child) and predicate(child):
+                    return child
+                found = _find_visible_descendant(child, predicate)
+                if found is not None:
+                    return found
+    return None
+
+
+def _find_visible_descendants(
+    node: Mapping[str, Any], predicate: Callable[[Mapping[str, Any]], bool]
+) -> list[Mapping[str, Any]]:
+    found: list[Mapping[str, Any]] = []
+    if _is_hidden(node):
+        return found
+
+    def visit(current: Mapping[str, Any]) -> None:
+        children = current.get("children")
+        if isinstance(children, list):
+            for child in children:
+                if isinstance(child, Mapping):
+                    if _is_hidden(child):
+                        continue
+                    if predicate(child):
+                        found.append(child)
+                    visit(child)
+
+    visit(node)
+    return found
+
+
+def _collect_raw_text(node: Mapping[str, Any], parts: list[str]) -> None:
+    if node.get("nodeType") == 3:
+        value = node.get("nodeValue")
+        if isinstance(value, str):
+            parts.append(value)
+        return
+    if node.get("nodeType") == 1:
+        if str(node.get("nodeName", "")).upper() in _SKIPPED_TAGS or _is_hidden(node):
+            return
+    children = node.get("children")
+    if isinstance(children, list):
+        for child in children:
+            if isinstance(child, Mapping):
+                _collect_raw_text(child, parts)
+
+
 def _node_text(node: Mapping[str, Any]) -> str:
+    # Concatenate text nodes verbatim, like the script snapshot's
+    # ``innerText``: inserting a separator between inline fragments would
+    # change ``train_row_identity`` inputs versus the script snapshot and
+    # break expansion deduplication across the two readers.
     parts: list[str] = []
-    _collect_text(node, parts)
-    return " ".join(parts)
+    _collect_raw_text(node, parts)
+    return "".join(parts)
 
 
 def _parse_train_rows(root: Mapping[str, Any]) -> tuple[PydollTrainRow, ...]:
     rows: list[PydollTrainRow] = []
-    for row in _find_all_descendants(
+    for row in _find_visible_descendants(
         root,
         lambda node: str(node.get("nodeName", "")).upper() == "LI"
         and "tckList" in _class_tokens(node),
     ):
-        inner = _find_descendant(row, lambda node: "tck_inner" in _class_tokens(node)) or row
-        tit_box = _find_descendant(inner, lambda node: "tit_box" in _class_tokens(node))
+        inner = (
+            _find_visible_descendant(row, lambda node: "tck_inner" in _class_tokens(node)) or row
+        )
+        tit_box = _find_visible_descendant(inner, lambda node: "tit_box" in _class_tokens(node))
         number_node = (
-            _find_descendant(tit_box, lambda node: "num" in _class_tokens(node))
+            _find_visible_descendant(tit_box, lambda node: "num" in _class_tokens(node))
             if tit_box is not None
             else None
         )
-        route_node = _find_descendant(
+        route_node = _find_visible_descendant(
             inner,
             lambda node: "data_box" in _class_tokens(node) and "right" in _class_tokens(node),
         )
@@ -134,7 +214,9 @@ def _parse_train_rows(root: Mapping[str, Any]) -> tuple[PydollTrainRow, ...]:
                     frozenset(),
                 ),
             )
-            for box in _find_all_descendants(inner, lambda node: "price_box" in _class_tokens(node))
+            for box in _find_visible_descendants(
+                inner, lambda node: "price_box" in _class_tokens(node)
+            )
         )
         rows.append(
             PydollTrainRow(

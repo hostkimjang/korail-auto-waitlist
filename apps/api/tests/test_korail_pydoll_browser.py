@@ -1507,6 +1507,8 @@ async def test_pydoll_wait_result_returns_immediately_for_network_failure(
     )
     snapshot_reader = AsyncMock(return_value=snapshot)
     monkeypatch.setattr(session, "_snapshot", snapshot_reader)
+    # Polling logic is exercised through the port seam; the DOM CDP seam is off.
+    session._search_driver._execute_command = None
 
     assert await session.wait_for_result() == snapshot
     snapshot_reader.assert_awaited_once_with()

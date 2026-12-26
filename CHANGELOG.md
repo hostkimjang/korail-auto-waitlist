@@ -33,7 +33,7 @@ Git으로 설치해 둔 서버를 새 버전으로 올리는 순서는 다음과
 
 ## 1.5.25 — 2026-12-27 (일)
 
-<!-- 배포 대기: 릴리스 통합 팁에서 게이트 통과 후 게시·운영 재배포 예정. 배포 후 이 주석을 배포 사실로 교체한다. -->
+<!-- 배포 완료: 태그 v1.5.25 = 커밋 54b1f43067cac976c22aef1cde24584d635da624, 게시 완료(Signed release publication run 51994197997 success, 자산 19개 검사 exit 0), 게이트: 컨테이너 스위트 -n 4 --dist loadfile 7509 passed/8 skipped exit 0 + 웹 테스트 1221 passed(파일 114)·타입검사·빌드 exit 0, 운영 재배포 완료(전 서비스 :54b1f43 healthy, CLI healthy:true·릴리스 1.5.25, 배포 검사 ALL_PASS, 마이그레이션 0046 유지, 오픈API·웹 번들 버전 1.5.25 확인), 계측 마커 미관측: 배포 후 약 15분간 자동 조회 스윕이 없어 wait_result_entry 미기록(로그인 프로브 event=cdp_evaluate_call 1건만 관측) — 조회 성공 관측은 후속 자동 스윕에서 확인 예정 -->
 
 **수정:**
 - 공식 시간표 검색의 `wait_result` 폴링이 스크립트 평가 대신 DOM 스냅샷으로

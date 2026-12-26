@@ -803,6 +803,9 @@ class _PydollSession:
             event_logger=logger,
         )
         self._submitted = False
+        # Instrumentation only: which entry started the current lookup
+        # (UI panel submit vs direct navigation). Never logged with values.
+        self._search_entry_path = "unspecified"
         self._network_responses: dict[tuple[int, str], None] = {}
         self._search_response_protection = PydollSearchResponseProtectionObserver()
         self._opened_once = False
@@ -966,12 +969,34 @@ class _PydollSession:
         *,
         return_by_value: bool,
     ) -> Awaitable[object]:
+        # Instrumentation only: record the call, never the script body or
+        # any page value. Length and flags suffice to correlate a
+        # Runtime.evaluate call with the wait_result polling window.
+        logger.info(
+            "KORAIL search CDP evaluate event=cdp_evaluate_call "
+            "call_site=_search_execute_script entry_path=%s script_len=%d "
+            "return_by_value=%s",
+            self._search_entry_path,
+            len(script),
+            return_by_value,
+        )
         return cast(
             Awaitable[object],
             self._tab.execute_script(script, return_by_value=return_by_value),
         )
 
     def _search_execute_command(self, command: dict[str, Any]) -> Awaitable[object]:
+        method = command.get("method")
+        if isinstance(method, str) and method.startswith("Runtime."):
+            # Only the CDP method name (a closed identifier) is recorded;
+            # params, including any script body, never leave this seam.
+            safe_method = method if re.fullmatch(r"[A-Za-z]+\.[A-Za-z]+", method) else "other"
+            logger.info(
+                "KORAIL search CDP evaluate event=cdp_evaluate_call "
+                "call_site=_search_execute_command entry_path=%s method=%s",
+                self._search_entry_path,
+                safe_method,
+            )
         return cast(Awaitable[object], self._tab._execute_command(command))
 
     def _mark_search_submitted(self) -> None:
@@ -1002,6 +1027,7 @@ class _PydollSession:
             await self._replace_tab()
         self._opened_once = True
         self._submitted = False
+        self._search_entry_path = "unspecified"
         self._network_responses.clear()
         self._search_response_protection.reset()
         try:
@@ -1023,6 +1049,7 @@ class _PydollSession:
         except ValueError as error:
             raise BrowserSourceUnavailable("direct_navigation") from error
         self._submitted = True
+        self._search_entry_path = "direct_navigation"
         self._network_responses.clear()
         # Direct navigation itself starts the one official lookup.
         self._search_response_protection.arm()
@@ -1231,10 +1258,11 @@ class _PydollSession:
             self._http_capture_start = None
 
     async def submit_once(self) -> None:
+        self._search_entry_path = "ui_panel"
         await self._search_driver.submit_once()
 
     async def wait_for_result(self) -> PydollPageSnapshot:
-        return await self._search_driver.wait_for_result()
+        return await self._search_driver.wait_for_result(entry_path=self._search_entry_path)
 
     async def dismiss_search_notice(self, snapshot: PydollPageSnapshot) -> PydollPageSnapshot:
         return await self._search_driver.dismiss_search_notice(snapshot, observe_current=True)

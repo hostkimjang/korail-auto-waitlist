@@ -122,6 +122,24 @@ CDP 평가는 호출측 시간 초과나 외부 취소 시 해당 명령 ID의 p
 - 스냅샷 파서는 엄격하다: 4개 플래그가 실제 불리언이 아니면 `unreadable`로
   판정하고 추측하지 않는다(값 노출 위험보다 증거 누락이 안전).
 
+## 검색 wait_result 계측 마커 (-8003 판별, t_2a6cf61f)
+
+`marker_code_8003`가 이미 화면에 있던 것인지, 폴링 스냅샷 평가가 유발한 것인지는
+아래 마커의 순서와 필드로 가른다. 검색·판별 동작은 바꾸지 않고 로그만 추가했다.
+
+| 마커 형식 | 출력 지점 | 의미 |
+| --- | --- | --- |
+| `KORAIL search CDP evaluate event=cdp_evaluate_call call_site=_search_execute_script entry_path=<토큰> script_len=<n> return_by_value=<bool>` | `korail_pydoll_browser.py::_search_execute_script` | `Runtime.evaluate` 호출 1건. 스크립트 본문은 남기지 않고 길이와 플래그만 남긴다. |
+| `KORAIL search CDP evaluate event=cdp_evaluate_call call_site=_search_execute_command entry_path=<토큰> method=<CDP 메서드>` | `korail_pydoll_browser.py::_search_execute_command` | 원시 CDP 명령 중 `Runtime.*` 호출만 기록한다. `params`는 남기지 않는다. |
+| `KORAIL wait_result entered event=wait_result_entry entry_path=<토큰> snapshot_kind=script` | `pydoll/search_driver.py::wait_for_result` | 첫 스냅샷 판별 진입 전 기록. `entry_path`는 `ui_panel`(UI 패널 제출) 또는 `direct_navigation`(직접 이동)이며, 그 외 값은 `unspecified`로 강등한다. |
+| `KORAIL wait_result completed event=wait_result_completed entry_path=<토큰> snapshot_kind=script attempts=<n> elapsed_ms=<n> rows=<n>` | 같은 곳 | 폴링 종료 시 스냅샷 방식(`script`: `snapshot()`의 `Runtime.evaluate` 경로)과 시도 횟수·경과 시간·행 수를 남긴다. `snapshot_kind=dom`은 제출 전 `DOM.getDocument` 경로(`pre_submit_snapshot`)이며 이 폴링에는 쓰이지 않는다. |
+| `KORAIL wait_result stopped event=wait_result_failed entry_path=<토큰> snapshot_kind=script attempts=<n> elapsed_ms=<n> reason=no_result\|timeout` | 같은 곳 | 결과 없음·기한 초과로 중단될 때 같은 형태의 시도 기록을 남긴다. |
+
+판별 요령: 마커가 보인 스냅샷 시도보다 먼저 같은 `entry_path`의
+`cdp_evaluate_call`이 있으면 그 평가가 마커를 드러낸 것이고, 진입 로그 직후
+첫 시도(`attempts=1`인 완료·중단 기록)에 이미 마커가 있었다면 선존재로 본다.
+이 마커들은 스크립트 본문·페이지 텍스트·자격증명·쿠키를 어떤 형태로도 싣지 않는다.
+
 ## 라운드 2 관측 스크린샷 — 게이트 기본 off (하네스 우선)
 
 사용자 지시(12-16)에 따른 적극적 시각 관측이다. 로그인 시도의 고정 시점 3곳에서

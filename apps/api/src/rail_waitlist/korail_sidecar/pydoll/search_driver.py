@@ -714,15 +714,48 @@ class PydollSearchDomDriver:
         self._mark_submitted()
         await self._port._click_exact_text("button", "열차 조회")
 
-    async def wait_for_result(self) -> PydollPageSnapshot:
+    async def wait_for_result(self, *, entry_path: str = "unspecified") -> PydollPageSnapshot:
+        # Instrumentation only: the entry path is a closed token so a
+        # marker seen in a poll can be attributed to the UI panel submit
+        # or to a direct navigation. No page values are recorded.
+        entry_path = (
+            entry_path if entry_path in ("ui_panel", "direct_navigation") else "unspecified"
+        )
         started_at = self._monotonic()
         deadline = started_at + self._timeout_seconds
         official_wait_deadline = started_at + _OFFICIAL_CONNECTION_WAIT_TIMEOUT_SECONDS
         saw_official_wait = False
+
+        def _complete(snapshot: PydollPageSnapshot) -> PydollPageSnapshot:
+            logger.info(
+                "KORAIL wait_result completed event=wait_result_completed "
+                "entry_path=%s snapshot_kind=script attempts=%d elapsed_ms=%d rows=%d",
+                entry_path,
+                attempts,
+                int((self._monotonic() - started_at) * 1000),
+                len(snapshot.rows),
+            )
+            return snapshot
+
+        def _failed(reason: str) -> None:
+            logger.warning(
+                "KORAIL wait_result stopped event=wait_result_failed "
+                "entry_path=%s snapshot_kind=script attempts=%d elapsed_ms=%d reason=%s",
+                entry_path,
+                attempts,
+                int((self._monotonic() - started_at) * 1000),
+                reason,
+            )
+
+        logger.info(
+            "KORAIL wait_result entered event=wait_result_entry entry_path=%s snapshot_kind=script",
+            entry_path,
+        )
+        attempts = 1
         last = await self._port._snapshot()
         while True:
             if self._snapshot_requires_expansion_stop(last):
-                return last
+                return _complete(last)
             waiting_for_official_connection = bool(_OFFICIAL_CONNECTION_WAIT.search(last.body_text))
             if waiting_for_official_connection:
                 saw_official_wait = True
@@ -740,8 +773,9 @@ class PydollSearchDomDriver:
             ):
                 if last.rows and not waiting_for_official_connection:
                     publish_search_progress("searching")
-                return last
+                return _complete(last)
             if re.search(r"조회\s*결과(?:가)?\s*(?:없|0건)", last.body_text):
+                _failed("no_result")
                 raise BrowserSourceUnavailable("wait_result")
             active_deadline = official_wait_deadline if saw_official_wait else deadline
             if self._monotonic() >= active_deadline:
@@ -750,8 +784,10 @@ class PydollSearchDomDriver:
                         "KORAIL 공식 접속 대기가 끝나지 않았습니다 "
                         "event=official_connection_wait_timeout rows=0"
                     )
+                _failed("timeout")
                 raise BrowserSourceUnavailable("wait_result")
             await self._sleep(0.25)
+            attempts += 1
             last = await self._port._snapshot()
 
     async def dismiss_search_notice(

@@ -1173,3 +1173,164 @@ def test_pre_post_path_never_enables_runtime_domain() -> None:
         assert "_wait_for_value" not in segment, name
         assert "_wait_for_schedule" not in segment, name
     assert not hasattr(search_driver_module, "_MORE_BUTTON_COVERED_JS")
+
+
+# --- -8003 판별 계측 (t_2a6cf61f): 로그만으로 진입 경로와 폴링 형태를 가른다 ---
+
+
+def _recorded_wait_result_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "rail_waitlist.korail_pydoll_browser"
+        and "event=wait_result_" in record.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_wait_result_logs_ui_panel_entry_and_poll_completion(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
+    monkeypatch.setattr(session, "_click_exact_text", AsyncMock())
+    snapshot_reader = AsyncMock(
+        side_effect=[
+            PydollPageSnapshot(body_text="KORAIL", rows=()),
+            PydollPageSnapshot(
+                body_text="KORAIL",
+                rows=(),
+                network_responses=((403, "document"),),
+            ),
+        ]
+    )
+    monkeypatch.setattr(session, "_snapshot", snapshot_reader)
+    session._search_driver._sleep = AsyncMock()
+
+    await session.submit_once()
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        assert await session.wait_for_result() is not None
+
+    logs = _recorded_wait_result_logs(caplog)
+    assert any("event=wait_result_entry entry_path=ui_panel" in log for log in logs)
+    completed = [log for log in logs if "event=wait_result_completed" in log]
+    assert len(completed) == 1
+    assert "snapshot_kind=script" in completed[0]
+    assert "attempts=2" in completed[0]
+    assert "elapsed_ms=" in completed[0]
+
+
+@pytest.mark.asyncio
+async def test_wait_result_logs_direct_navigation_entry(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from datetime import time as clock_time
+
+    from rail_waitlist.korail_search_bootstrap import KorailStationIdentity
+    from rail_waitlist.provider_registry.korail_search_url_policy import (
+        build_korail_general_search_url,
+    )
+
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
+    outage = PydollPageSnapshot(
+        body_text="점검 안내",
+        rows=(),
+        url="https://www.korail.com/rejectservice_job.html",
+    )
+    monkeypatch.setattr(session, "_tab", SimpleNamespace(go_to=AsyncMock()))
+    monkeypatch.setattr(session, "_snapshot", AsyncMock(return_value=outage))
+
+    direct_url = build_korail_general_search_url(
+        origin=KorailStationIdentity("0010", "대전"),
+        destination=KorailStationIdentity("0001", "서울"),
+        travel_date=date(2026, 8, 12),
+        departure_time=clock_time(12, 15),
+    )
+    await session.navigate(direct_url)
+
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        assert await session.wait_for_result() == outage
+
+    logs = _recorded_wait_result_logs(caplog)
+    assert any("event=wait_result_entry entry_path=direct_navigation" in log for log in logs)
+    assert any("event=wait_result_completed" in log for log in logs)
+
+
+@pytest.mark.asyncio
+async def test_wait_result_entry_path_is_closed_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
+    monkeypatch.setattr(
+        session,
+        "_snapshot",
+        AsyncMock(
+            return_value=PydollPageSnapshot(
+                body_text="점검 안내",
+                rows=(),
+                url="https://www.korail.com/rejectservice_job.html",
+            )
+        ),
+    )
+
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        await session._search_driver.wait_for_result(entry_path="page_text_payload")
+
+    logs = _recorded_wait_result_logs(caplog)
+    assert logs
+    assert all("entry_path=unspecified" in log for log in logs)
+    assert all("page_text_payload" not in log for log in logs)
+
+
+@pytest.mark.asyncio
+async def test_search_execute_script_logs_length_only_not_body(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    execute_script = AsyncMock(return_value={})
+    monkeypatch.setattr(session, "_tab", SimpleNamespace(execute_script=execute_script))
+    session._search_entry_path = "ui_panel"
+
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        await session._search_execute_script("SECRET_SCRIPT_BODY", return_by_value=True)
+
+    execute_script.assert_awaited_once_with("SECRET_SCRIPT_BODY", return_by_value=True)
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "rail_waitlist.korail_pydoll_browser"
+    ]
+    evaluate_logs = [message for message in messages if "event=cdp_evaluate_call" in message]
+    assert len(evaluate_logs) == 1
+    assert "call_site=_search_execute_script" in evaluate_logs[0]
+    assert "entry_path=ui_panel" in evaluate_logs[0]
+    assert "script_len=18" in evaluate_logs[0]
+    assert all("SECRET_SCRIPT_BODY" not in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_search_execute_command_logs_runtime_methods_only(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    execute_command = AsyncMock(return_value={})
+    monkeypatch.setattr(session, "_tab", SimpleNamespace(_execute_command=execute_command))
+    session._search_entry_path = "direct_navigation"
+
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        await session._search_execute_command(
+            {"method": "Runtime.evaluate", "params": {"expression": "SECRET_BODY"}}
+        )
+        await session._search_execute_command({"method": "DOM.getDocument", "params": {}})
+
+    assert execute_command.await_count == 2
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "rail_waitlist.korail_pydoll_browser"
+    ]
+    evaluate_logs = [message for message in messages if "event=cdp_evaluate_call" in message]
+    assert len(evaluate_logs) == 1
+    assert "call_site=_search_execute_command" in evaluate_logs[0]
+    assert "method=Runtime.evaluate" in evaluate_logs[0]
+    assert "entry_path=direct_navigation" in evaluate_logs[0]
+    assert all("SECRET_BODY" not in message for message in messages)

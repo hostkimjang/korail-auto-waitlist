@@ -12110,6 +12110,8 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         "chromium_launch_argv_text",
         "dedicated_browser_profile_directory",
         "cleanup_dedicated_profile_singletons",
+        "_owned_browser_process_state",
+        "_browser_debug_port_state",
         "set_chromium_binary",
         "configure_chromium_options",
         "finish_owned_cleanup",

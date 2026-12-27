@@ -275,6 +275,35 @@ def cleanup_dedicated_profile_singletons_before_launch(
     return removed
 
 
+def _owned_browser_process_state(browser: object | None) -> str:
+    """Report whether the owned Chromium process is alive, exited, or unknown."""
+
+    if browser is None:
+        return "unknown"
+    manager = getattr(browser, "_browser_process_manager", None)
+    process = getattr(manager, "_process", None) if manager is not None else None
+    poll = getattr(process, "poll", None) if process is not None else None
+    if not callable(poll):
+        return "unknown"
+    try:
+        return "alive" if poll() is None else "exited"
+    except Exception:
+        return "unknown"
+
+
+def _browser_debug_port_state(browser: object | None) -> str:
+    """Probe the owned Chromium debug port without logging any address value."""
+
+    port = getattr(browser, "_connection_port", None) if browser is not None else None
+    if type(port) is not int or not 1 <= port <= 65535:
+        return "unknown"
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+            return "responding"
+    except OSError:
+        return "unresponsive"
+
+
 class _ChromiumOptions(Protocol):
     headless: bool
     browser_preferences: dict[str, bool]
@@ -759,10 +788,17 @@ class PydollChromiumLifecycle:
             self._phase = PydollChromiumPhase.READY
             return tab
         except BaseException as error:
+            # Snapshot process/port state before close() stops the process,
+            # so the log records the state that caused the failure.
+            process_state = _owned_browser_process_state(self._browser)
+            port_state = _browser_debug_port_state(self._browser)
             await self.close(raise_on_failure=False)
             if isinstance(error, Exception):
                 self._event_logger.info(
-                    "KORAIL Chromium startup failure observation failure_layer=browser_failed"
+                    "KORAIL Chromium startup failure observation "
+                    "failure_layer=browser_failed process_state=%s port_state=%s",
+                    process_state,
+                    port_state,
                 )
             if isinstance(error, BrowserSourceUnavailable):
                 raise

@@ -46,6 +46,7 @@ def project_login_verification_result(
         retry_after_seconds=result.retry_after_seconds,
         cooldown_reason=result.cooldown_reason,
         background_submission_blocked=result.background_submission_blocked is True,
+        browser_launch_failed=result.browser_launch_failed is True,
         submission_state=(
             "dispatched"
             if result.submission_dispatched is True

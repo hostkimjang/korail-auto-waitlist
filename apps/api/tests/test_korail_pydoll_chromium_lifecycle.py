@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import socket
 import subprocess
@@ -625,13 +626,16 @@ def test_prelaunch_cleanup_is_noop_for_ephemeral_profile(
     assert removed == []
 
 
-def _dedicated_lifecycle(browser: _Browser, *, proc_root: Path) -> PydollChromiumLifecycle:
+def _dedicated_lifecycle(
+    browser: _Browser, *, proc_root: Path, owns_dedicated_profile: bool = True
+) -> PydollChromiumLifecycle:
     return PydollChromiumLifecycle(
         headless=False,
         on_response=lambda _event: None,
         runtime_loader=lambda: _runtime(browser),
         response_event_loader=lambda: "response_received",
         dedicated_profile_proc_root=proc_root,
+        owns_dedicated_profile=owns_dedicated_profile,
     )
 
 
@@ -688,6 +692,47 @@ async def test_probe_never_cleans_dedicated_singletons(
     await probe_pydoll_chromium(headless=False)
 
     assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+
+
+@pytest.mark.asyncio
+async def test_start_without_dedicated_profile_ownership_keeps_singletons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+    events: list[str] = []
+    browser = _Browser(events, _Tab("first", events))
+    lifecycle = _dedicated_lifecycle(
+        browser, proc_root=_fake_proc_root(tmp_path), owns_dedicated_profile=False
+    )
+
+    await lifecycle.start()
+    await lifecycle.close()
+
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+
+
+@pytest.mark.asyncio
+async def test_startup_failure_log_reports_process_and_port_state(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    events: list[str] = []
+    browser = _Browser(events, _Tab("first", events), start_error=RuntimeError("boom"))
+    setattr(browser, "_browser_process_manager", _ProcessManager(_OwnedProcess(), events))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed_port = probe.getsockname()[1]
+    setattr(browser, "_connection_port", closed_port)
+    lifecycle = _lifecycle(browser)
+    caplog.set_level(logging.INFO, logger=lifecycle_module.__name__)
+
+    with pytest.raises(BrowserSourceUnavailable):
+        await lifecycle.start()
+
+    assert "failure_layer=browser_failed" in caplog.text
+    assert "process_state=alive" in caplog.text
+    assert "port_state=unresponsive" in caplog.text
 
 
 def test_dedicated_profile_arguments_do_not_duplicate_pydoll_defaults(

@@ -37,8 +37,14 @@ class ProviderLoginVerification:
     cooldown_reason: _ProviderCooldownReasonValue | None = None
     background_submission_blocked: bool = False
     submission_state: _typing.Literal["not_dispatched", "dispatched", "unknown"] | None = None
+    browser_launch_failed: bool = False
 
     def __post_init__(self) -> None:
+        if (
+            self.browser_launch_failed
+            and self.outcome is not ProviderLoginVerificationOutcome.FAILED
+        ):
+            raise ValueError("browser launch failure requires a failed outcome")
         if self.background_submission_blocked and (
             self.outcome is not ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
         ):

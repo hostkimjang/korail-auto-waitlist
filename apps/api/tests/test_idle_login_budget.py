@@ -91,6 +91,18 @@ async def test_confirmed_or_uncertain_submissions_spend_the_idle_login_budget() 
     assert idle_login_budget_consumes(invalid) is False
     local_failure = ProviderLoginVerification(ProviderLoginVerificationOutcome.FAILED)
     assert idle_login_budget_consumes(local_failure) is False
+    # A browser-launch failure never reached the provider, so it refunds the
+    # idle budget even when the wire did not confirm a non-submission.
+    assert (
+        idle_login_budget_consumes(
+            ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED,
+                submission_state="unknown",
+                browser_launch_failed=True,
+            )
+        )
+        is False
+    )
     for state in ("dispatched", "unknown"):
         assert idle_login_budget_consumes(
             ProviderLoginVerification(

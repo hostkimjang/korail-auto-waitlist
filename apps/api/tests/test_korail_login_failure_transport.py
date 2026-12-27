@@ -275,6 +275,37 @@ class ManualLoginRequired:
         return await self.verify_credentials(credential)
 
 
+class StagedUnavailable:
+    def __init__(self, stage: str) -> None:
+        self.stage = stage
+
+    async def verify_credentials(self, _credential: object) -> bool:
+        raise BrowserSourceUnavailable(self.stage)
+
+    async def prewarm_credentials(self, credential: object) -> bool:
+        return await self.verify_credentials(credential)
+
+
+@pytest.mark.parametrize("path", ["/v1/prewarm-login", "/v1/verify-login"])
+@pytest.mark.parametrize("stage", ["browser_launch", "load_page"])
+def test_browser_launch_stage_is_the_only_local_launch_marker(path: str, stage: str) -> None:
+    expected: dict[str, object] = {"outcome": "failed"}
+    if path == "/v1/prewarm-login":
+        expected["submission_dispatched"] = False
+    if stage == "browser_launch":
+        expected["browser_launch_failed"] = True
+    response = _post_login(path, StagedUnavailable(stage))  # type: ignore[arg-type]
+
+    assert response.status_code == 200
+    assert response.json() == expected
+    result = project_login_verification_result(
+        KorailLoginVerifyResult.model_validate(response.json())
+    )
+    assert result.browser_launch_failed is (stage == "browser_launch")
+    if path == "/v1/prewarm-login":
+        assert result.submission_state == "not_dispatched"
+
+
 async def ready() -> None:
     return
 

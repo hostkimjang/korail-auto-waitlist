@@ -991,7 +991,10 @@ def create_adapter_app(
                 )
                 if error.stage == "manual_login_required":
                     return KorailLoginVerifyResult(outcome="auth_required")
-                return KorailLoginVerifyResult(outcome="failed")
+                return KorailLoginVerifyResult(
+                    outcome="failed",
+                    browser_launch_failed=True if error.stage == "browser_launch" else None,
+                )
             except Exception:  # noqa: BLE001 -- external exception text may contain secrets.
                 dependencies.logger.error(
                     "KORAIL login verification failed with a redacted backend error request_id=%s",
@@ -1109,6 +1112,12 @@ def create_adapter_app(
             if error.stage == "manual_login_required":
                 return KorailLoginVerifyResult(
                     outcome="auth_required", submission_dispatched=observation.submission_dispatched
+                )
+            if error.stage == "browser_launch":
+                return KorailLoginVerifyResult(
+                    outcome="failed",
+                    submission_dispatched=observation.submission_dispatched,
+                    browser_launch_failed=True,
                 )
         except Exception:  # noqa: BLE001 -- external exception text may contain secrets.
             dependencies.logger.error(

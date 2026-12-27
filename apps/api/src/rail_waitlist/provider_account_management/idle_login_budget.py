@@ -17,10 +17,12 @@ charged attempts. The following legacy facts are also scoped by version:
   Since t_258a204a it is an operational marker only (the stagnation reading and
   redis inspection use it); it no longer gates the idle-login budget.
 - one budgeted submission per account connection: claim durably before making
-  the sidecar request. Only confirmed non-submission, an explicit protection
-  verdict, or a cooldown deferral refunds it. A lost reply, cancellation, or a
-  crash leaves the claim intact. Only a successful evidence-loss demotion can
-  retire the previous episode's claim, never a concurrent replacement.
+  the sidecar request. Only confirmed non-submission (including a local
+  browser-launch failure that never reached the provider), an explicit
+  protection verdict, or a cooldown deferral refunds it. A lost reply,
+  cancellation, or a crash leaves the claim intact. Only a successful
+  evidence-loss demotion can retire the previous episode's claim, never a
+  concurrent replacement.
 - verified owner (#1298 ②): the authenticated write that a budgeted attempt
   produced also records that attempt's claim id in the same database
   transaction. The demotion releases only that recorded claim, once. If Redis
@@ -111,6 +113,9 @@ return 0
 
 def idle_login_budget_consumes(verification: ProviderLoginVerification) -> bool:
     """Keep the claim unless the result safely permits an idle retry."""
+    if verification.browser_launch_failed:
+        # The browser never launched, so no login reached the provider.
+        return False
     if (
         verification.outcome is ProviderLoginVerificationOutcome.PROVIDER_BLOCKED
         or verification.failure_kind == "provider_cooldown"

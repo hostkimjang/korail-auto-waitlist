@@ -812,8 +812,8 @@ async def _prewarm_account(
     account_runtime: _EnabledAccountRuntime,
     *,
     idle_budget_owner: str | None = None,
-) -> tuple[RailProviderAuthStatus, bool, bool]:
-    """Return (stored outcome, background protection, keep idle budget claim)."""
+) -> tuple[RailProviderAuthStatus, bool, bool, bool]:
+    """Return (outcome, background protection, keep idle claim, browser_launch_failed)."""
 
     provider = account_runtime.provider
     credentials = account_runtime.credentials
@@ -829,7 +829,7 @@ async def _prewarm_account(
         )
         registry.outcomes[provider] = "failed"
         LOGGER.warning("Provider runtime prewarm failed provider=%s", provider.value)
-        return "failed", False, True
+        return "failed", False, True, False
 
     if verification.failure_kind == "provider_cooldown":
         if verification.cooldown_reason is None or verification.retry_after_seconds is None:
@@ -904,7 +904,12 @@ async def _prewarm_account(
         verification.outcome.value,
         verification.submission_state or "unknown",
     )
-    return outcome, verification.background_submission_blocked, keep_idle_budget_claim
+    return (
+        outcome,
+        verification.background_submission_blocked,
+        keep_idle_budget_claim,
+        verification.browser_launch_failed,
+    )
 
 
 async def _restore_authenticated_account(
@@ -1335,6 +1340,7 @@ async def recover_provider_sessions_once(
         automatic_claimed = False
         idle_budget_claimed = False
         keep_idle_budget_claim = True
+        browser_launch_failed = False
         started = False
         try:
             if store is not None:
@@ -1379,7 +1385,12 @@ async def recover_provider_sessions_once(
                     attempt_provider_call_id,
                 )
             started = True
-            outcome, background_submission_blocked, keep_idle_budget_claim = await _prewarm_account(
+            (
+                outcome,
+                background_submission_blocked,
+                keep_idle_budget_claim,
+                browser_launch_failed,
+            ) = await _prewarm_account(
                 session_factory,
                 verifier,
                 registry,
@@ -1457,14 +1468,18 @@ async def recover_provider_sessions_once(
                 )
             if automatic_claimed and store is not None:
                 # Confirmed no-dispatch success is a keepalive, not a login.
-                # Failed attempts (even local), cancellation and uncertain
-                # responses remain charged. A cooldown is not an attempt.
+                # A pre-submission browser-launch failure never reached the
+                # provider, so it does not count against the rolling budget;
+                # other failures (including post-submission ones),
+                # cancellation and uncertain responses remain charged. A
+                # cooldown is not an attempt.
                 await store.finish_automatic(
                     provider,
                     account_id,
                     attempt_provider_call_id,
                     refund=not started
                     or deferred
+                    or browser_launch_failed
                     or (outcome == "authenticated" and not keep_idle_budget_claim),
                 )
     return attempted

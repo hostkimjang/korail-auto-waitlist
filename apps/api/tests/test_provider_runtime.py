@@ -4241,6 +4241,53 @@ async def test_automatic_login_failures_back_off_and_stop_even_before_dispatch(a
     assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
 
 
+async def test_browser_launch_failures_do_not_spend_the_automatic_budget(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(
+        snapshots={provider: _cold_snapshot(provider)},
+        verifications={
+            provider: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED,
+                submission_state="not_dispatched",
+                browser_launch_failed=True,
+            )
+        },
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    for _ in range(4):
+        assert await _tick(app, verifier, registry) == 1
+        _clear_backoff(registry)
+    assert len(verifier.prewarm_calls) == 4
+    assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+
+
+async def test_post_submission_failures_still_spend_the_automatic_budget(app) -> None:
+    provider = Provider.KORAIL
+    await _seed_account(app, auth_status="not_checked", account_id=IDLE_ACCOUNT_ID)
+    store = MemoryIdleLoginBudgetStore()
+    verifier = StubRuntimeVerifier(
+        snapshots={provider: _cold_snapshot(provider)},
+        verifications={
+            provider: ProviderLoginVerification(
+                ProviderLoginVerificationOutcome.FAILED, submission_state="dispatched"
+            )
+        },
+    )
+    registry = ProviderRuntimePrewarmRegistry(completed=True, idle_login_budget=store)
+    assert await _tick(app, verifier, registry) == 1
+    assert len(verifier.prewarm_calls) == 1
+    # The dispatched failure consumed one automatic slot (and the idle
+    # claim), so only two manual slots remain before the rolling limit.
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "second") == 0
+    await store.finish_automatic(provider, IDLE_ACCOUNT_ID, "second", refund=False)
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "third") == 0
+    await store.finish_automatic(provider, IDLE_ACCOUNT_ID, "third", refund=False)
+    assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "fourth") != 0
+    assert await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
+
+
 @pytest.mark.parametrize(
     "relink, ready, hold",
     [(True, True, False), (True, False, True), (True, True, True), (False, True, False)],

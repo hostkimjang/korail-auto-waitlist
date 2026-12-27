@@ -758,6 +758,10 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
     async def discard_active_session(self) -> None:
         active = self._active_session
         self._active_session = None
+        # A prewarm success belongs to the retired generation: the next
+        # generation must earn its first official probe instead of inheriting
+        # the freshness window.
+        self._last_prewarm_success_at = None
         if active is not None:
             await self._cleanup(active.context.__aexit__(*sys.exc_info()))
 

@@ -659,6 +659,48 @@ async def test_prewarm_within_fresh_evidence_interval_skips_probe_and_login(capl
 
 
 @pytest.mark.asyncio
+async def test_prewarm_after_generation_discard_probes_again_within_fresh_window() -> None:
+    """A retired generation's prewarm success must not carry over to the next one."""
+
+    sessions = [_AuthSession(), _AuthSession()]
+    contexts: list[_AuthContext] = []
+
+    def factory(_page_url: str, _timeout_ms: int, _headless: bool) -> _AuthContext:
+        context = _AuthContext(sessions[len(contexts)])
+        contexts.append(context)
+        return context
+
+    now = [10.0]
+    actor = PydollAuthenticationSessionActor[_AuthSession](
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=factory,
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: now[0],
+        cleanup=_finish_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+    )
+
+    assert await actor.verify_credentials(_credential()) is True
+    now[0] = 30.0
+    assert await actor.prewarm_credentials(_credential()) is True
+    assert sessions[0].probe_count == 1
+
+    # Retire the generation and log in again on a replacement session, still
+    # inside the first prewarm's freshness window.
+    await actor.discard_active_session()
+    assert await actor.verify_credentials(_credential()) is True
+    now[0] = 35.0
+    assert await actor.prewarm_credentials(_credential()) is True
+
+    assert sessions[1].probe_count == 1
+    assert sessions[1].authentication_count == 1
+    await actor.close_locked()
+
+
+@pytest.mark.asyncio
 async def test_prewarm_after_ttl_logs_local_evidence_missing_and_logs_in_once(caplog) -> None:
     sessions = [_AuthSession(), _AuthSession()]
     contexts: list[_AuthContext] = []

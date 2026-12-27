@@ -895,7 +895,11 @@ class PydollChromiumLifecycle:
             )
             await self._retry_retired_tabs()
             browser_closed = browser is None or await self._close_browser(browser)
-            if browser_closed and self._owns_dedicated_profile:
+            # Only a browser this lifecycle actually started may be followed
+            # by unguarded singleton cleanup. When no browser object was
+            # created, the pre-launch guard may have preserved an occupied
+            # profile; close() must not delete that live lock on the way out.
+            if browser is not None and browser_closed and self._owns_dedicated_profile:
                 cleanup_dedicated_profile_singletons(headless=self._headless)
         except BaseException:
             self._phase = PydollChromiumPhase.FAILED

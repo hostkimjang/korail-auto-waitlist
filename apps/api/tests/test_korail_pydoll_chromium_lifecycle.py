@@ -678,6 +678,35 @@ async def test_start_keeps_dedicated_singletons_when_profile_is_occupied(
 
 
 @pytest.mark.asyncio
+async def test_start_failure_before_browser_creation_keeps_preserved_singletons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The pre-launch guard preserves an occupied profile and start() fails
+    # before any browser object exists. The failure-path close() must not
+    # then run the unguarded cleanup that would delete the preserved lock.
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile, lock_target="fixturehost-4242")
+    _set_dedicated_env(monkeypatch, profile)
+
+    def _failing_runtime_loader() -> PydollChromiumRuntime:
+        raise RuntimeError("runtime unavailable")
+
+    lifecycle = PydollChromiumLifecycle(
+        headless=False,
+        on_response=lambda _event: None,
+        runtime_loader=_failing_runtime_loader,
+        response_event_loader=lambda: "response_received",
+        dedicated_profile_proc_root=_fake_proc_root(tmp_path, 4242),
+    )
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await lifecycle.start()
+
+    assert raised.value.stage == "browser_launch"
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+
+
+@pytest.mark.asyncio
 async def test_probe_never_cleans_dedicated_singletons(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

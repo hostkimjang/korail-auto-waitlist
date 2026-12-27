@@ -4,7 +4,7 @@
 
 ## 현재 우선순위
 
-- [x] 전용 프로필 기동 전 Singleton 정리 + 제출 전 로컬 실패 예산 환불 (t_14adcc7c): 전용 프로필 소유 기동은 시작 전에 잔존 `Singleton*` 심링크를 정리하고, 기동 실패 로그에 프로세스 생존·디버그 포트 응답 상태를 남긴다. `browser_launch` 실패는 `browser_launch_failed` 마커를 사이드카 계약→투영→runtime까지 전파해 자동 로그인 롤링 예산(3회/24h)과 유휴 예산에서 반환하며, 제출 후 실패는 기존대로 차감한다. 검증: 카드 검증 기록 참조.
+- [x] 전용 프로필 기동 전 Singleton 정리 + 제출 전 로컬 실패 예산 환불 (t_14adcc7c): 전용 프로필 소유 기동은 시작 전에 `SingletonLock` 소유 프로세스 생존과 해당 `--user-data-dir`를 사용하는 Chrome 프로세스를 확인해 미점유로 판정된 경우에만 잔존 `Singleton*` 심링크를 정리하고, 점유 중이거나 판정할 수 없으면 파일을 건드리지 않고 기존 경로로 기동한다(main 점유 가드 `cleanup_dedicated_profile_singletons_before_launch` 기준). 기동 실패 로그에 프로세스 생존·디버그 포트 응답 상태를 남긴다. `browser_launch` 실패는 `browser_launch_failed` 마커를 사이드카 계약→투영→runtime까지 전파해 자동 로그인 롤링 예산(3회/24h)과 유휴 예산에서 반환하며, 제출 후 실패는 기존대로 차감한다. 검증: 카드 검증 기록 참조.
 
 - [x] prewarm loginCheck 프로브 네비게이션+Network 캡처 하이브리드 전환 (t_901a47a9): prewarm·재사용 세션 프로브(`probe_reused_authenticated_session` → `probe_authenticated_session`)는 페이지 내 fetch(`Runtime.evaluate`) 대신 검색 페이지 네비게이션 중 사이트 자체 `loginCheck` XHR을 `Network.responseReceived`·`loadingFinished`·`getResponseBody`로 캡처한다(`pydoll/login_check_capture.py`). 429→호출 제한, 403→보호, 비-200·캐시 적중·비-JSON·shape 불일치는 판독 불가이며, 본문 판정(mime `application/json`/`text/html`, `strResult`/`h_msg_cd`, `errCode` 위생 로그)은 기존 프로브와 동일하다. 캡처 누락·타임아웃은 `BrowserSourceUnavailable`로 fail-closed하고 헤더 양성이 승격하지 않는다. 복원·수동·사후 확인 경로는 기존 `probe_official_authenticated_session`을 유지한다. `has_authenticated_header_dom`은 `DOM.getDocument` 전용 보조 판독이다. 검증: 목 CDP 하네스 36건(무관 후속 요청 무시·네비게이션 예외 후 verdict 유지 회귀 포함) + 카드 기준 파일 컨테이너 검증(검증 기록 참조), ruff·ratchet·mypy exit 0. 네비게이션 중 `loginCheck` 실제 발행 보장은 라이브 실측이 별도 승인 게이트로 남았다.
 

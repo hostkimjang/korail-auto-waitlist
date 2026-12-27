@@ -132,6 +132,15 @@ def _official_url(value: object, path: str, *, allow_query: bool = False) -> boo
         return False
 
 
+def _is_login_check_request(params: Mapping[str, object], request: Mapping[str, object]) -> bool:
+    return (
+        params.get("type") in {"XHR", "Fetch"}
+        and request.get("method") == "GET"
+        and _identifier(params.get("requestId")) is not None
+        and _official_url(request.get("url"), _LOGIN_CHECK_PATH, allow_query=True)
+    )
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
@@ -235,14 +244,13 @@ class LoginCheckCaptureObserver:
                 if params.get("redirectResponse") is not None:
                     self.fail("invalid_response")
                 return
-            self.fail("ambiguous")
+            # Only a second distinct loginCheck is ambiguous. A navigation
+            # emits images, scripts and other XHRs around the captured
+            # request; those must not discard an otherwise valid capture.
+            if _is_login_check_request(params, request):
+                self.fail("ambiguous")
             return
-        if (
-            params.get("type") not in {"XHR", "Fetch"}
-            or request.get("method") != "GET"
-            or request_id is None
-            or not _official_url(request.get("url"), _LOGIN_CHECK_PATH, allow_query=True)
-        ):
+        if not _is_login_check_request(params, request):
             return
         if params.get("redirectResponse") is not None:
             self.fail("invalid_response")
@@ -501,7 +509,13 @@ async def capture_login_check(
             except asyncio.CancelledError:
                 raise
             except Exception:
-                owner.fail("invalid_navigation")
+                # A load-signal failure (e.g. PageLoadTimeout) after the
+                # loginCheck request was observed must not discard it: the
+                # poll loop below still reads a completed body, or times
+                # out fail-closed if the cycle never finishes. Only a
+                # navigation that produced no loginCheck at all fails here.
+                if not owner.request_observed:
+                    owner.fail("invalid_navigation")
         deadline = monotonic() + timeout_seconds
         while monotonic() < deadline:
             await owner.read_completed_body(tab)

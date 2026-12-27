@@ -191,6 +191,8 @@ class NavigateFake:
         loading_failed: bool = False,
         finish_size: int = 128,
         raises: bool = False,
+        trailing_requests: bool = False,
+        raise_after_cycle: bool = False,
     ) -> None:
         self._tab = tab
         self.calls: list[tuple[str, int]] = []
@@ -202,6 +204,52 @@ class NavigateFake:
         self._loading_failed = loading_failed
         self._finish_size = finish_size
         self._raises = raises
+        self._trailing_requests = trailing_requests
+        self._raise_after_cycle = raise_after_cycle
+
+    def _emit_trailing_requests(self, suffix: str) -> None:
+        # Requests a real navigation emits around the loginCheck XHR. None of
+        # these is a second loginCheck: wrong type, wrong URL, wrong method,
+        # or wrong host. The capture must ignore all of them.
+        self._tab.emit(
+            "request",
+            request_params(
+                request_id=f"image-{suffix}",
+                url="https://www.korail.com/images/banner.png",
+                type_="Image",
+                timestamp=1.2,
+            ),
+        )
+        self._tab.emit(
+            "request",
+            request_params(
+                request_id=f"script-{suffix}",
+                url="https://www.korail.com/js/common.js",
+                type_="Script",
+                timestamp=1.3,
+            ),
+        )
+        self._tab.emit(
+            "request",
+            request_params(
+                request_id=f"other-xhr-{suffix}",
+                url="https://www.korail.com/ebizweb/common/otherCheck",
+                type_="XHR",
+                timestamp=1.4,
+            ),
+        )
+        self._tab.emit(
+            "request",
+            request_params(request_id=f"login-post-{suffix}", method="POST", timestamp=1.5),
+        )
+        self._tab.emit(
+            "request",
+            request_params(
+                request_id=f"login-other-host-{suffix}",
+                url="https://example.com/ebizweb/common/loginCheck",
+                timestamp=1.6,
+            ),
+        )
 
     async def __call__(self, url: str, timeout: int) -> None:
         self.calls.append((url, timeout))
@@ -210,6 +258,8 @@ class NavigateFake:
         if not self._emit_cycle:
             return
         self._tab.emit("request", request_params())
+        if self._trailing_requests:
+            self._emit_trailing_requests("a")
         if self._second_request:
             self._tab.emit("request", request_params(request_id="other-2", timestamp=1.1))
         if self._loading_failed:
@@ -220,6 +270,10 @@ class NavigateFake:
             response_params(status=self._status, mime=self._mime, extra_flags=self._flags),
         )
         self._tab.emit("finish", finished_params(size=self._finish_size))
+        if self._trailing_requests:
+            self._emit_trailing_requests("b")
+        if self._raise_after_cycle:
+            raise RuntimeError("navigation failed after the capture cycle")
 
 
 def make_navigate(tab: Tab, **kwargs: Any) -> NavigateFake:
@@ -372,6 +426,41 @@ async def test_capture_second_distinct_request_is_ambiguous() -> None:
     assert snapshot.failure == "ambiguous"
     with pytest.raises(BrowserSourceUnavailable):
         resolve_login_check_snapshot(snapshot)
+
+
+async def test_capture_unrelated_requests_after_login_check_stay_successful() -> None:
+    tab = Tab(body=json_body({"strResult": "SUCC", "h_msg_cd": None}))
+    snapshot = await _capture(tab, make_navigate(tab, trailing_requests=True))
+    assert snapshot.state == "authenticated"
+    assert resolve_login_check_snapshot(snapshot) is True
+    assert login_check_outcome_label(snapshot) == "authenticated"
+    assert tab.commands == [
+        {"method": "Network.getResponseBody", "params": {"requestId": "loginCheck-1"}}
+    ]
+
+
+async def test_capture_second_login_check_is_ambiguous_despite_unrelated_requests() -> None:
+    tab = Tab(body=json_body({"strResult": "SUCC"}))
+    snapshot = await _capture(tab, make_navigate(tab, trailing_requests=True, second_request=True))
+    assert snapshot.failure == "ambiguous"
+    with pytest.raises(BrowserSourceUnavailable):
+        resolve_login_check_snapshot(snapshot)
+
+
+async def test_capture_navigation_exception_after_authenticated_cycle_keeps_verdict() -> None:
+    tab = Tab(body=json_body({"strResult": "SUCC", "h_msg_cd": None}))
+    snapshot = await _capture(tab, make_navigate(tab, raise_after_cycle=True))
+    assert snapshot.state == "authenticated"
+    assert resolve_login_check_snapshot(snapshot) is True
+
+
+async def test_capture_navigation_exception_after_rate_limited_cycle_keeps_verdict() -> None:
+    tab = Tab(body=json_body({"strResult": "SUCC"}))
+    snapshot = await _capture(tab, make_navigate(tab, status=429, raise_after_cycle=True))
+    assert snapshot.failure == "rate_limited"
+    with pytest.raises(BrowserRateLimited):
+        resolve_login_check_snapshot(snapshot)
+    assert tab.commands == []
 
 
 async def test_capture_loading_failed_is_network_error() -> None:

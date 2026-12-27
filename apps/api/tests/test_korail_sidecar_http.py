@@ -850,5 +850,8 @@ def test_login_handlers_bind_echo_and_log_the_sidecar_request_id(
     assert f"request_id={generated_id}" in caplog.text
     prewarm_done = "KORAIL login prewarm completed outcome=authenticated"
     assert f"{prewarm_done} request_id={request_id}" in caplog.text
+    # The fake prewarm submits no credential, so the completion line must say
+    # so: probe-reuse and a real login are otherwise indistinguishable.
+    assert f"{prewarm_done} request_id={request_id} submission_dispatched=false" in caplog.text
     assert len(reservation_client.verified) == 2
     assert len(reservation_client.prewarmed) == 1

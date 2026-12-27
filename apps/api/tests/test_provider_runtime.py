@@ -4429,8 +4429,11 @@ async def test_automatic_login_ignores_replaced_account(app, phase, relink) -> N
     assert delay is not None and delay > 0
 
 
-async def test_automatic_login_successful_keepalives_do_not_consume_daily_slots(app) -> None:
+async def test_automatic_login_successful_keepalives_do_not_consume_daily_slots(
+    app, caplog
+) -> None:
     provider = Provider.KORAIL
+    caplog.set_level(logging.INFO, logger="rail_waitlist.provider_account_management.runtime")
     await _seed_account(app, auth_status="authenticated", account_id=IDLE_ACCOUNT_ID)
     store = MemoryIdleLoginBudgetStore()
     verifier = StubRuntimeVerifier(
@@ -4448,6 +4451,15 @@ async def test_automatic_login_successful_keepalives_do_not_consume_daily_slots(
         assert await _tick(app, verifier, registry) == 1
         assert not await store.budget_spent(provider, IDLE_ACCOUNT_ID, 9)
     assert await store.reserve_automatic(provider, IDLE_ACCOUNT_ID, "first") == 0
+    # Each keepalive completed without dispatching a credential submission;
+    # the completion line must carry that fact, not just the outcome.
+    completed = [
+        record
+        for record in caplog.records
+        if record.getMessage().startswith("Provider runtime prewarm completed")
+    ]
+    assert len(completed) == 5
+    assert all("submission_state=not_dispatched" in record.getMessage() for record in completed)
 
 
 @pytest.mark.parametrize("after_error", ["recover", "replacement", "unknown", "refund_error"])

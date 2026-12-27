@@ -1120,7 +1120,10 @@ def create_adapter_app(
                 "authenticated" if authenticated else "auth_required"
             )
             dependencies.logger.info(
-                "KORAIL login prewarm completed outcome=%s request_id=%s", outcome, request_id
+                "KORAIL login prewarm completed outcome=%s request_id=%s submission_dispatched=%s",
+                outcome,
+                request_id,
+                str(observation.submission_dispatched).lower(),
             )
             return KorailLoginVerifyResult(
                 outcome=outcome, submission_dispatched=observation.submission_dispatched

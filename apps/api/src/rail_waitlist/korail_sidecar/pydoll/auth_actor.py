@@ -37,6 +37,17 @@ from .page_contracts import PydollPageSnapshot
 
 logger = logging.getLogger(__name__)
 
+# A prewarm repeated within one API maintenance tick (10 seconds) of the last
+# successful prewarm that actually probed or logged in cannot contain new
+# information about server-side expiry: the server idle logout is measured in
+# minutes, and the keepalive interval (300 seconds) still forces a fresh
+# probe. Returning on local evidence here only suppresses a duplicate
+# loginCheck, never a credential submission, and never weakens the
+# probe-before-reuse rule for the first prewarm after a login or for older
+# evidence. The anchor is the last real prewarm success, not a short-circuit
+# return, so duplicate calls cannot postpone probing indefinitely.
+_PREWARM_FRESH_EVIDENCE_SECONDS = 10.0
+
 __all__ = [
     "ActivePydollAuthenticationSession",
     "Awaitable",
@@ -198,6 +209,10 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
         self._created_at: float | None = None
         self._last_verified_at: float | None = None
         self._last_used_at: float | None = None
+        # Last successful _prewarm_credentials call that actually probed or
+        # logged in. A short-circuit return does not move this anchor, so a
+        # stream of duplicate prewarms cannot postpone the next probe forever.
+        self._last_prewarm_success_at: float | None = None
 
     @property
     def lock(self) -> asyncio.Lock:
@@ -630,7 +645,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
             active = self._active_session
             fingerprint = self._fingerprint(credential)
             now = self._monotonic()
-            if (
+            locally_valid = (
                 active is not None
                 and active.authenticated_credential_version == credential.version
                 and active.authenticated_credential_fingerprint == fingerprint
@@ -638,13 +653,41 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                 and now - self._last_verified_at < self._session_reuse_ttl_seconds
                 and active.searches_started < self._session_reuse_max_searches
                 and self._state is KorailSessionActorState.READY
-            ):
+            )
+            if locally_valid and active is not None and self._last_verified_at is not None:
+                # Duplicate prewarm within one maintenance tick of a prewarm
+                # that already probed or logged in: local evidence is still
+                # fresh, so neither a probe nor a credential submission is
+                # needed. The anchor stays the last real prewarm success;
+                # this call does not refresh it, so the next call past the
+                # interval probes again.
+                if (
+                    self._last_prewarm_success_at is not None
+                    and now - self._last_prewarm_success_at < _PREWARM_FRESH_EVIDENCE_SECONDS
+                ):
+                    logger.info(
+                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "fresh_local_evidence",
+                        "false",
+                    )
+                    return True
                 try:
                     if await self.probe_reused_authenticated_session(
                         active.session,
                         credential,
                     ):
+                        self._last_prewarm_success_at = now
+                        logger.info(
+                            "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                            "authenticated",
+                            "false",
+                        )
                         return True
+                    logger.info(
+                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "logged_out",
+                        "true",
+                    )
                 except BrowserSourceUnavailable:
                     # The official probe could not attest either login state and has
                     # already retired the generation. Re-authenticate inside this same
@@ -652,9 +695,22 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                     # leaving the account unauthenticated until the next maintenance
                     # tick. Protection and rate-limit verdicts still propagate, because
                     # logging in again under provider protection is never safe.
-                    pass
+                    logger.info(
+                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "unavailable",
+                        "true",
+                    )
+            else:
+                logger.info(
+                    "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                    "local_evidence_missing",
+                    "true",
+                )
 
-            return await self._verify_credentials_locked(credential)
+            authenticated = await self._verify_credentials_locked(credential)
+            if authenticated:
+                self._last_prewarm_success_at = now
+            return authenticated
 
     def snapshot(self) -> KorailSessionActorSnapshot:
         now = self._monotonic()

@@ -899,9 +899,10 @@ async def _prewarm_account(
             )
     registry.outcomes[provider] = outcome
     LOGGER.info(
-        "Provider runtime prewarm completed provider=%s outcome=%s",
+        "Provider runtime prewarm completed provider=%s outcome=%s submission_state=%s",
         provider.value,
         verification.outcome.value,
+        verification.submission_state or "unknown",
     )
     return outcome, verification.background_submission_blocked, keep_idle_budget_claim
 

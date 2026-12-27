@@ -599,6 +599,107 @@ async def test_prewarm_probes_the_official_session_before_extending_local_reuse(
 
 
 @pytest.mark.asyncio
+async def test_prewarm_within_fresh_evidence_interval_skips_probe_and_login(caplog) -> None:
+    """A duplicate prewarm seconds after a successful prewarm does no provider work.
+
+    The freshness anchor is the last prewarm that actually probed or logged in,
+    not a short-circuit return and not the login itself: the first prewarm after
+    a login still probes, a duplicate within the interval skips the probe, and
+    a prewarm past the interval probes again. No call submits credentials.
+    """
+
+    now = [10.0]
+    session = _AuthSession()
+    actor = PydollAuthenticationSessionActor[_AuthSession](
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_args: _AuthContext(session),
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: now[0],
+        cleanup=_finish_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+    )
+
+    assert await actor.verify_credentials(_credential()) is True
+
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
+    now[0] = 30.0
+    assert await actor.prewarm_credentials(_credential()) is True
+    assert session.probe_count == 1
+    assert session.authentication_count == 1
+    assert (
+        "KORAIL login prewarm decision session_valid=authenticated "
+        "login_performed=false" in caplog.text
+    )
+
+    caplog.clear()
+    now[0] = 35.0
+    assert await actor.prewarm_credentials(_credential()) is True
+    assert session.probe_count == 1
+    assert session.authentication_count == 1
+    assert (
+        "KORAIL login prewarm decision session_valid=fresh_local_evidence "
+        "login_performed=false" in caplog.text
+    )
+
+    # The short-circuit did not move the anchor, so 11 seconds after the real
+    # probe the prewarm probes officially instead of trusting local evidence.
+    caplog.clear()
+    now[0] = 41.0
+    assert await actor.prewarm_credentials(_credential()) is True
+    assert session.probe_count == 2
+    assert session.authentication_count == 1
+    assert (
+        "KORAIL login prewarm decision session_valid=authenticated "
+        "login_performed=false" in caplog.text
+    )
+    await actor.close_locked()
+
+
+@pytest.mark.asyncio
+async def test_prewarm_after_ttl_logs_local_evidence_missing_and_logs_in_once(caplog) -> None:
+    sessions = [_AuthSession(), _AuthSession()]
+    contexts: list[_AuthContext] = []
+
+    def factory(_page_url: str, _timeout_ms: int, _headless: bool) -> _AuthContext:
+        context = _AuthContext(sessions[len(contexts)])
+        contexts.append(context)
+        return context
+
+    now = [0.0]
+    actor = PydollAuthenticationSessionActor[_AuthSession](
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=factory,
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: now[0],
+        cleanup=_finish_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+    )
+
+    assert await actor.verify_credentials(_credential()) is True
+    now[0] = 61.0
+
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
+    assert await actor.prewarm_credentials(_credential()) is True
+
+    # Local evidence expired, so no probe is attempted on the stale session
+    # and exactly one fresh login happens on a replacement session.
+    assert sessions[0].probe_count == 0
+    assert sessions[0].authentication_count == 1
+    assert sessions[1].authentication_count == 1
+    assert (
+        "KORAIL login prewarm decision session_valid=local_evidence_missing "
+        "login_performed=true" in caplog.text
+    )
+    await actor.close_locked()
+
+
+@pytest.mark.asyncio
 async def test_unverified_use_cannot_extend_an_authenticated_generation_past_its_ttl() -> None:
     now = [10.0]
     contexts: list[_AuthContext] = []
@@ -642,7 +743,7 @@ async def test_unverified_use_cannot_extend_an_authenticated_generation_past_its
 
 
 @pytest.mark.asyncio
-async def test_prewarm_reauthenticates_once_when_the_official_session_is_gone() -> None:
+async def test_prewarm_reauthenticates_once_when_the_official_session_is_gone(caplog) -> None:
     sessions = [_AuthSession(), _AuthSession()]
     contexts: list[_AuthContext] = []
 
@@ -666,11 +767,15 @@ async def test_prewarm_reauthenticates_once_when_the_official_session_is_gone() 
     assert await actor.verify_credentials(_credential()) is True
     sessions[0].probe_result = False
 
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
     assert await actor.prewarm_credentials(_credential()) is True
 
     assert sessions[0].probe_count == 1
     assert sessions[0].closed == 1
     assert sessions[1].authentication_count == 1
+    assert (
+        "KORAIL login prewarm decision session_valid=logged_out login_performed=true" in caplog.text
+    )
     assert actor.active_session is not None
     assert actor.active_session.session is sessions[1]
     assert actor.state is KorailSessionActorState.READY
@@ -1100,6 +1205,7 @@ async def test_keepalive_probe_logout_inside_submission_interval_defers_the_logi
     client = PydollKorailBrowserClient(
         session_factory=factory,
         provider_cooldown=hold,
+        monotonic=lambda: now[0],
         session_reuse_ttl_seconds=7200,
         session_reuse_max_searches=5,
     )

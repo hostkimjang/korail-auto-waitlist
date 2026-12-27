@@ -434,8 +434,12 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # wait_result drain extraction (card t_53a227a0) adds 4 lines, raising
     # the measured shell size from 1645 to 1677 lines. The DOM-only
     # direct_navigation snapshot (card t_507a22e8) adds 3 comment lines,
-    # raising it to 1680 lines.
-    assert len(source.splitlines()) <= 1_680
+    # raising it to 1680 lines. The loginCheck capture probe (card
+    # t_901a47a9) adds 10 lines: the `login_check_tab_provider` seam lambda
+    # with its rationale comment plus the capture-based
+    # `probe_authenticated_session` docstring (capture logic itself lives in
+    # login_check_capture), raising it to 1690 lines.
+    assert len(source.splitlines()) <= 1_690
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

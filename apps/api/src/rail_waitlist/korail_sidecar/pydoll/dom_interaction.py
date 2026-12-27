@@ -16,6 +16,7 @@ __all__ = (
     "evaluate_text",
     "evaluate_value",
     "find_exact_visible",
+    "has_authenticated_header_dom",
     "has_exact_visible",
     "wait_for_dialog",
     "wait_for_enabled_exact_text",
@@ -287,3 +288,99 @@ async def has_exact_visible(
         except Exception:  # noqa: BLE001, S112 -- skip detached React nodes.
             continue
     return False
+
+
+def _dom_node_attributes(node: dict[str, Any]) -> dict[str, str]:
+    raw = node.get("attributes")
+    result: dict[str, str] = {}
+    if isinstance(raw, list):
+        for position in range(0, len(raw) - 1, 2):
+            if isinstance(raw[position], str) and isinstance(raw[position + 1], str):
+                result[raw[position]] = raw[position + 1]
+    return result
+
+
+def _dom_node_hidden(node: dict[str, Any]) -> bool:
+    """Approximate computed visibility from the ``DOM.getDocument`` tree alone.
+
+    Only the ``hidden`` attribute and inline ``display``/``visibility``
+    declarations are observable; stylesheet-driven hiding cannot be seen
+    from the tree, the same limitation the DOM-only snapshot already had.
+    """
+
+    if node.get("nodeType") != 1:
+        return False
+    attributes = _dom_node_attributes(node)
+    if "hidden" in attributes:
+        return True
+    for declaration in attributes.get("style", "").split(";"):
+        name, separator, raw_value = declaration.partition(":")
+        if not separator:
+            continue
+        value = raw_value.strip().lower()
+        if value.endswith("!important"):
+            value = value[: -len("!important")].strip()
+        if name.strip().lower() == "display" and value == "none":
+            return True
+        if name.strip().lower() == "visibility" and value in {"hidden", "collapse"}:
+            return True
+    return False
+
+
+def _dom_subtree_text(node: dict[str, Any], *, hidden: bool) -> str:
+    if hidden or _dom_node_hidden(node):
+        return ""
+    node_type = node.get("nodeType")
+    if node_type == 3:
+        value = node.get("nodeValue")
+        return value if isinstance(value, str) else ""
+    if node_type == 1 and str(node.get("nodeName", "")).upper() in {"SCRIPT", "STYLE"}:
+        return ""
+    children = node.get("children")
+    if not isinstance(children, list):
+        return ""
+    return "".join(
+        _dom_subtree_text(child, hidden=False) for child in children if isinstance(child, dict)
+    )
+
+
+def _dom_tree_has_authenticated_header(node: dict[str, Any], *, hidden: bool) -> bool:
+    if hidden or _dom_node_hidden(node):
+        return False
+    if node.get("nodeType") == 1:
+        name = str(node.get("nodeName", "")).upper()
+        classes = set(_dom_node_attributes(node).get("class", "").split())
+        if (name == "A" and "btnGoLogout" in classes) or (
+            name == "BUTTON" and "logoutBtn" in classes
+        ):
+            if " ".join(_dom_subtree_text(node, hidden=False).split()) == "로그아웃":
+                return True
+    children = node.get("children")
+    if isinstance(children, list):
+        return any(
+            _dom_tree_has_authenticated_header(child, hidden=False)
+            for child in children
+            if isinstance(child, dict)
+        )
+    return False
+
+
+async def has_authenticated_header_dom(tab: Any) -> bool:
+    """Return whether the authenticated header control is present in the DOM.
+
+    This is a ``DOM.getDocument``-only read: it never sends a ``Runtime.*``
+    command, unlike the element-based ``has_exact_visible`` path whose
+    visibility check goes through ``Runtime.callFunctionOn``. It is
+    evidence-only — a rendered header may be stale, so it never substitutes
+    for a captured ``loginCheck`` verdict and must not promote a probe.
+    An unreadable document reads as no affirmative evidence.
+    """
+
+    try:
+        document = await _dom_command(tab, "DOM.getDocument", {"depth": -1, "pierce": True})
+    except Exception:  # noqa: BLE001 -- no affirmative evidence without a document.
+        return False
+    root = document.get("root")
+    if not isinstance(root, dict):
+        return False
+    return _dom_tree_has_authenticated_header(root, hidden=False)

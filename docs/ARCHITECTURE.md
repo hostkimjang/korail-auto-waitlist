@@ -1017,6 +1017,14 @@ KORAIL `loginCheck`는 `application/json` 또는 실제 공식 응답의 `text/h
 기존 공식 조건인 `strResult=SUCC`와 비어 있는 `h_msg_cd`에서만 인증 양성으로 처리합니다.
 403·429는 보호·호출 제한으로 즉시 중단하고, HTML 오류·JSON 파싱 실패·잘못된 필드처럼 상태를
 확정할 수 없는 응답은 keepalive에서 재사용 기한을 연장하지 않습니다.
+prewarm·재사용 세션 프로브는 페이지 내 fetch(`Runtime.evaluate`) 대신 검색 페이지 네비게이션 중
+사이트 자체 `loginCheck` XHR을 Network 도메인(`responseReceived`·`loadingFinished`·
+`getResponseBody`)으로 캡처합니다(`pydoll/login_check_capture.py`). 복원·수동·사후 확인 경로는
+기존 `probe_official_authenticated_session`을 유지합니다. 캡처 누락·타임아웃·캐시 적중은 판독
+불가로 fail-closed하며 헤더 양성이 프로브를 양성으로 승격하지 않습니다.
+`has_authenticated_header_dom`은 `DOM.getDocument` 전용 보조 판독으로 판정 근거가 아닙니다.
+네비게이션 중 `loginCheck` 실제 발행 보장은 목 CDP 하네스 검증만으로 확인했고, 라이브 실측은
+별도 승인 게이트입니다.
 단, 자격증명을 제출한 새 로그인 흐름에서는 이 불확실 응답만으로 보호를 단정하지 않고
 제한된 시간 동안 실제 로그아웃 버튼 DOM을 확인합니다. DOM과 공식 응답 어느 쪽에도 양성 근거가 없으면 인증
 성공으로 처리하지 않습니다.

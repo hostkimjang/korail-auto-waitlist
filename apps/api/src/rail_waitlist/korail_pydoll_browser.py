@@ -868,6 +868,10 @@ class _PydollSession:
             # is the only sanctioned activation call; the resolved tab follows rotation
             # because the seam reads self._tab at call time.
             bring_tab_to_front=lambda: self._tab.bring_to_front(),
+            # Card t_901a47a9: the prewarm / reused-session probe resolves its
+            # tab at call time, exactly like the submission observer above,
+            # so a rotated tab is captured rather than a retired one.
+            login_check_tab_provider=lambda: self._tab,
         )
         self._reservation_driver = PydollReservationDomDriver(
             port=self,
@@ -1168,8 +1172,14 @@ class _PydollSession:
         return await self._login_driver.ensure_authenticated(credential)
 
     async def probe_authenticated_session(self) -> bool:
-        """Validate and refresh the current official session without exposing its payload."""
-        return await self._login_driver.probe_official_authenticated_session()
+        """Validate and refresh the current official session via Network capture.
+
+        Prewarm / reused-session probe only: navigate and capture the site's
+        own ``loginCheck`` XHR, without ``Runtime.evaluate``. Restore,
+        manual and post-confirmation checks keep the private
+        ``probe_official_authenticated_session`` path.
+        """
+        return await self._login_driver.probe_authenticated_session_via_capture()
 
     async def _authenticate_in_place(
         self,

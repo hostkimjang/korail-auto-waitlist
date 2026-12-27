@@ -19,6 +19,7 @@ from ..browser_contracts import (
 )
 from ..browser_service_availability import BrowserProviderUnavailable as _BrowserProviderUnavailable
 from ..provider_cooldown import ProviderCooldownDeferred as _ProviderCooldownDeferred
+from . import login_check_capture as _login_check_capture
 from . import login_observation_cdp as _observation_cdp
 from . import login_page_forensics as _page_forensics
 from . import login_submission as _submission_owner
@@ -350,6 +351,7 @@ class PydollLoginDomDriver:
         observe_dynpath_assets: (
             Callable[[], _contextlib.AbstractAsyncContextManager[DynpathAssetJournal]] | None
         ) = None,
+        login_check_tab_provider: Callable[[], Any] | None = None,
     ) -> None:
         self._port = port
         self._page_url = page_url
@@ -388,6 +390,7 @@ class PydollLoginDomDriver:
         # navigations so the log can prove whether the DynaPath loader/41P.js was
         # ever fetched. None keeps the login path byte-for-byte identical.
         self._observe_dynpath_assets = observe_dynpath_assets
+        self._login_check_tab_provider = login_check_tab_provider
         # Activation observations for the current submission attempt (card
         # t_f1dcf1fe): evidence merged into the page-layer forensics payload.
         self._tab_activation_observations: list[dict[str, object]] = []
@@ -2121,6 +2124,50 @@ class PydollLoginDomDriver:
         if outcome == "protected":
             raise BrowserProtectionDetected(stage="session_keepalive")
         raise BrowserSourceUnavailable("session_keepalive")
+
+    async def probe_authenticated_session_via_capture(self) -> bool:
+        """Probe a reused session from the site's own ``loginCheck`` capture.
+
+        Prewarm / reused-session probe only. Navigating to the search page
+        lets the site issue its own ``loginCheck`` XHR, which is captured
+        through the Network domain; no ``Runtime.evaluate`` is sent. The
+        restore / manual / post-confirmation paths keep
+        :meth:`probe_official_authenticated_session`. A missing or timed-out
+        capture fails closed as unavailable and is never promoted from the
+        rendered header.
+        """
+
+        if self._login_check_tab_provider is None:
+            raise BrowserSourceUnavailable("session_keepalive")
+        try:
+            tab = self._login_check_tab_provider()
+        except Exception as error:
+            raise BrowserSourceUnavailable("session_keepalive") from error
+        if tab is None:
+            raise BrowserSourceUnavailable("session_keepalive")
+        snapshot = await _login_check_capture.capture_login_check(
+            tab=tab,
+            navigate=self._go_to,
+            navigation_url=self._page_url,
+            timeout_seconds=self._timeout_seconds,
+            navigation_timeout_seconds=self._timeout_seconds,
+            monotonic=self._monotonic,
+            sleep=self._sleep,
+        )
+        outcome = _login_check_capture.login_check_outcome_label(snapshot)
+        if snapshot.err_code_present:
+            # Only a code-shaped errCode is retained; the probe body itself
+            # never leaves the capture observer.
+            self._event_logger.warning(
+                "KORAIL login session probe response outcome=%s login_err_codes=%s",
+                outcome,
+                (_submission_owner.sanitized_login_err_code(snapshot.err_code),),
+            )
+        self._event_logger.info(
+            "KORAIL login session probe completed outcome=%s",
+            outcome,
+        )
+        return _login_check_capture.resolve_login_check_snapshot(snapshot)
 
     async def has_authenticated_header(self) -> bool:
         return await self._has_exact_visible(

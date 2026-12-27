@@ -250,6 +250,52 @@ async def test_redis_read_failure_defers_without_observation_or_writes() -> None
     assert redis.operations == ["read"]
 
 
+async def test_redis_read_failure_logs_the_store_error_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # t_e86b6a4a: the 2026-12-27 deferrals could not be attributed because check()
+    # discarded the exception. Only the closed type name crosses the log line.
+    redis = _RedisFixture()
+    redis.failed = True
+    caplog.set_level(logging.WARNING, logger="rail_waitlist.korail_sidecar.provider_cooldown")
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check()
+    assert caught.value.reason == "cooldown_store_unavailable"
+    assert "event=provider_cooldown_store_unavailable" in caplog.text
+    assert "ConnectionError" in caplog.text
+    assert "fixture transport unavailable" not in caplog.text
+
+
+async def test_redis_login_submission_read_failure_logs_the_store_error_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis = _RedisFixture()
+    redis.failed = True
+    caplog.set_level(logging.WARNING, logger="rail_waitlist.korail_sidecar.provider_cooldown")
+    hold = RedisProviderCooldown(redis, login_submission_min_interval_seconds=1800)
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.admit_login_submission()
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "cooldown_store_unavailable",
+        60,
+    )
+    assert "event=provider_login_submission_store_unavailable" in caplog.text
+    assert "ConnectionError" in caplog.text
+    assert "fixture transport unavailable" not in caplog.text
+
+
+async def test_observation_failure_logs_the_store_error_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    redis = _RedisFixture()
+    redis.failed = True
+    caplog.set_level(logging.WARNING, logger="rail_waitlist.korail_sidecar.provider_cooldown")
+    await RedisProviderCooldown(redis).query_failed()
+    assert "event=provider_cooldown_observation_denied" in caplog.text
+    assert "ConnectionError" in caplog.text
+    assert "fixture transport unavailable" not in caplog.text
+
+
 async def test_login_submission_interval_paces_only_inside_the_window() -> None:
     now = [1_700_000_000.0]
     hold = MemoryProviderCooldown(

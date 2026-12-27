@@ -468,7 +468,15 @@ class RedisProviderCooldown:
                     # increment. Admission waits until this write is confirmed.
                     await self._command("merge", self._fallback.remaining())
                 reason, remaining, count = await self._command("read")
-            except Exception:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
+            except Exception as error:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
+                # Name only the closed type, like the escalation paths below: the
+                # deferral alone cannot tell a down store from an ACL denial, a
+                # schema error, or the 3s command timeout (t_e86b6a4a).
+                logger.warning(
+                    "KORAIL provider cooldown store unavailable "
+                    "event=provider_cooldown_store_unavailable error_type=%s",
+                    type(error).__name__,
+                )
                 raise ProviderCooldownDeferred(
                     "cooldown_store_unavailable", max(60, self._fallback.remaining())
                 ) from None
@@ -481,9 +489,15 @@ class RedisProviderCooldown:
         try:
             _, _, count = await self._command(operation, seconds)
             self._fallback._login_failures = count
-        except Exception:  # noqa: BLE001 -- retain the provider verdict; block the next admission.
+        except Exception as error:  # noqa: BLE001 -- retain the provider verdict; block the next admission.
             # Preserve the real provider failure at the caller. Storage uncertainty
             # prevents the *next* admission; it is not a fabricated skipped request.
+            logger.warning(
+                "KORAIL provider cooldown observation denied "
+                "event=provider_cooldown_observation_denied operation=%s error_type=%s",
+                operation,
+                type(error).__name__,
+            )
             self._store_failed = True
 
     async def query_failed(self, duration_seconds: int = 300) -> None:
@@ -599,7 +613,12 @@ class RedisProviderCooldown:
         effective_interval = self._fallback.effective_login_submission_interval()
         try:
             elapsed_ms = await self._login_submission_command("read")
-        except Exception:  # noqa: BLE001 -- an unknown last submission cannot admit a login.
+        except Exception as error:  # noqa: BLE001 -- an unknown last submission cannot admit a login.
+            logger.warning(
+                "KORAIL login submission store unavailable "
+                "event=provider_login_submission_store_unavailable error_type=%s",
+                type(error).__name__,
+            )
             raise ProviderCooldownDeferred(
                 "cooldown_store_unavailable", max(60, local_remaining)
             ) from None

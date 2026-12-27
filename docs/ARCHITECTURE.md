@@ -1316,7 +1316,9 @@ adapter가 반복 eviction되던 결함). 임시 프로필 디렉터리에는 �
 전용 marker, symlink 부재, 읽기·쓰기 권한과 Linux의 `0700` 경계를 확인한 뒤 `--user-data-dir`을 추가합니다.
 일회성 bootstrap은 브라우저를 실행하지 않고 named volume과 marker를 초기화합니다. runtime entrypoint가
 non-blocking owner lock을 adapter 수명 동안 보유하고, 자신이 정상 종료한 Chrome의 `Singleton*` symlink만
-정리합니다. readiness probe와 공개 읽기 검색은 별도 임시 profile을 사용해 live 인증 profile을 잠그거나
+정리합니다. 강제 종료로 종료 후 정리가 건너뛴 경우도 기동 전 `SingletonLock` PID 생존 여부와 해당
+`--user-data-dir`를 사용하는 Chrome 프로세스를 확인해 미점유로 판정된 경우에만 같은 symlink를 제거합니다.
+점유 중이거나 판정 불가이면 제거하지 않습니다. readiness probe와 공개 읽기 검색은 별도 임시 profile을 사용해 live 인증 profile을 잠그거나
 탭을 교체하지 않습니다.
 
 `dedicated_auto`는 서버에 저장된 계정으로 기존 Pydoll 로그인 driver를 실행하되, 임시 profile 대신 앱 전용

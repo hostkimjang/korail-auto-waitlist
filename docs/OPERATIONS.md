@@ -744,6 +744,17 @@ provider cooldown을 적용합니다.
 실행하고 종료하므로, 인증용 Chrome이 살아 있는 상태에서도 같은 profile의 singleton lock을 경쟁하지
 않습니다. 로그인 세션이 `ready`인데 읽기 조회가 `stage=browser_launch`로 실패하면 영속 profile을 강제로
 잠금 해제하거나 Chrome을 추가 기동하지 말고, 실행 이미지가 이 분리 계약을 포함하는지 먼저 확인합니다.
+전용 profile의 Chrome이 SIGKILL 등으로 강제 종료되면 `SingletonLock`·`SingletonSocket`·`SingletonCookie`
+symlink가 profile에 남을 수 있고, 종료 후 정리가 실행되지 않아 같은 어댑터 내 다음 전용 profile 기동이
+CDP 응답 없이 멈출 수 있습니다. 기동 전에 lifecycle이 `SingletonLock`의 PID 생존 여부와 해당
+`--user-data-dir`를 사용하는 Chrome 프로세스를 확인해, 미점유로 판정된 경우에만 세 Singleton* symlink를
+제거하고 기동합니다. 점유 중이거나 점유 여부를 판정할 수 없으면 파일을 건드리지 않고 기존 경로로 기동하므로
+수동으로 Singleton* 파일을 지우지 않습니다. 판정과 제거 결과는 로그에
+`event=dedicated_singleton_prelaunch_cleaned|skipped|checked`와 `reason=` 코드, 제거한 파일명만 남으며
+PID·호스트명·profile 경로는 기록하지 않습니다. `reason=occupancy_unknown`이나
+`reason=non_symlink_singleton_preserved`가 반복되면 Chrome 프로세스가 실제로 살아 있는지와 Singleton* 항목이
+symlink가 아닌지 먼저 확인한 뒤, 살아 있는 Chrome이 없을 때만 어댑터를 정상 재시작합니다.
+
 격리 fullstack 검증은 운영 `.env`를 상속하더라도 `KORAIL_BROWSER_PROFILE_MODE=ephemeral`을 강제로 사용합니다.
 
 2026년 10월 11일 현재 Docker 표본에서는 noVNC를 시작하지 않은 상태로 adapter와 API를 재생성한 뒤

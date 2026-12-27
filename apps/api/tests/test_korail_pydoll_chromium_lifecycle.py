@@ -426,6 +426,270 @@ def test_dedicated_profile_cleanup_refuses_a_non_symlink_singleton(
     assert raised.value.stage == "browser_profile"
 
 
+def _make_singletons(profile: Path, *, lock_target: str = "fixturehost-4294967") -> None:
+    for name in DEDICATED_PROFILE_SINGLETON_NAMES:
+        (profile / name).symlink_to(lock_target if name == "SingletonLock" else f"retired-{name}")
+
+
+def _fake_proc_root(tmp_path: Path, *pids: int) -> Path:
+    proc_root = tmp_path / "proc"
+    proc_root.mkdir()
+    for pid in pids:
+        (proc_root / str(pid)).mkdir()
+    return proc_root
+
+
+def _write_proc_cmdline(proc_root: Path, pid: int, argv: list[str]) -> None:
+    entry = proc_root / str(pid)
+    entry.mkdir(exist_ok=True)
+    (entry / "cmdline").write_bytes(b"\0".join(arg.encode() for arg in argv) + b"\0")
+
+
+def _set_dedicated_env(monkeypatch: pytest.MonkeyPatch, profile: Path) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_PROFILE_MODE", "dedicated_manual")
+    monkeypatch.setenv("KORAIL_BROWSER_PROFILE_DIR", str(profile))
+
+
+def test_prelaunch_cleanup_removes_stale_singletons_when_lock_owner_dead(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    (profile / "Preferences").write_text("{}", encoding="ascii")
+    _set_dedicated_env(monkeypatch, profile)
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=_fake_proc_root(tmp_path)
+        )
+
+    assert removed == list(DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert all(not os.path.lexists(profile / name) for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert (profile / "Preferences").read_text(encoding="ascii") == "{}"
+    assert "dedicated_singleton_prelaunch_cleaned" in caplog.text
+    assert "reason=lock_pid_dead_and_no_chrome_process" in caplog.text
+    assert "4294967" not in caplog.text
+    assert str(profile) not in caplog.text
+
+
+def test_prelaunch_cleanup_skips_when_lock_pid_alive(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile, lock_target="fixturehost-4242")
+    _set_dedicated_env(monkeypatch, profile)
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=_fake_proc_root(tmp_path, 4242)
+        )
+
+    assert removed == []
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert "dedicated_singleton_prelaunch_skipped" in caplog.text
+    assert "reason=lock_pid_alive" in caplog.text
+
+
+def test_prelaunch_cleanup_skips_when_chrome_process_uses_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+    proc_root = _fake_proc_root(tmp_path, 5555)
+    _write_proc_cmdline(
+        proc_root,
+        5555,
+        ["/ms-playwright/chromium-1/chrome-linux/chrome", f"--user-data-dir={profile.resolve()}"],
+    )
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=proc_root
+        )
+
+    assert removed == []
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert "reason=chrome_process_found" in caplog.text
+
+
+def test_prelaunch_cleanup_ignores_chrome_process_using_another_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+    proc_root = _fake_proc_root(tmp_path, 5555)
+    _write_proc_cmdline(
+        proc_root,
+        5555,
+        ["/ms-playwright/chromium-1/chrome-linux/chrome", "--user-data-dir=/tmp/other-profile"],
+    )
+
+    removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+        headless=False, proc_root=proc_root
+    )
+
+    assert removed == list(DEDICATED_PROFILE_SINGLETON_NAMES)
+
+
+def test_prelaunch_cleanup_fails_closed_when_occupancy_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=tmp_path / "missing-proc"
+        )
+
+    assert removed == []
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert "reason=occupancy_unknown" in caplog.text
+
+
+def test_prelaunch_cleanup_removes_singletons_without_lock_when_no_chrome_process(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    for name in ("SingletonSocket", "SingletonCookie"):
+        (profile / name).symlink_to(f"retired-{name}")
+    _set_dedicated_env(monkeypatch, profile)
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=_fake_proc_root(tmp_path)
+        )
+
+    assert removed == ["SingletonSocket", "SingletonCookie"]
+    assert "reason=no_lock_and_no_chrome_process" in caplog.text
+
+
+def test_prelaunch_cleanup_preserves_non_symlink_singleton(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    profile = _dedicated_profile(tmp_path)
+    (profile / "SingletonLock").write_text("unexpected", encoding="ascii")
+    for name in ("SingletonSocket", "SingletonCookie"):
+        (profile / name).symlink_to(f"retired-{name}")
+    _set_dedicated_env(monkeypatch, profile)
+
+    with caplog.at_level(logging.INFO):
+        removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+            headless=False, proc_root=_fake_proc_root(tmp_path)
+        )
+
+    assert removed == []
+    assert (profile / "SingletonLock").is_file()
+    assert (profile / "SingletonSocket").is_symlink()
+    assert "reason=non_symlink_singleton_preserved" in caplog.text
+
+
+def test_prelaunch_cleanup_is_noop_for_ephemeral_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_MODE", raising=False)
+    monkeypatch.delenv("KORAIL_BROWSER_PROFILE_DIR", raising=False)
+
+    removed = lifecycle_module.cleanup_dedicated_profile_singletons_before_launch(
+        headless=False, proc_root=_fake_proc_root(tmp_path)
+    )
+
+    assert removed == []
+
+
+def _dedicated_lifecycle(browser: _Browser, *, proc_root: Path) -> PydollChromiumLifecycle:
+    return PydollChromiumLifecycle(
+        headless=False,
+        on_response=lambda _event: None,
+        runtime_loader=lambda: _runtime(browser),
+        response_event_loader=lambda: "response_received",
+        dedicated_profile_proc_root=proc_root,
+    )
+
+
+@pytest.mark.asyncio
+async def test_start_cleans_stale_dedicated_singletons_before_launching(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    lifecycle = _dedicated_lifecycle(browser, proc_root=_fake_proc_root(tmp_path))
+
+    await lifecycle.start()
+
+    assert all(not os.path.lexists(profile / name) for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert events[0] == "browser:enter"
+    assert lifecycle.phase is PydollChromiumPhase.READY
+    await lifecycle.close()
+
+
+@pytest.mark.asyncio
+async def test_start_keeps_dedicated_singletons_when_profile_is_occupied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile, lock_target="fixturehost-4242")
+    _set_dedicated_env(monkeypatch, profile)
+    events: list[str] = []
+    browser = _Browser(events, _Tab("old", events))
+    lifecycle = _dedicated_lifecycle(browser, proc_root=_fake_proc_root(tmp_path, 4242))
+
+    await lifecycle.start()
+
+    # Occupied: the launch proceeds on the existing path without touching locks.
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+    assert events[0] == "browser:enter"
+    await lifecycle.close()
+
+
+@pytest.mark.asyncio
+async def test_probe_never_cleans_dedicated_singletons(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _dedicated_profile(tmp_path)
+    _make_singletons(profile)
+    _set_dedicated_env(monkeypatch, profile)
+    events: list[str] = []
+    browser = _Browser(events, _Tab("probe", events))
+    monkeypatch.setattr(lifecycle_module, "_load_pydoll_runtime", lambda: _runtime(browser))
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+
+    await probe_pydoll_chromium(headless=False)
+
+    assert all((profile / name).is_symlink() for name in DEDICATED_PROFILE_SINGLETON_NAMES)
+
+
 def test_dedicated_profile_arguments_do_not_duplicate_pydoll_defaults(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

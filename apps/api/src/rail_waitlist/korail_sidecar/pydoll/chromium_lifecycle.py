@@ -135,6 +135,146 @@ def cleanup_dedicated_profile_singletons(*, headless: bool) -> None:
         raise BrowserSourceUnavailable("browser_profile") from error
 
 
+def _pid_is_alive(pid: int, *, proc_root: Path) -> bool | None:
+    """True/False from a /proc view, else ``os.kill(pid, 0)``; None when unknown."""
+
+    if proc_root.is_dir():
+        return (proc_root / str(pid)).exists()
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _chrome_process_uses_profile(profile: Path, *, proc_root: Path) -> bool | None:
+    """True when a Chrome-like process runs with this exact ``--user-data-dir``.
+
+    Returns None when the process table cannot be inspected (no /proc-style
+    view), so callers fail closed instead of guessing that no process holds
+    the profile.
+    """
+
+    if not proc_root.is_dir():
+        return None
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return None
+    target = os.fsencode(profile)
+    for entry in entries:
+        if not entry.name.isascii() or not entry.name.isdigit():
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        arguments = raw.split(b"\0")
+        if not arguments or not arguments[0]:
+            continue
+        if b"chrom" not in os.path.basename(arguments[0]).lower():
+            continue
+        for index, argument in enumerate(arguments):
+            if argument == b"--user-data-dir=" + target:
+                return True
+            if (
+                argument == b"--user-data-dir"
+                and index + 1 < len(arguments)
+                and arguments[index + 1] == target
+            ):
+                return True
+    return False
+
+
+def cleanup_dedicated_profile_singletons_before_launch(
+    *,
+    headless: bool,
+    proc_root: Path | None = None,
+    event_logger: logging.Logger = logger,
+) -> list[str]:
+    """Remove stale Singleton* symlinks only when no live Chrome holds the profile.
+
+    A hard-killed Chrome generation leaves its Singleton* symlinks behind and
+    the post-close cleanup never runs, so the next launch in the same adapter
+    can stall. The lock is removed only when the SingletonLock PID is provably
+    dead (or absent) and no Chrome-like process uses this exact user-data-dir.
+    Occupied, undeterminable, or non-symlink entries are all preserved and the
+    launch proceeds on the existing path. Logs carry filenames and reason
+    codes only, never lock targets, PIDs, or profile paths.
+    """
+
+    profile = dedicated_browser_profile_directory(headless=headless)
+    if profile is None:
+        return []
+    process_root = Path(proc_root) if proc_root is not None else Path("/proc")
+    lock_pid = _singleton_lock_owner_pid(profile)
+    if lock_pid is not None and _pid_is_alive(lock_pid, proc_root=process_root) is True:
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_skipped "
+            "reason=lock_pid_alive removed=0"
+        )
+        return []
+    chrome_uses_profile = _chrome_process_uses_profile(profile, proc_root=process_root)
+    if chrome_uses_profile is True:
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_skipped "
+            "reason=chrome_process_found removed=0"
+        )
+        return []
+    if chrome_uses_profile is None:
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_skipped "
+            "reason=occupancy_unknown removed=0"
+        )
+        return []
+    present = [
+        name for name in DEDICATED_PROFILE_SINGLETON_NAMES if os.path.lexists(profile / name)
+    ]
+    if not present:
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_checked "
+            "removed=0 reason=no_singletons"
+        )
+        return []
+    if any(not (profile / name).is_symlink() for name in present):
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_skipped "
+            "reason=non_symlink_singleton_preserved removed=0"
+        )
+        return []
+    reason = (
+        "lock_pid_dead_and_no_chrome_process"
+        if lock_pid is not None
+        else "no_lock_and_no_chrome_process"
+    )
+    removed: list[str] = []
+    for name in present:
+        try:
+            (profile / name).unlink()
+        except OSError as error:
+            event_logger.warning(
+                "KORAIL Pydoll event=dedicated_singleton_prelaunch_cleanup_failed "
+                "name=%s reason=%s",
+                name,
+                type(error).__name__,
+            )
+            continue
+        removed.append(name)
+    if removed:
+        event_logger.info(
+            "KORAIL Pydoll event=dedicated_singleton_prelaunch_cleaned removed=%s reason=%s",
+            ",".join(removed),
+            reason,
+        )
+    return removed
+
+
 class _ChromiumOptions(Protocol):
     headless: bool
     browser_preferences: dict[str, bool]
@@ -518,6 +658,7 @@ class PydollChromiumLifecycle:
         response_event_loader: PydollResponseEventLoader | None = None,
         options_configurer: _ChromiumOptionsConfigurer = configure_chromium_options,
         owns_dedicated_profile: bool = True,
+        dedicated_profile_proc_root: Path | None = None,
         event_logger: logging.Logger = logger,
     ) -> None:
         if attach_network_listener and on_response is None:
@@ -529,6 +670,7 @@ class PydollChromiumLifecycle:
         self._response_event_loader = response_event_loader or _load_response_received_event
         self._options_configurer = options_configurer
         self._owns_dedicated_profile = owns_dedicated_profile
+        self._dedicated_profile_proc_root = dedicated_profile_proc_root
         self._event_logger = event_logger
         self._phase = PydollChromiumPhase.NEW
         self._browser: _PydollBrowser | None = None
@@ -591,6 +733,14 @@ class PydollChromiumLifecycle:
             raise BrowserSourceUnavailable("browser_lifecycle")
         self._phase = PydollChromiumPhase.STARTING
         try:
+            if self._owns_dedicated_profile:
+                # Clear stale Singleton* left by a hard-killed generation before
+                # Chrome can stall on them; occupied profiles are left alone.
+                cleanup_dedicated_profile_singletons_before_launch(
+                    headless=self._headless,
+                    proc_root=self._dedicated_profile_proc_root,
+                    event_logger=self._event_logger,
+                )
             runtime = self._runtime_loader()
             options = runtime.options_factory()
             self._options_configurer(options, headless=self._headless)

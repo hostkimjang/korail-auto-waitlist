@@ -12120,6 +12120,9 @@ def test_pydoll_chromium_lifecycle_has_exact_top_level_dependency_boundary() -> 
         "_prefixed_temp_directory",
         "_singleton_lock_owner_pid",
         "_profile_owner_alive",
+        "_pid_is_alive",
+        "_chrome_process_uses_profile",
+        "cleanup_dedicated_profile_singletons_before_launch",
         "reclaim_stale_pydoll_temp_profiles",
         "_sweep_stale_temp_profiles_once",
     }

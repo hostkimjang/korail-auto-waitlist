@@ -666,7 +666,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                     and now - self._last_prewarm_success_at < _PREWARM_FRESH_EVIDENCE_SECONDS
                 ):
                     logger.info(
-                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "KORAIL login prewarm decision session_valid=%s login_required=%s",
                         "fresh_local_evidence",
                         "false",
                     )
@@ -678,13 +678,13 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                     ):
                         self._last_prewarm_success_at = now
                         logger.info(
-                            "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                            "KORAIL login prewarm decision session_valid=%s login_required=%s",
                             "authenticated",
                             "false",
                         )
                         return True
                     logger.info(
-                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "KORAIL login prewarm decision session_valid=%s login_required=%s",
                         "logged_out",
                         "true",
                     )
@@ -696,13 +696,13 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                     # tick. Protection and rate-limit verdicts still propagate, because
                     # logging in again under provider protection is never safe.
                     logger.info(
-                        "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                        "KORAIL login prewarm decision session_valid=%s login_required=%s",
                         "unavailable",
                         "true",
                     )
             else:
                 logger.info(
-                    "KORAIL login prewarm decision session_valid=%s login_performed=%s",
+                    "KORAIL login prewarm decision session_valid=%s login_required=%s",
                     "local_evidence_missing",
                     "true",
                 )

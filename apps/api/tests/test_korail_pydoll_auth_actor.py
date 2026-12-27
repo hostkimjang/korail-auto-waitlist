@@ -631,7 +631,7 @@ async def test_prewarm_within_fresh_evidence_interval_skips_probe_and_login(capl
     assert session.authentication_count == 1
     assert (
         "KORAIL login prewarm decision session_valid=authenticated "
-        "login_performed=false" in caplog.text
+        "login_required=false" in caplog.text
     )
 
     caplog.clear()
@@ -641,7 +641,7 @@ async def test_prewarm_within_fresh_evidence_interval_skips_probe_and_login(capl
     assert session.authentication_count == 1
     assert (
         "KORAIL login prewarm decision session_valid=fresh_local_evidence "
-        "login_performed=false" in caplog.text
+        "login_required=false" in caplog.text
     )
 
     # The short-circuit did not move the anchor, so 11 seconds after the real
@@ -653,7 +653,7 @@ async def test_prewarm_within_fresh_evidence_interval_skips_probe_and_login(capl
     assert session.authentication_count == 1
     assert (
         "KORAIL login prewarm decision session_valid=authenticated "
-        "login_performed=false" in caplog.text
+        "login_required=false" in caplog.text
     )
     await actor.close_locked()
 
@@ -736,7 +736,7 @@ async def test_prewarm_after_ttl_logs_local_evidence_missing_and_logs_in_once(ca
     assert sessions[1].authentication_count == 1
     assert (
         "KORAIL login prewarm decision session_valid=local_evidence_missing "
-        "login_performed=true" in caplog.text
+        "login_required=true" in caplog.text
     )
     await actor.close_locked()
 
@@ -816,7 +816,7 @@ async def test_prewarm_reauthenticates_once_when_the_official_session_is_gone(ca
     assert sessions[0].closed == 1
     assert sessions[1].authentication_count == 1
     assert (
-        "KORAIL login prewarm decision session_valid=logged_out login_performed=true" in caplog.text
+        "KORAIL login prewarm decision session_valid=logged_out login_required=true" in caplog.text
     )
     assert actor.active_session is not None
     assert actor.active_session.session is sessions[1]
@@ -1143,7 +1143,9 @@ def _paced_client(
 
 
 @pytest.mark.asyncio
-async def test_restart_prewarm_inside_submission_interval_defers_and_retires_browser() -> None:
+async def test_restart_prewarm_inside_submission_interval_defers_and_retires_browser(
+    caplog,
+) -> None:
     now = [1_700_000_000.0]
     hold = MemoryProviderCooldown(
         clock=lambda: now[0],
@@ -1158,6 +1160,7 @@ async def test_restart_prewarm_inside_submission_interval_defers_and_retires_bro
     # A restarted adapter shares the persisted ledger but not the in-memory session.
     restarted = _paced_client(hold, sessions)
     now[0] += 600
+    caplog.set_level(logging.INFO, logger="rail_waitlist.korail_sidecar.pydoll.auth_actor")
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await restarted.prewarm_credentials(_credential())
 
@@ -1170,6 +1173,12 @@ async def test_restart_prewarm_inside_submission_interval_defers_and_retires_bro
     assert snapshot.locally_reusable is False
     assert restarted._auth_actor.active_session is None
     assert sessions[1].submissions == 0
+    # login_required=true means a login was required, not that one was
+    # dispatched: the deferred prewarm submitted nothing.
+    assert (
+        "KORAIL login prewarm decision session_valid=local_evidence_missing "
+        "login_required=true" in caplog.text
+    )
     assert sessions[1].closed == 1
 
     now[0] += 1200

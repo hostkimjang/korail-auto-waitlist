@@ -1112,10 +1112,11 @@ API 세션 관리자는 시작할 때와 이후 10초 주기로 세션을 확인
    이 줄의 `submission_state`(`not_dispatched`/`dispatched`/`unknown`)로 같은 `authenticated` 결과라도
    자격증명 제출 없이 공식 확인으로 끝났는지, 실제 제출이 있었는지를 구분합니다. 사이드카의
    `KORAIL login prewarm completed` 줄도 `submission_dispatched=`를 싣고, 어댑터의
-   `KORAIL login prewarm decision session_valid=<fresh_local_evidence|authenticated|logged_out|unavailable|local_evidence_missing> login_performed=<true|false>`
+   `KORAIL login prewarm decision session_valid=<fresh_local_evidence|authenticated|logged_out|unavailable|local_evidence_missing> login_required=<true|false>`
    줄은 예열이 로컬 근거로 끝났는지, 공식 확인으로 끝났는지, 로그아웃·판독 불가·로컬 근거 소실로
-   로그인 경로에 진입했는지를 기록합니다(`login_performed=true`는 로그인 시도 표기이며 실제 제출 여부는
-   `submission_dispatched`·`submission_state`로 판단합니다). 마지막으로 성공한 예열(공식 확인 또는 로그인)이
+   로그인이 필요한지를 기록합니다(`login_required=true`는 로그인이 필요했다는 표기이며 실제 제출 여부는
+   `submission_dispatched`·`submission_state`로 판단합니다 — 제출 간격 연기 시에는 제출 없이도
+   `login_required=true`가 남습니다). 마지막으로 성공한 예열(공식 확인 또는 로그인)이
    시작된 뒤 10초 이내의 중복 예열은 로컬 근거만으로 성공 처리해 `loginCheck`와 로그인 제출을 모두 생략합니다.
    단축 자체가 앵커를 갱신하지 않고, 세션 세대가 폐기되면 앵커도 함께 비워 새 세대는 첫 예열에서
    다시 공식 확인합니다. 10초가 지나면 다시 공식 확인합니다. 실패 시 백오프와 보호·제출 간격은 기존대로 적용됩니다.

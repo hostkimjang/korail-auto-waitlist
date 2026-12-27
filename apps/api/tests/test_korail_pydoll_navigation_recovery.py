@@ -25,7 +25,7 @@ class ResultSnapshotDriver:
         self.snapshot_value = snapshot
         self.calls = 0
 
-    async def snapshot(self) -> PydollPageSnapshot:
+    async def direct_navigation_snapshot(self) -> PydollPageSnapshot:
         self.calls += 1
         return self.snapshot_value
 

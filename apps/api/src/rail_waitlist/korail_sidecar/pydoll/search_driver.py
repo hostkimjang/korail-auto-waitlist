@@ -760,6 +760,48 @@ class PydollSearchDomDriver:
             )
             raise _DomSnapshotUnavailable() from exc
 
+    async def direct_navigation_snapshot(self) -> PydollPageSnapshot:
+        """Read the post-navigation page from the DOM tree only.
+
+        ``navigate()`` previously read this page through the script-based
+        ``snapshot()``, leaving one ``Runtime.evaluate`` call on the
+        ``direct_navigation`` path before ``wait_for_result``. This reader
+        mirrors ``_wait_result_snapshot``: the network-evidence refresh runs
+        first so ``protection_trigger_from_text`` and
+        ``classify_pydoll_page_block`` keep receiving the same
+        ``network_responses``, and the body text, URL, title and train rows
+        come from ``DOM.getDocument`` plus ``Page.getNavigationHistory``.
+        A DOM failure is fail-closed: it is recorded by exception type only
+        (never the page body or a script) and raised as
+        ``BrowserSourceUnavailable("direct_navigation")`` instead of falling
+        back to the script snapshot. Without the CDP seam (unit-test drivers)
+        the port snapshot is used, as in ``_wait_result_snapshot``.
+        """
+
+        if self._execute_command is None:
+            return await self._port._snapshot()
+        if self._refresh_network_responses is not None:
+            await self._refresh_network_responses()
+        execute_command = self._execute_command
+
+        async def _send(command: dict[str, Any]) -> Mapping[str, Any]:
+            response = await execute_command(command)
+            if not isinstance(response, Mapping):
+                raise ValueError("CDP command returned an invalid response")
+            return response
+
+        try:
+            return await _dom_pre_submit_snapshot(
+                _send, network_responses=tuple(self._network_responses())
+            )
+        except Exception as exc:  # noqa: BLE001 -- DOM failure must not fall back to script.
+            logger.warning(
+                "KORAIL direct navigation DOM snapshot failed "
+                "event=direct_navigation_dom_snapshot_failed error_type=%s",
+                type(exc).__name__,
+            )
+            raise BrowserSourceUnavailable("direct_navigation") from exc
+
     async def wait_for_result(self, *, entry_path: str = "unspecified") -> PydollPageSnapshot:
         # Instrumentation only: the entry path is a closed token so a
         # marker seen in a poll can be attributed to the UI panel submit

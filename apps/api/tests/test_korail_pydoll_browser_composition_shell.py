@@ -432,8 +432,10 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # snapshot with a full-snapshot fallback (logic lives in dom_snapshot).
     # Instrumentation (card t_2a6cf61f) adds 28 lines and the DOM-first
     # wait_result drain extraction (card t_53a227a0) adds 4 lines, raising
-    # the measured shell size from 1645 to 1677 lines.
-    assert len(source.splitlines()) <= 1_677
+    # the measured shell size from 1645 to 1677 lines. The DOM-only
+    # direct_navigation snapshot (card t_507a22e8) adds 3 comment lines,
+    # raising it to 1680 lines.
+    assert len(source.splitlines()) <= 1_680
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

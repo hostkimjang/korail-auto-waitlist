@@ -137,6 +137,7 @@ DOM 우선 판독으로 바꾼 뒤(t_53a227a0)에는 `snapshot_kind=dom`인 폴�
 | `KORAIL wait_result completed event=wait_result_completed entry_path=<토큰> snapshot_kind=dom\|script attempts=<n> elapsed_ms=<n> rows=<n>` | 같은 곳 | 폴링 종료 시 스냅샷 방식과 시도 횟수·경과 시간·행 수를 남긴다. |
 | `KORAIL wait_result stopped event=wait_result_failed entry_path=<토큰> snapshot_kind=dom\|script attempts=<n> elapsed_ms=<n> reason=no_result\|timeout\|dom_snapshot` | 같은 곳 | 결과 없음·기한 초과·DOM 스냅샷 실패로 중단될 때 같은 형태의 시도 기록을 남긴다. `dom_snapshot`은 script 폴백 없이 fail-closed로 중단한 경우이다. |
 | `KORAIL wait_result DOM snapshot failed event=wait_result_dom_snapshot_failed error_type=<예외 클래스>` | `pydoll/search_driver.py::_wait_result_snapshot` | DOM 폴링 1회가 실패한 경우. 예외 메시지·페이지 본문·스크립트는 남기지 않고 클래스 이름만 남긴다. |
+| `KORAIL direct navigation DOM snapshot failed event=direct_navigation_dom_snapshot_failed error_type=<예외 클래스>` | `pydoll/search_driver.py::direct_navigation_snapshot` | `navigate()`의 DOM-only 판독 1회가 실패한 경우. 스크립트 폴백 없이 `direct_navigation` 단계로 fail-closed 중단한다. 예외 메시지·페이지 본문·스크립트는 남기지 않고 클래스 이름만 남긴다. |
 
 판별 요령: 마커가 보인 스냅샷 시도보다 먼저 같은 `entry_path`의
 `cdp_evaluate_call`이 있으면 그 평가가 마커를 드러낸 것이고, 진입 로그 직후

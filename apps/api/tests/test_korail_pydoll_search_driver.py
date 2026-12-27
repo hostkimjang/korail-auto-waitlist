@@ -1232,6 +1232,141 @@ async def test_wait_result_dom_failure_is_fail_closed_without_script_fallback(
     assert all("SECRET_BODY" not in message for message in messages)
 
 
+@pytest.mark.asyncio
+async def test_direct_navigation_snapshot_uses_dom_commands_only_and_no_evaluate() -> None:
+    order: list[str] = []
+    commands: list[dict[str, object]] = []
+
+    async def refresh() -> None:
+        order.append("refresh")
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        order.append(str(command["method"]))
+        commands.append(command)
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": _dom_tree_with_body("code: -8003")}}
+        return {
+            "result": {
+                "currentIndex": 0,
+                "entries": [{"url": "https://www.korail.com/ticket/search/list"}],
+            }
+        }
+
+    # The execute_script seam raises if called, so a script fallback fails here.
+    driver = _make_search_driver(execute_command=execute_command)
+    driver._network_responses = lambda: ((403, "document"),)
+    driver._refresh_network_responses = refresh
+
+    snapshot = await driver.direct_navigation_snapshot()
+
+    assert "code: -8003" in snapshot.body_text
+    assert snapshot.url == "https://www.korail.com/ticket/search/list"
+    assert snapshot.network_responses == ((403, "document"),)
+    assert order == ["refresh", "DOM.getDocument", "Page.getNavigationHistory"]
+    assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_direct_navigation_snapshot_failure_is_fail_closed_without_script_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def failing_command(_command: dict[str, object]) -> dict[str, object]:
+        raise RuntimeError("cdp down SECRET_BODY")
+
+    # The execute_script seam raises if called, so a script fallback fails here.
+    driver = _make_search_driver(execute_command=failing_command)
+
+    with caplog.at_level(logging.WARNING, logger="rail_waitlist.korail_pydoll_browser"):
+        with pytest.raises(BrowserSourceUnavailable) as exc_info:
+            await driver.direct_navigation_snapshot()
+
+    assert exc_info.value.stage == "direct_navigation"
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "event=direct_navigation_dom_snapshot_failed error_type=RuntimeError" in message
+        for message in messages
+    )
+    assert all("SECRET_BODY" not in message for message in messages)
+
+
+@pytest.mark.asyncio
+async def test_direct_navigation_makes_zero_evaluate_calls_before_wait_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Contract: ``navigate()`` must not evaluate any script before ``wait_result``.
+
+    Distinct from the ``Runtime.enable`` absence test: this counts
+    ``execute_script`` calls on the direct-navigation path itself. The fake
+    script envelope is valid, so before the DOM-only conversion this test
+    fails on the evaluate count and on the script body leaking into the
+    returned snapshot, not on a parse error.
+    """
+    from datetime import time as clock_time
+
+    from rail_waitlist.korail_search_bootstrap import KorailStationIdentity
+    from rail_waitlist.provider_registry.korail_search_url_policy import (
+        build_korail_general_search_url,
+    )
+
+    commands: list[dict[str, object]] = []
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": _dom_tree_with_body("code: -8003")}}
+        if command["method"] == "Page.getNavigationHistory":
+            return {
+                "result": {
+                    "currentIndex": 0,
+                    "entries": [{"url": "https://www.korail.com/ticket/search/list"}],
+                }
+            }
+        raise AssertionError(command)
+
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
+    evaluate_calls = AsyncMock(
+        return_value={
+            "result": {
+                "result": {
+                    "value": {
+                        "body": "script body",
+                        "url": "https://www.korail.com/ticket/search/list",
+                        "title": "",
+                        "reservationRows": [],
+                        "protectionTexts": [],
+                        "rows": [],
+                    }
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(
+        session,
+        "_tab",
+        SimpleNamespace(
+            go_to=AsyncMock(),
+            _execute_command=execute_command,
+            execute_script=evaluate_calls,
+        ),
+    )
+
+    direct_url = build_korail_general_search_url(
+        origin=KorailStationIdentity("0010", "대전"),
+        destination=KorailStationIdentity("0001", "서울"),
+        travel_date=date(2026, 8, 12),
+        departure_time=clock_time(12, 15),
+    )
+    snapshot = await session.navigate(direct_url)
+
+    assert evaluate_calls.await_count == 0
+    assert "code: -8003" in snapshot.body_text
+    assert snapshot.url == "https://www.korail.com/ticket/search/list"
+    assert [command["method"] for command in commands] == [
+        "DOM.getDocument",
+        "Page.getNavigationHistory",
+    ]
+
+
 def test_pre_post_path_never_enables_runtime_domain() -> None:
     """Pre-POST search modules must not enable the Runtime domain.
 

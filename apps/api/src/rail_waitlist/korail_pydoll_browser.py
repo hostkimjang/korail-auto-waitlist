@@ -1066,7 +1066,10 @@ class _PydollSession:
             logging.getLogger(__name__).warning(
                 "KORAIL direct navigation load signal timed out; validating current DOM"
             )
-        return await self._snapshot()
+        # DOM-only read: the script snapshot left one Runtime.evaluate call on
+        # this path before wait_for_result. The driver refreshes network
+        # evidence first and fails closed without a script fallback.
+        return await self._search_driver.direct_navigation_snapshot()
 
     async def navigate_fresh(self, url: str) -> PydollPageSnapshot:
         """Navigate a fresh tab in the current browser context to a validated result URL."""

@@ -28,6 +28,10 @@ OWNER_SYMBOLS = (
     "evaluate_text",
     "evaluate_value",
     "find_exact_visible",
+    # Added by f2db11f (t_901a47a9): DOM.getDocument-only, evidence-only
+    # header read. It reuses the existing _dom_command helper, so the
+    # module's import set is unchanged; only this surface pin was missed.
+    "has_authenticated_header_dom",
     "has_exact_visible",
     "wait_for_dialog",
     "wait_for_enabled_exact_text",

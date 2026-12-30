@@ -216,6 +216,8 @@ def chromium_launch_argv_text(command: list[str]) -> str:
         "--disable-sync",
         "--restore-last-session",
         "--profile-directory=Default",
+        "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
     }
     masked_flags = {
         "--proxy-server",

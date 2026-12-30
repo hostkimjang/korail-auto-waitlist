@@ -23,6 +23,7 @@ from rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle import (
     PydollChromiumLifecycle,
     PydollChromiumPhase,
     PydollChromiumRuntime,
+    chromium_launch_argv_text,
     cleanup_dedicated_profile_singletons,
     configure_chromium_options,
     finish_owned_cleanup,
@@ -323,6 +324,12 @@ def test_linux_launch_enables_software_webgl(monkeypatch: pytest.MonkeyPatch) ->
 
     assert options.arguments.count("--use-angle=swiftshader") == 1
     assert options.arguments.count("--enable-unsafe-swiftshader") == 1
+
+    # The launch log must show the flags instead of [REDACTED] so a later
+    # -2000 forensic can tell whether SwiftShader was actually passed.
+    rendered = chromium_launch_argv_text(["google-chrome", *options.arguments])
+    assert "--use-angle=swiftshader" in rendered
+    assert "--enable-unsafe-swiftshader" in rendered
 
 
 def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -> None:

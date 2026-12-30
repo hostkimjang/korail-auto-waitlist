@@ -464,6 +464,17 @@ def configure_chromium_options(
         chromium_options.add_argument("--restore-last-session")
     for argument in chromium_sandbox_arguments():
         chromium_options.add_argument(argument)
+    if os.name != "nt" and os.uname().sysname == "Linux":
+        # Linux containers have no GPU, so Chrome reports no WebGL context.
+        # In the 2026-12-30 paired flow record the container's /web_s/ lookup
+        # then answered macro_err1 and the page rendered -2000, while the
+        # host (real GPU) returned rows. SwiftShader restores a WebGL
+        # context (software rendered) and the same search returned rows in
+        # two container runs plus the production-path run. Host Chrome
+        # keeps its real GPU path. This is a local correlation, not a
+        # confirmed server rule.
+        chromium_options.add_argument("--use-angle=swiftshader")
+        chromium_options.add_argument("--enable-unsafe-swiftshader")
     set_chromium_binary(chromium_options)
 
 

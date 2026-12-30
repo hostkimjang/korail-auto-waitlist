@@ -302,6 +302,39 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     )
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
+
+class _FakeUname:
+    def __init__(self, sysname: str) -> None:
+        self.sysname = sysname
+
+
+def test_linux_launch_enables_software_webgl(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Linux containers have no GPU, so Chrome reports no WebGL context and
+    # the /web_s/ lookup answered macro_err1 (-2000) in the 2026-12-30
+    # paired flow record. SwiftShader restores a WebGL context; the flag
+    # must be Linux-only so host Chrome keeps its real GPU path.
+    monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.setattr(lifecycle_module.os, "uname", lambda: _FakeUname("Linux"))
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert options.arguments.count("--use-angle=swiftshader") == 1
+    assert options.arguments.count("--enable-unsafe-swiftshader") == 1
+
+
+def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.setattr(lifecycle_module.os, "uname", lambda: _FakeUname("Darwin"))
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert "--use-angle=swiftshader" not in options.arguments
+    assert "--enable-unsafe-swiftshader" not in options.arguments
+
     assert browser_facade._set_chromium_binary is set_chromium_binary
     assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
     assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium

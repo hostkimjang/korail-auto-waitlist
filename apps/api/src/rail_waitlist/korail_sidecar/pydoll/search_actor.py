@@ -414,15 +414,15 @@ class PydollReadOnlySearchActor:
     async def observe_provider_unavailable(self, error: BrowserSourceUnavailable) -> None:
         """Record explicit provider outages in the actor's shared cooldown owner."""
         if isinstance(error, BrowserProviderUnavailable) and self._provider_cooldown is not None:
-            await self._provider_cooldown.query_failed()
+            await self._provider_cooldown.query_failed(flow="query")
 
     async def observe_provider_protection(self) -> None:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.protection_detected()
+            await self._provider_cooldown.protection_detected(flow="query")
 
     async def check_admission(self) -> None:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("query")
 
     async def _acquire_session(self) -> _ReadOnlySearchSessionLease:
         if not self._session_reuse_enabled:

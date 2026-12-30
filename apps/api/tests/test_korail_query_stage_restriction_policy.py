@@ -107,16 +107,16 @@ async def assert_no_shared_hold(hold: MemoryProviderCooldown) -> None:
     """조회 단계 제한이 공유 로그인 홀드를 열지 않았는지 검증한다."""
 
     try:
-        await hold.check()
+        await hold.check("login")
     except ProviderCooldownDeferred as error:
         pytest.fail(
             "조회 단계 제한이 로그인 홀드를 열었다: "
             f"{error.reason} retry_after={error.retry_after_seconds}s"
         )
-    assert hold.remaining() == 0
-    # 계정 로그인 실패 누적과 보호 에스컬레이션 사다리도 움직이면 안 된다.
+    assert hold.remaining("login") == 0
+    # 계정 로그인 실패 누적과 로그인 보호 에스컬레이션 사다리도 움직이면 안 된다.
     assert hold._login_failures == 0
-    assert hold._protection_step == 0
+    assert hold._protection_steps["login"] == 0
 
 
 async def test_query_stage_protection_does_not_open_shared_login_hold() -> None:
@@ -249,18 +249,19 @@ async def test_query_stage_rate_limit_does_not_open_shared_login_hold() -> None:
     assert client.calls == 2
 
 
-async def test_login_hold_still_gates_queries_after_separation() -> None:
-    # 분리가 로그인 경로를 죽이지 않았다는 특성 테스트(수정 전·후 모두 통과).
+async def test_login_hold_does_not_gate_queries_after_separation() -> None:
+    # 분리 후에는 로그인 홀드가 열차 조회를 막지 않는다. 로그인 확인만 막는다.
     clock = _Clock()
     client = FakeClient()
     hold = MemoryProviderCooldown(clock=clock)
     automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
 
     await hold.login_failed(500, "http_error")
+    assert await automation.search(request()) == result()
+    assert client.calls == 1
     with pytest.raises(ProviderCooldownDeferred) as deferred:
-        await automation.search(request())
+        await hold.check("login")
     assert deferred.value.reason == "provider_unavailable"
-    assert client.calls == 0
 
 
 # ---------------------------------------------------------------------------

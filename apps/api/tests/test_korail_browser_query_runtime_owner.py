@@ -140,17 +140,14 @@ def _source(
     )
 
 
-async def test_shared_login_hold_blocks_main_cache_and_transport_without_query_failure_state() -> (
-    None
-):
+async def test_login_hold_does_not_block_query_cache_or_transport() -> None:
     request = _request()
     transport = ControlledTransport(_result(request))
     hold = MemoryProviderCooldown(clock=lambda: 1000)
     source = _source(transport, provider_cooldown=hold)
     first = await source._search(request)
     await hold.login_failed(500, "http_error")
-    with pytest.raises(owner._ProviderCooldown):
-        await source._search(request)
+    assert await source._search(request) == first
     assert transport.calls == 1
     assert source._query_runtime._cache[request.cache_key()].result is first
     assert source._query_runtime._query_failure_counts == {}
@@ -181,7 +178,7 @@ async def test_cached_query_waiter_rechecks_hold_after_main_state_lock() -> None
     async with source._query_runtime._state_lock:
         task = asyncio.create_task(source._search(request))
         await asyncio.sleep(0)
-        await hold.login_failed(500, "http_error")
+        await hold.query_failed()
     with pytest.raises(owner._ProviderCooldown):
         await task
     assert transport.calls == 1

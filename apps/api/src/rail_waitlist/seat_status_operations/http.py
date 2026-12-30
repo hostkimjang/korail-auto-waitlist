@@ -56,7 +56,7 @@ async def _korail_admission_cooldown(request: Request) -> ProviderCooldown | Non
         return None
     cooldown: AdmissionCooldown = request.app.state.korail_provider_cooldown
     try:
-        await cooldown.check()
+        await cooldown.check("query")
     except ProviderCooldownDeferred as error:
         return ProviderCooldown(
             reason=(

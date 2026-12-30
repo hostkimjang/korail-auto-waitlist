@@ -203,7 +203,7 @@ class KorailBrowserSeatSource:
             return self._project_login_verification_failure("failed")
         try:
             if self._provider_cooldown is not None:
-                await self._provider_cooldown.check()
+                await self._provider_cooldown.check("login")
             request = self._build_login_verify_request(credentials)
             result = await self._transport.verify_login(request)
         except _client_owner.ProviderCooldownDeferred as error:
@@ -231,7 +231,7 @@ class KorailBrowserSeatSource:
             return self._project_login_verification_failure("failed")
         try:
             if self._provider_cooldown is not None:
-                await self._provider_cooldown.check()
+                await self._provider_cooldown.check("login")
             request = self._build_login_verify_request(credentials)
         except _client_owner.ProviderCooldownDeferred as error:
             return self._project_login_verification_result(
@@ -269,7 +269,7 @@ class KorailBrowserSeatSource:
         target: ReservationConfirmationTarget,
     ) -> ReservationConfirmationResult:
         if self.enabled and self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         return await _confirmation_runtime.confirm_korail_sidecar_reservation(
             enabled=self.enabled,
             target=target,
@@ -353,7 +353,7 @@ class KorailBrowserSeatSource:
         if internal_request is None:
             return self._project_reservation_failure(observed_at)
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         try:
             result = await self._transport.reserve(internal_request)
         except _AdapterFailure as error:
@@ -385,7 +385,7 @@ class KorailBrowserSeatSource:
         if internal_request is None:
             return self._project_reservation_failure(observed_at)
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         try:
             result = await self._transport.reserve_with_progress(internal_request, on_progress)
         except _AdapterFailure as error:

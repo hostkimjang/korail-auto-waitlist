@@ -738,7 +738,7 @@ def test_readiness_checks_hold_storage_without_requiring_provider_admission(
     checks = []
 
     class HealthHold(MemoryProviderCooldown):
-        async def check(self) -> None:
+        async def check(self, flow="login") -> None:
             checks.append(True)
             if reason == "provider_unavailable":
                 raise ProviderCooldownDeferred("provider_unavailable", 300)
@@ -769,7 +769,7 @@ def test_readiness_recovers_when_hold_storage_becomes_available(
     store_available = False
 
     class RecoveringHold(MemoryProviderCooldown):
-        async def check(self) -> None:
+        async def check(self, flow="login") -> None:
             if not store_available:
                 raise ProviderCooldownDeferred("cooldown_store_unavailable", 60)
 

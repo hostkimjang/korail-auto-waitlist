@@ -266,7 +266,7 @@ class PydollReservationActor[Session: PydollReservationSession]:
         on_progress: KorailReservationProgressCallback | None = None,
     ) -> KorailReservationResult:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         direct_url = await self._direct_search_url(
             request.origin,
             request.destination,
@@ -275,7 +275,7 @@ class PydollReservationActor[Session: PydollReservationSession]:
         )
         async with self._auth_lock:
             if self._provider_cooldown is not None:
-                await self._provider_cooldown.check()
+                await self._provider_cooldown.check("login")
             # Timetable replay is isolated from this auth lock and is used only to
             # derive a public direct URL before the authenticated attempt starts.
             await self._discard_if_credential_changed(request.credential)
@@ -348,7 +348,7 @@ class PydollReservationActor[Session: PydollReservationSession]:
                         reused_session_authenticated = False
                     if not reused_session_authenticated:
                         if self._provider_cooldown is not None:
-                            await self._provider_cooldown.check()
+                            await self._provider_cooldown.check("login")
                         lease = await self._acquire_session(
                             credential_version=request.credential.version,
                         )
@@ -452,7 +452,7 @@ class PydollReservationActor[Session: PydollReservationSession]:
                 raise
             except (BrowserProtectionDetected, BrowserRateLimited):
                 if self._provider_cooldown is not None:
-                    await self._provider_cooldown.protection_detected()
+                    await self._provider_cooldown.protection_detected(flow="login")
                 correlation_seats = await correlate_then_discard(KorailSessionActorState.BLOCKED)
                 return KorailReservationResult(
                     outcome=KorailReservationOutcome.PROVIDER_BLOCKED,
@@ -488,7 +488,7 @@ class PydollReservationActor[Session: PydollReservationSession]:
                     isinstance(error, _BrowserProviderUnavailable)
                     and self._provider_cooldown is not None
                 ):
-                    await self._provider_cooldown.query_failed()
+                    await self._provider_cooldown.query_failed(flow="login")
                 # An uncertain result after the reservation button is never retried.
                 source_stage = (
                     error.stage

@@ -432,7 +432,7 @@ def create_adapter_app(
         cooldown = cast(ProviderCooldown | None, app.state.provider_cooldown)
         if cooldown is not None:
             try:
-                await cooldown.check()
+                await cooldown.check("login")
             except ProviderCooldownDeferred as error:
                 # A valid provider hold is healthy storage. Missing credentials,
                 # denied ACL commands or an unavailable store must not look ready.

@@ -411,7 +411,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
 
     async def check_provider_cooldown(self) -> None:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
 
     def required_login_submissions(self) -> AbstractContextManager[None]:
         """Skip interval pacing for booking logins, not the shared admission check.
@@ -482,7 +482,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                 isinstance(error, BrowserProviderUnavailable)
                 and self._provider_cooldown is not None
             ):
-                await self._provider_cooldown.query_failed()
+                await self._provider_cooldown.query_failed(flow="login")
             await self.discard_with_state(KorailSessionActorState.STALE)
             raise
         except ProviderCooldownDeferred:
@@ -581,7 +581,7 @@ class PydollAuthenticationSessionActor[AuthSession: PydollAuthenticationSession]
                 isinstance(error, BrowserProviderUnavailable)
                 and self._provider_cooldown is not None
             ):
-                await self._provider_cooldown.query_failed()
+                await self._provider_cooldown.query_failed(flow="login")
             if (
                 self._retain_auth_required_session
                 and error.stage == "manual_login_required"

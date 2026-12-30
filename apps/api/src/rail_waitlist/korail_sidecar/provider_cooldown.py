@@ -1,4 +1,4 @@
-"""One credential-free KORAIL admission hold shared by search and authentication."""
+"""Credential-free KORAIL admission holds, kept separate for login and query flows."""
 
 from __future__ import annotations
 
@@ -21,7 +21,16 @@ type ProviderCooldownReason = Literal[
 REASONS = frozenset(
     {"provider_unavailable", "provider_access_restricted", "cooldown_store_unavailable"}
 )
-KEY = "rail-waitlist:korail:provider-admission:v1"
+type ProviderCooldownFlow = Literal["login", "query"]
+
+# Login and query holds are separate admission states. A login protection
+# verdict must not defer seat queries, and a query outage must not defer
+# logins. Each flow keeps its own closed-schema hash and escalation step.
+KEY = "rail-waitlist:korail:provider-admission:login:v1"
+QUERY_KEY = "rail-waitlist:korail:provider-admission:query:v1"
+# Legacy shared key, read only during the transition window so a hold written
+# before the split still defers both flows until it expires naturally.
+LEGACY_KEY = "rail-waitlist:korail:provider-admission:v1"
 # The last official credential submission lives under its own fixed key so the admission
 # hash keeps its closed three-field schema. Redis is the restart-surviving owner.
 LOGIN_SUBMISSION_KEY = "rail-waitlist:korail:login-submission:v1"
@@ -40,7 +49,9 @@ PROTECTION_ESCALATION_BASE_SECONDS = 21_600
 PROTECTION_ESCALATION_CAP_SECONDS = 86_400
 PROTECTION_ESCALATION_MAX_STEP = 3
 PROTECTION_ESCALATION_TTL_MS = 604_800_000
-PROTECTION_ESCALATION_KEY = "rail-waitlist:korail:protection-escalation:v1"
+PROTECTION_ESCALATION_KEY = "rail-waitlist:korail:protection-escalation:login:v1"
+QUERY_PROTECTION_ESCALATION_KEY = "rail-waitlist:korail:protection-escalation:query:v1"
+LEGACY_PROTECTION_ESCALATION_KEY = "rail-waitlist:korail:protection-escalation:v1"
 # Background login pacing extends the configured floor by a randomized 0-40% band so
 # submission spacing stops being a machine-regular heartbeat, which is itself macro
 # evidence for KORAIL's scoring. The floor itself is never shortened.
@@ -71,13 +82,17 @@ class ProviderCooldownDeferred(Exception):
 
 
 class ProviderCooldown(Protocol):
-    async def check(self) -> None: ...
+    async def check(self, flow: ProviderCooldownFlow = "login") -> None: ...
 
-    async def query_failed(self, duration_seconds: int = 300) -> None: ...
+    async def query_failed(
+        self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
+    ) -> None: ...
 
     async def login_failed(self, status: int | None, failure: str | None) -> None: ...
 
-    async def protection_detected(self, duration_seconds: int | None = None) -> None: ...
+    async def protection_detected(
+        self, duration_seconds: int | None = None, *, flow: ProviderCooldownFlow = "login"
+    ) -> None: ...
 
     async def authentication_succeeded(self) -> None: ...
 
@@ -151,41 +166,55 @@ class MemoryProviderCooldown:
         )
         self._jitter_ratio = _jitter_ratio_setting(login_submission_jitter_ratio)
         self._jitter_rng = jitter_rng
-        self._deadline = 0.0
-        self._reason: ProviderCooldownReason = "provider_unavailable"
+        # Each flow owns its deadline, reason, and escalation rung. Login
+        # failures count only against the login flow.
+        self._deadlines: dict[ProviderCooldownFlow, float] = {"login": 0.0, "query": 0.0}
+        self._reasons: dict[ProviderCooldownFlow, ProviderCooldownReason] = {
+            "login": "provider_unavailable",
+            "query": "provider_unavailable",
+        }
         self._login_failures = 0
-        self._protection_step = 0
-        self._last_protection_call_id: str | None = None
+        self._protection_steps: dict[ProviderCooldownFlow, int] = {"login": 0, "query": 0}
+        self._last_protection_call_ids: dict[ProviderCooldownFlow, str | None] = {
+            "login": None,
+            "query": None,
+        }
         self._last_login_submission: float | None = None
         self._login_submission_interval_multiplier = 1.0
         self._lock = asyncio.Lock()
 
-    def remaining(self) -> int:
-        return min(86400, max(0, math.ceil(self._deadline - self._clock())))
+    def remaining(self, flow: ProviderCooldownFlow = "login") -> int:
+        return min(86400, max(0, math.ceil(self._deadlines[flow] - self._clock())))
 
-    async def check(self) -> None:
+    async def check(self, flow: ProviderCooldownFlow = "login") -> None:
         async with self._lock:
-            remaining = self.remaining()
+            remaining = self.remaining(flow)
             if remaining:
-                raise ProviderCooldownDeferred(self._reason, remaining)
+                raise ProviderCooldownDeferred(self._reasons[flow], remaining)
 
-    async def _open(self, reason: ProviderCooldownReason, seconds: int) -> None:
+    async def _open(
+        self, flow: ProviderCooldownFlow, reason: ProviderCooldownReason, seconds: int
+    ) -> None:
         deadline = self._clock() + seconds
-        if deadline > self._deadline or (
-            deadline == self._deadline and reason == "provider_access_restricted"
+        if deadline > self._deadlines[flow] or (
+            deadline == self._deadlines[flow] and reason == "provider_access_restricted"
         ):
-            self._deadline, self._reason = deadline, reason
+            self._deadlines[flow], self._reasons[flow] = deadline, reason
 
-    async def query_failed(self, duration_seconds: int = 300) -> None:
+    async def query_failed(
+        self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
         async with self._lock:
-            await self._open("provider_unavailable", _duration(duration_seconds, 300))
+            await self._open(flow, "provider_unavailable", _duration(duration_seconds, 300))
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":
             return
         async with self._lock:
             self._login_failures = min(3, self._login_failures + 1)
-            await self._open("provider_unavailable", (300, 600, 900)[self._login_failures - 1])
+            await self._open(
+                "login", "provider_unavailable", (300, 600, 900)[self._login_failures - 1]
+            )
 
     def protection_duration(self, duration_seconds: int | None = None) -> int:
         """Resolve one protection hold from the configured default and the shared floor."""
@@ -195,12 +224,16 @@ class MemoryProviderCooldown:
         return _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS)
 
     def protection_hold_seconds(
-        self, duration_seconds: int | None = None, *, step: int | None = None
+        self,
+        duration_seconds: int | None = None,
+        *,
+        step: int | None = None,
+        flow: ProviderCooldownFlow = "login",
     ) -> int:
         """Resolve the escalating hold for the next (or a Redis-owned) protection step."""
 
         seconds = self.protection_duration(duration_seconds)
-        raw_step = self._protection_step + 1 if step is None else step
+        raw_step = self._protection_steps[flow] + 1 if step is None else step
         if type(raw_step) is not int or raw_step < 1:
             raise ValueError("invalid protection escalation step")
         resolved_step = min(raw_step, PROTECTION_ESCALATION_MAX_STEP)
@@ -210,23 +243,25 @@ class MemoryProviderCooldown:
         )
         return max(seconds, escalation)
 
-    async def _hold_protection(self, seconds: int, step: int) -> None:
+    async def _hold_protection(self, flow: ProviderCooldownFlow, seconds: int, step: int) -> None:
         async with self._lock:
-            self._protection_step = min(step, PROTECTION_ESCALATION_MAX_STEP)
-            await self._open("provider_access_restricted", seconds)
+            self._protection_steps[flow] = min(step, PROTECTION_ESCALATION_MAX_STEP)
+            await self._open(flow, "provider_access_restricted", seconds)
 
-    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+    async def protection_detected(
+        self, duration_seconds: int | None = None, *, flow: ProviderCooldownFlow = "login"
+    ) -> None:
         call_id = current_provider_call_id()
-        if call_id is not None and call_id == self._last_protection_call_id:
+        if call_id is not None and call_id == self._last_protection_call_ids[flow]:
             # One protection verdict reaches this owner from several call sites inside
             # one provider call. Only the first publish may advance the ladder; a
             # duplicate still merges its (possibly longer) configured floor.
-            step = max(1, self._protection_step)
+            step = max(1, self._protection_steps[flow])
         else:
-            self._last_protection_call_id = call_id
-            step = self._protection_step + 1
-        seconds = self.protection_hold_seconds(duration_seconds, step=step)
-        await self._hold_protection(seconds, step)
+            self._last_protection_call_ids[flow] = call_id
+            step = self._protection_steps[flow] + 1
+        seconds = self.protection_hold_seconds(duration_seconds, step=step, flow=flow)
+        await self._hold_protection(flow, seconds, step)
 
     async def authentication_succeeded(self) -> None:
         # Only fresh official authentication/probe evidence resets the login sequence
@@ -234,8 +269,8 @@ class MemoryProviderCooldown:
         # survives authentication success.
         async with self._lock:
             self._login_failures = 0
-            self._protection_step = 0
-            self._last_protection_call_id = None
+            self._protection_steps["login"] = 0
+            self._last_protection_call_ids["login"] = None
 
     @property
     def login_submission_interval_seconds(self) -> int:
@@ -285,11 +320,11 @@ class MemoryProviderCooldown:
         # next save starts from a clean admission hold, ladder rung, and submission
         # marker; only this in-memory view is cleared (production uses the Redis owner).
         async with self._lock:
-            self._deadline = 0.0
-            self._reason = "provider_unavailable"
+            self._deadlines = {"login": 0.0, "query": 0.0}
+            self._reasons = {"login": "provider_unavailable", "query": "provider_unavailable"}
             self._login_failures = 0
-            self._protection_step = 0
-            self._last_protection_call_id = None
+            self._protection_steps = {"login": 0, "query": 0}
+            self._last_protection_call_ids = {"login": None, "query": None}
             self._last_login_submission = None
             self._login_submission_interval_multiplier = 1.0
 
@@ -416,29 +451,37 @@ class RedisProviderCooldown:
             jitter_rng=jitter_rng,
         )
         self._store_failed = False
-        self._last_protection_call_id: str | None = None
+        self._last_protection_call_ids: dict[ProviderCooldownFlow, str | None] = {
+            "login": None,
+            "query": None,
+        }
         # The last rung this process resolved for the protection ladder. It is written
         # only under self._lock together with the fallback sync in protection_detected,
         # so it always equals the rung the latest non-duplicate publish resolved (and
         # the Redis rung whenever the bump succeeded). Duplicate publishes read this
         # value instead of the fallback so a reset fallback can never degrade an
         # escalated 12h/24h hold back to the 6h floor (review r2 of t_cedde08c).
-        self._protection_step = 0
+        self._protection_steps: dict[ProviderCooldownFlow, int] = {"login": 0, "query": 0}
         self._lock = asyncio.Lock()
 
     async def _command(
-        self, operation: str, seconds: int = 0
+        self,
+        operation: str,
+        seconds: int = 0,
+        *,
+        flow: ProviderCooldownFlow | Literal["legacy"] = "login",
     ) -> tuple[ProviderCooldownReason, int, int]:
+        key = {"login": KEY, "query": QUERY_KEY, "legacy": LEGACY_KEY}[flow]
         row: object = await asyncio.wait_for(
             self._redis.execute_command(
                 "EVAL",
                 _SCRIPT,
                 1,
-                KEY,
+                key,
                 operation,
                 str(seconds),
                 str(self._fallback._login_failures),
-                self._fallback._reason,
+                self._fallback._reasons["login"],
             ),
             timeout=3,
         )
@@ -460,37 +503,47 @@ class RedisProviderCooldown:
         )
         return closed_reason, row[1], row[2]
 
-    async def check(self) -> None:
+    async def check(self, flow: ProviderCooldownFlow = "login") -> None:
         async with self._lock:
             try:
                 if self._store_failed:
                     # Merge a known minimum; never repeat the ambiguous login
                     # increment. Admission waits until this write is confirmed.
-                    await self._command("merge", self._fallback.remaining())
-                reason, remaining, count = await self._command("read")
+                    await self._command("merge", self._fallback.remaining(flow), flow=flow)
+                reason, remaining, count = await self._command("read", flow=flow)
+                if not remaining:
+                    # A hold written before the split lives on the legacy shared
+                    # key. It still defers both flows until it expires naturally.
+                    legacy_reason, legacy_remaining, _ = await self._command("read", flow="legacy")
+                    if legacy_remaining:
+                        reason, remaining, count = legacy_reason, legacy_remaining, count
             except Exception:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
                 raise ProviderCooldownDeferred(
-                    "cooldown_store_unavailable", max(60, self._fallback.remaining())
+                    "cooldown_store_unavailable", max(60, self._fallback.remaining(flow))
                 ) from None
             self._store_failed = False
             self._fallback._login_failures = count
             if remaining:
                 raise ProviderCooldownDeferred(reason, remaining)
 
-    async def _observe(self, operation: str, seconds: int = 0) -> None:
+    async def _observe(
+        self, operation: str, seconds: int = 0, *, flow: ProviderCooldownFlow = "login"
+    ) -> None:
         try:
-            _, _, count = await self._command(operation, seconds)
+            _, _, count = await self._command(operation, seconds, flow=flow)
             self._fallback._login_failures = count
         except Exception:  # noqa: BLE001 -- retain the provider verdict; block the next admission.
             # Preserve the real provider failure at the caller. Storage uncertainty
             # prevents the *next* admission; it is not a fabricated skipped request.
             self._store_failed = True
 
-    async def query_failed(self, duration_seconds: int = 300) -> None:
+    async def query_failed(
+        self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
         seconds = _duration(duration_seconds, 300)
         async with self._lock:
-            await self._fallback.query_failed(seconds)
-            await self._observe("query", seconds)
+            await self._fallback.query_failed(seconds, flow=flow)
+            await self._observe("query", seconds, flow=flow)
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":
@@ -499,12 +552,14 @@ class RedisProviderCooldown:
             await self._fallback.login_failed(status, failure)
             await self._observe("login")
 
-    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+    async def protection_detected(
+        self, duration_seconds: int | None = None, *, flow: ProviderCooldownFlow = "login"
+    ) -> None:
         # The escalation step lives in Redis so every owner process and an adapter
         # restart continue the same ladder. A storage error falls back to this
         # process's local ladder; it never shortens the hold below the base step.
         call_id = current_provider_call_id()
-        duplicate = call_id is not None and call_id == self._last_protection_call_id
+        duplicate = call_id is not None and call_id == self._last_protection_call_ids[flow]
         step: int | None = None
         if not duplicate:
             try:
@@ -513,7 +568,9 @@ class RedisProviderCooldown:
                         "EVAL",
                         _PROTECTION_ESCALATION_SCRIPT,
                         1,
-                        PROTECTION_ESCALATION_KEY,
+                        PROTECTION_ESCALATION_KEY
+                        if flow == "login"
+                        else QUERY_PROTECTION_ESCALATION_KEY,
                         "bump",
                     ),
                     timeout=3,
@@ -538,25 +595,27 @@ class RedisProviderCooldown:
                 # The instance rung is the exact rung this provider call's first
                 # publish resolved; a duplicate never re-reads a reset fallback and
                 # never degrades an escalated 12h/24h hold back to the 6h floor.
-                resolved_step = max(1, self._protection_step)
+                resolved_step = max(1, self._protection_steps[flow])
             else:
-                self._last_protection_call_id = call_id
+                self._last_protection_call_ids[flow] = call_id
                 resolved_step = (
-                    min(self._protection_step + 1, PROTECTION_ESCALATION_MAX_STEP)
+                    min(self._protection_steps[flow] + 1, PROTECTION_ESCALATION_MAX_STEP)
                     if step is None
                     else step
                 )
-            self._protection_step = resolved_step
-            seconds = self._fallback.protection_hold_seconds(duration_seconds, step=resolved_step)
-            await self._fallback._hold_protection(seconds, resolved_step)
-            await self._observe("protection", seconds)
+            self._protection_steps[flow] = resolved_step
+            seconds = self._fallback.protection_hold_seconds(
+                duration_seconds, step=resolved_step, flow=flow
+            )
+            await self._fallback._hold_protection(flow, seconds, resolved_step)
+            await self._observe("protection", seconds, flow=flow)
 
     async def authentication_succeeded(self) -> None:
         async with self._lock:
             await self._fallback.authentication_succeeded()
-            self._last_protection_call_id = None
-            self._protection_step = 0
-            await self._observe("authenticated")
+            self._last_protection_call_ids["login"] = None
+            self._protection_steps["login"] = 0
+            await self._observe("authenticated", flow="login")
             try:
                 await asyncio.wait_for(
                     self._redis.execute_command(
@@ -630,14 +689,21 @@ class RedisProviderCooldown:
             await self._fallback.reset_account_gates()
             deleted: object = await asyncio.wait_for(
                 self._redis.execute_command(
-                    "DEL", KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY
+                    "DEL",
+                    KEY,
+                    QUERY_KEY,
+                    LEGACY_KEY,
+                    LOGIN_SUBMISSION_KEY,
+                    PROTECTION_ESCALATION_KEY,
+                    QUERY_PROTECTION_ESCALATION_KEY,
+                    LEGACY_PROTECTION_ESCALATION_KEY,
                 ),
                 timeout=3,
             )
             if type(deleted) is not int or deleted < 0:
                 raise ValueError("invalid provider gate reset")
-            self._last_protection_call_id = None
-            self._protection_step = 0
+            self._last_protection_call_ids = {"login": None, "query": None}
+            self._protection_steps = {"login": 0, "query": 0}
 
     async def close(self) -> None:
         if self._owns_client:

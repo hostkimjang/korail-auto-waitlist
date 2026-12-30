@@ -103,7 +103,7 @@ class KorailBrowserQueryRuntime:
         if self._shared_provider_cooldown is None:
             return
         try:
-            await self._shared_provider_cooldown.check()
+            await self._shared_provider_cooldown.check("query")
         except ProviderCooldownDeferred as error:
             raise _ProviderCooldown(
                 "provider_access_restricted"
@@ -427,7 +427,7 @@ class KorailBrowserQueryRuntime:
         shared_retry = 0
         if self._shared_provider_cooldown is not None:
             try:
-                await self._shared_provider_cooldown.check()
+                await self._shared_provider_cooldown.check("query")
             except ProviderCooldownDeferred as error:
                 shared_retry = error.retry_after_seconds
         outage, cooldown = await asyncio.gather(

@@ -48,7 +48,7 @@ async def test_shared_hold_rechecked_after_auth_lock_without_session_mutation(op
     await client._session_lock.acquire()
     task = asyncio.create_task(getattr(client, operation)(_credential()))
     await asyncio.sleep(0)
-    await hold.query_failed()
+    await hold.login_failed(500, "http_error")
     client._session_lock.release()
     with pytest.raises(ProviderCooldownDeferred):
         await task

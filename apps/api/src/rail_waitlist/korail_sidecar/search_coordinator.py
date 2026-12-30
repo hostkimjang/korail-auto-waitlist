@@ -162,7 +162,7 @@ class KorailBrowserAutomation:
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise BrowserSourceUnavailable("caller_deadline")
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("query")
         key = request.cache_key()
         now = self._monotonic()
         request_id = current_request_id() or new_log_id()
@@ -392,7 +392,7 @@ class KorailBrowserAutomation:
                 async with asyncio.timeout(remaining):
                     async with self._browser_gate:
                         if self._provider_cooldown is not None:
-                            await self._provider_cooldown.check()
+                            await self._provider_cooldown.check("query")
                         queued_cooldown = await self._active_provider_cooldown()
                         if queued_cooldown is not None:
                             now = self._monotonic()
@@ -669,7 +669,7 @@ class KorailBrowserAutomation:
         # 개정). 장애(outage) 홀드만 공유 게이트를 계속 사용한다 — 로그인 실패
         # 페이싱과 쿼터 백오프가 함께 의존하는 유일한 공유 신호이기 때문이다.
         if self._provider_cooldown is not None and provider_unavailable_trigger is not None:
-            await self._provider_cooldown.query_failed(seconds)
+            await self._provider_cooldown.query_failed(seconds, flow="query")
         async with self._state_lock:
             candidate = _Cooldown(
                 reason,

@@ -81,7 +81,7 @@ async def test_reservation_auth_lock_rechecks_hold_without_click_or_generation_c
     await client._session_lock.acquire()
     task = asyncio.create_task(client.reserve_once(reservation_request()))
     await asyncio.sleep(0)
-    await hold.query_failed()
+    await hold.login_failed(500, "http_error")
     client._session_lock.release()
     with pytest.raises(ProviderCooldownDeferred):
         await task

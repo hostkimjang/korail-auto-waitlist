@@ -64,14 +64,13 @@ def memory_provider_cooldown_factory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_login_hold_preempts_query_cache_without_query_failure_budget() -> None:
+async def test_login_hold_does_not_preempt_query_cache() -> None:
     hold = MemoryProviderCooldown()
     client = FakeClient()
     automation = KorailBrowserAutomation(client, cache_ttl_seconds=60, provider_cooldown=hold)
     await automation.search(request())
     await hold.login_failed(500, "http_error")
-    with pytest.raises(ProviderCooldownDeferred):
-        await automation.search(request())
+    assert await automation.search(request()) == result()
     assert client.calls == 1
     assert automation._failure_counts == {}
 
@@ -84,7 +83,7 @@ async def test_query_gate_rechecks_shared_hold_opened_while_waiting() -> None:
     await automation._browser_gate.acquire()
     task = asyncio.create_task(automation.search(request()))
     await asyncio.sleep(0)
-    await hold.login_failed(500, "http_error")
+    await hold.query_failed()
     automation._browser_gate.release()
     with pytest.raises(ProviderCooldownDeferred):
         await task
@@ -100,7 +99,7 @@ async def test_query_provider_error_publishes_shared_hold_for_authentication() -
     with pytest.raises(BrowserProviderUnavailable):
         await automation.search(request())
     with pytest.raises(ProviderCooldownDeferred) as caught:
-        await hold.check()
+        await hold.check("query")
     assert caught.value.reason == "provider_unavailable"
     assert client.calls == 1
 
@@ -1375,16 +1374,18 @@ class _RecordingProviderCooldown:
     def __init__(self) -> None:
         self.protection_durations: list[int | None] = []
 
-    async def check(self) -> None:
+    async def check(self, flow: str = "login") -> None:
         return None
 
-    async def query_failed(self, duration_seconds: int = 300) -> None:
+    async def query_failed(self, duration_seconds: int = 300, *, flow: str = "query") -> None:
         return None
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         return None
 
-    async def protection_detected(self, duration_seconds: int | None = None) -> None:
+    async def protection_detected(
+        self, duration_seconds: int | None = None, *, flow: str = "login"
+    ) -> None:
         self.protection_durations.append(duration_seconds)
 
     async def authentication_succeeded(self) -> None:

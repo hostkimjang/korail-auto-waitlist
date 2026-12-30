@@ -309,7 +309,10 @@ async def test_hold_during_submission_record_stops_dispatch(monkeypatch, purpose
             with pytest.raises(ProviderCooldownDeferred) as deferred:
                 await task
     assert (deferred.value.reason, deferred.value.retry_after_seconds) == (reason, seconds)
-    assert operations == ["read", "record", "read"]
+    # Each admission read probes the login key and then the legacy shared
+    # key, then the deferred re-read probes the login key alone: the second
+    # check already saw the injected hold and does not fall back.
+    assert operations == ["read", "read", "record", "read"]
     assert hold._fallback.login_submission_remaining() > 0
     assert not observation.submission_dispatched
     assert not observation.background_submission_started

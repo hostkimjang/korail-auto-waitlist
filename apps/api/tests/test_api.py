@@ -1417,7 +1417,7 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
 
     now = 100.0
     admission = MemoryProviderCooldown(clock=lambda: now)
-    await admission.protection_detected()
+    await admission.protection_detected(flow="query")
     app.state.korail_provider_cooldown = admission
     app.state.korail_browser_seat_source.enabled = True
     app.state.seat_status_cooldown_store = MemoryCooldownStore(lambda: now)
@@ -1456,7 +1456,7 @@ async def test_seat_status_uses_longest_hold_and_prefers_protection_on_tie(
     from rail_waitlist.seat_status_cooldown import MemoryCooldownStore
 
     admission = MemoryProviderCooldown(clock=lambda: 100.0)
-    await admission.protection_detected()
+    await admission.protection_detected(flow="query")
     legacy = MemoryCooldownStore(lambda: 100.0)
     await legacy.set("korail-browser-outage", "source_unavailable", legacy_seconds)
     app.state.korail_provider_cooldown = admission
@@ -1475,7 +1475,7 @@ async def test_seat_status_never_reports_ready_when_admission_denies_io(app, cli
     from rail_waitlist.seat_status_cooldown import MemoryCooldownStore
 
     class UnavailableAdmission:
-        async def check(self):
+        async def check(self, flow="login"):
             raise ProviderCooldownDeferred(reason, 60)
 
     app.state.korail_provider_cooldown = UnavailableAdmission()

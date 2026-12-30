@@ -300,7 +300,7 @@ def test_domain_cooldown_rejects_untyped_or_misclassified_metadata(changes) -> N
 async def test_main_login_skips_transport_under_shared_query_hold(method) -> None:
     transport = _LoginTransport()
     hold = MemoryProviderCooldown(clock=lambda: 1000)
-    await hold.query_failed()
+    await hold.login_failed(500, "http_error")
     result = await getattr(_source(transport, provider_cooldown=hold), method)(_credentials())
     assert result.failure_kind == "provider_cooldown"
     assert result.retry_after_seconds == 300

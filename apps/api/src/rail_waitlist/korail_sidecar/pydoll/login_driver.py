@@ -937,15 +937,6 @@ class PydollLoginDomDriver:
                 return True
             raise BrowserSourceUnavailable("manual_login_required")
         await self._diag_stack_stealth("in_place_pre_submit")
-        # Submit-time reading: wrapper, dpCnf/_dpon, and WebGL state as the
-        # click is dispatched. Install probe only, so it adds at most the
-        # synchronous budget and never gates the verdict.
-        await capture_dynpath_install_forensics(
-            self._execute_command,
-            event_logger=self._event_logger,
-            timeout_seconds=min(2.0, self._timeout_seconds),
-            include_env=False,
-        )
         if not await self._port._submit_login_form(credential):
             await self._observe_submission_failure()
             return False

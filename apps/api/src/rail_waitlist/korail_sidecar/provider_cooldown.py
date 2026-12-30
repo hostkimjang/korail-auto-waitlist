@@ -28,8 +28,10 @@ type ProviderCooldownFlow = Literal["login", "query"]
 # logins. Each flow keeps its own closed-schema hash and escalation step.
 KEY = "rail-waitlist:korail:provider-admission:login:v1"
 QUERY_KEY = "rail-waitlist:korail:provider-admission:query:v1"
-# Legacy shared key, read only during the transition window so a hold written
-# before the split still defers both flows until it expires naturally.
+# Legacy shared key, read only during the transition window and only for the
+# login flow. A hold written before the split may have come from a login
+# verdict, and seat queries must not inherit it: the split exists so a login
+# protection verdict does not defer queries.
 LEGACY_KEY = "rail-waitlist:korail:provider-admission:v1"
 # The last official credential submission lives under its own fixed key so the admission
 # hash keeps its closed three-field schema. Redis is the restart-surviving owner.
@@ -511,12 +513,14 @@ class RedisProviderCooldown:
                     # increment. Admission waits until this write is confirmed.
                     await self._command("merge", self._fallback.remaining(flow), flow=flow)
                 reason, remaining, count = await self._command("read", flow=flow)
-                if not remaining:
+                if not remaining and flow == "login":
                     # A hold written before the split lives on the legacy shared
-                    # key. It still defers both flows until it expires naturally.
+                    # key. Only the login flow inherits it; query admission never
+                    # reads the legacy key, so a pre-split login hold cannot defer
+                    # seat queries after the split.
                     legacy_reason, legacy_remaining, _ = await self._command("read", flow="legacy")
                     if legacy_remaining:
-                        reason, remaining, count = legacy_reason, legacy_remaining, count
+                        reason, remaining = legacy_reason, legacy_remaining
             except Exception:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
                 raise ProviderCooldownDeferred(
                     "cooldown_store_unavailable", max(60, self._fallback.remaining(flow))

@@ -235,6 +235,26 @@ async def test_new_redis_owner_reads_persisted_hold_and_login_sequence() -> None
     assert redis.operations == ["login", "read", "read", "login", "read"]
 
 
+async def test_legacy_shared_hold_defers_login_but_never_queries() -> None:
+    redis = _RedisFixture()
+    # Simulate a pre-split hold on the shared key, as written before the
+    # login/query split (the current production state at 1.5.32 rollout).
+    redis._admissions[LEGACY_KEY] = {
+        "deadline": redis.now + 21_600,
+        "reason": "provider_access_restricted",
+        "count": 0,
+    }
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check("login")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        21_600,
+    )
+    # The split exists so a login verdict does not defer seat queries; the
+    # legacy hold must not leak into the query flow.
+    await RedisProviderCooldown(redis).check("query")
+
+
 async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
     redis = _RedisFixture()
     await RedisProviderCooldown(redis, protection_seconds=120).protection_detected()

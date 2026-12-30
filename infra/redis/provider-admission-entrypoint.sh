@@ -10,7 +10,7 @@ if [ -n "${KORAIL_PROVIDER_COOLDOWN_REDIS_PASSWORD:-}" ]; then
     password_hash=$(printf '%s' "$KORAIL_PROVIDER_COOLDOWN_REDIS_PASSWORD" | sha256sum)
     password_hash=${password_hash%% *}
     # The login and query admission keys hold separate per-flow holds, and the legacy
-    # shared key is still read during the transition window. The login-submission key
+    # shared key is still read during the transition window, for the login flow only. The login-submission key
     # holds only the last official login submission time (no account data). The two
     # escalation keys hold the persisted per-flow protection steps; +del backs the
     # gate reset after an explicit account unlink. Missing grants here caused

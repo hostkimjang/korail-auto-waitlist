@@ -303,6 +303,7 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
 
+
 class _FakeUname:
     def __init__(self, sysname: str) -> None:
         self.sysname = sysname

@@ -22,6 +22,8 @@ class PydollScheduleCommitPort(Protocol):
 
     async def _read_control_state(self, element: Any) -> SearchControlState: ...
 
+    async def _humanized_click(self, element: Any) -> None: ...
+
 
 async def wait_for_schedule(
     port: PydollScheduleCommitPort,
@@ -73,7 +75,7 @@ async def click_hour_and_confirm(
     monotonic: Callable[[], float],
     sleep: Callable[[float], Awaitable[object]],
 ) -> bool:
-    await candidate.element.click()
+    await port._humanized_click(candidate.element)
     deadline = monotonic() + min(timeout_seconds(), 1)
     while monotonic() < deadline:
         state = await port._read_control_state(candidate.element)

@@ -469,7 +469,7 @@ test("여정 선택부터 만료 근거 1회 복구, 복수 좌석 즉시 등록
   await expect(page.locator(".watch-row").filter({ hasText: "특실 · 예약대기 가능" })).toHaveCount(1);
 });
 
-test("KORAIL 공식 조회 제한 결과는 두 좌석을 미확인으로 유지하고 재시도와 행동을 숨긴다", async ({ page }) => {
+async function openRestrictedResults(page: Page): Promise<void> {
   localApiState(page).korailRefreshResult = "provider_access_restricted";
 
   await page.getByRole("button", { name: "새 대기" }).first().click();
@@ -485,6 +485,54 @@ test("KORAIL 공식 조회 제한 결과는 두 좌석을 미확인으로 유지
     .toBeVisible();
   await page.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" }).click();
   await expect.poll(() => localApiState(page).refreshRequests).toBe(1);
+}
+
+test("코레일 앱 타이머만 종료한 뒤 직접 요청해야 좌석을 다시 조회한다", async ({ page }) => {
+  let resets = 0;
+  const revision = "a".repeat(32);
+  await page.route("**/api/v1/seat-status/status", (route) => json(route, [{
+    provider: "korail", source: "korail_browser",
+    ...(resets === 0 ? {
+      state: "cooldown", cause: "provider_access_restricted", cooldown_scope: "seat_query",
+      retry_after_seconds: 50, reset_revision: revision,
+    } : { state: "ready", cause: null, retry_after_seconds: null }),
+  }]));
+  await page.route("**/api/v1/seat-status/korail/reset-timer", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().postDataJSON()).toEqual({ revision });
+    resets += 1;
+    await route.fulfill({ status: 204 });
+  });
+  await openRestrictedResults(page);
+  const reset = page.getByRole("button", { name: "조회 타이머 리셋" });
+  const retry = page.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" });
+  await expect(reset).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await expect(reset).toHaveAccessibleDescription(/앱의 대기만 끝납니다/);
+  for (const { width, zoom } of [{ width: 1440, zoom: 1 }, { width: 320, zoom: 1 }, { width: 640, zoom: 2 }]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.evaluate((value) => { document.documentElement.style.zoom = String(value); }, zoom);
+    const box = await reset.boundingBox();
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await reset.focus();
+  await expect(reset).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(retry).toBeEnabled();
+  await expect(reset).toHaveCount(0);
+  expect(resets).toBe(1);
+  expect(localApiState(page).refreshRequests).toBe(1);
+  await expect(page.getByRole("article", { name: "KTX 001" }).getByRole("button")).toHaveCount(0);
+  localApiState(page).korailRefreshResult = "observed";
+  await retry.click();
+  await expect.poll(() => localApiState(page).refreshRequests).toBe(2);
+  await expect(page.getByRole("article", { name: "KTX 001" }).getByText("조회 제한")).toHaveCount(0);
+});
+
+test("KORAIL 공식 조회 제한 결과는 두 좌석을 미확인으로 유지하고 재시도와 행동을 숨긴다", async ({ page }) => {
+  await openRestrictedResults(page);
 
   const restricted = page.getByRole("article", { name: "KTX 001" });
   await expect(restricted.getByText("조회 제한", { exact: true })).toHaveCount(2);
@@ -497,6 +545,7 @@ test("KORAIL 공식 조회 제한 결과는 두 좌석을 미확인으로 유지
     "시간표는 볼 수 있지만 좌석이 확인될 때까지 예매와 대기 등록은 할 수 없습니다.",
   )).toBeVisible();
   await expect(page.getByText(/코레일 · 로그인·좌석 조회 공통 대기 · .* 종료 예상 \(한국 시간\)/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "조회 타이머 리셋" })).toHaveCount(0);
   const directLink = page.getByRole("link", { name: "코레일에서 직접 확인" });
   await expect(directLink).toHaveAttribute("href", "https://www.korail.com/ticket/search/general");
   await expect(directLink).toHaveAttribute("rel", "noopener noreferrer");

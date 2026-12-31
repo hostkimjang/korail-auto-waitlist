@@ -27,7 +27,7 @@ from ..browser_service_availability import (
     provider_unavailable_trigger_from_page,
 )
 from .page_contracts import PydollPageSnapshot
-from .search_response_protection import SEARCH_RESPONSE_MACRO_PROTECTION
+from .search_response_protection import SEARCH_RESPONSE_MACRO_PROTECTION, has_provider_wait_notice
 
 AUTOMATION_GENERIC_PROTECTION_TRIGGERS = BROWSER_GENERIC_PROTECTION_TRIGGERS
 GENERIC_PROTECTION_TRIGGERS = AUTOMATION_GENERIC_PROTECTION_TRIGGERS
@@ -120,7 +120,28 @@ def assert_pydoll_response_allowed(
             "business_response" if block.trigger == "business_server_error" else stage,
         )
     _log_protection_snapshot(snapshot, stage, block.trigger, event_logger=event_logger)
-    raise BrowserProtectionDetected(block.trigger, stage)
+    # The app chooses its own timer only for an untimed search response. Unknown
+    # pages, a queue, an additional protection notice or any HTTP failure stay closed.
+    app_timer_only = (
+        stage in {"direct_navigation", "wait_result", "expand_results"}
+        and block.trigger == "marker_macro_err1"
+        and (200, SEARCH_RESPONSE_MACRO_PROTECTION) in snapshot.network_responses
+        and all(
+            status < 400 and resource != "provider_wait"
+            for status, resource in snapshot.network_responses
+        )
+        and not any(
+            protection_trigger_from_text(text)
+            or has_unverified_provider_denial_notice(text)
+            or has_provider_wait_notice(text)
+            for text in (snapshot.body_text, *snapshot.protection_texts)
+        )
+        and provider_unavailable_trigger_from_page(
+            snapshot.url, snapshot.body_text, has_result_rows=bool(snapshot.rows)
+        )
+        is None
+    )
+    raise BrowserProtectionDetected(block.trigger, stage, app_timer_only=app_timer_only)
 
 
 def _log_protection_snapshot(

@@ -1431,15 +1431,40 @@ async def test_query_protection_verdict_does_not_publish_a_shared_hold() -> None
     assert cooldown.protection_durations == []
     # The verdict is persisted under the query flow only, with the coordinator's
     # own backoff interval, so an adapter restart cannot re-enter the query.
-    # The gate handler and the outer handler both publish the same verdict;
-    # the admission merge keeps the longer deadline, so a duplicate write is
-    # idempotent and both records carry the same ramp interval.
-    assert cooldown.query_restricted_durations == [60, 60]
+    # One verdict has one stable timer deadline, including after leaving the browser gate.
+    assert cooldown.query_restricted_durations == [60]
     # 프로세스 로컬 조회 쿨다운은 그대로 열린다: 창 안의 재시도는 브라우저
     # 두 번째 호출 없이 같은 제한으로 거절된다.
     with pytest.raises(BrowserProtectionDetected):
         await automation.search(request())
     assert client.calls == 1
+
+
+@pytest.mark.parametrize("eligible", [True, False])
+async def test_explicit_timer_reset_only_releases_its_local_query_mirror(eligible):
+    failure = BrowserProtectionDetected("marker_macro_err1", "wait_result", app_timer_only=eligible)
+    client = FakeClient(failure=failure)
+    cooldown = _RecordingProviderCooldown()
+    cooldown.query_restricted = AsyncMock(return_value=1234567890123)
+    cooldown.check = AsyncMock(return_value=None)
+    automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
+    with pytest.raises(BrowserProtectionDetected) as first:
+        await automation.search(request())
+    assert first.value.app_timer_deadline_ms == (1234567890123 if eligible else None)
+    # A missing Redis record alone must not unlock a still-active local timer.
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+    assert client.calls == 1
+    cooldown.check.return_value = "query_timer_reset"
+    client.failure = None
+    if eligible:
+        assert await automation.search(request()) == result()
+        assert client.calls == 2
+    else:
+        with pytest.raises(BrowserProtectionDetected):
+            await automation.search(request())
+        assert client.calls == 1
+    cooldown.query_restricted.assert_awaited_once_with(60, flow="query")
 
 
 @pytest.mark.asyncio

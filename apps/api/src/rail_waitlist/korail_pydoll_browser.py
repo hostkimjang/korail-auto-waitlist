@@ -1408,11 +1408,9 @@ class _PydollSession:
             return await self._snapshot()
 
     async def _drain_search_response_protection(self) -> None:
-        evidence = await self._search_response_protection.drain(
-            lambda command: self._tab._execute_command(command)
+        await self._search_response_protection.collect(
+            lambda command: self._tab._execute_command(command), self._network_responses
         )
-        if evidence is not None:
-            self._network_responses.setdefault(evidence, None)
 
     async def _snapshot(self) -> PydollPageSnapshot:
         await self._drain_search_response_protection()

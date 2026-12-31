@@ -123,18 +123,13 @@ try {
   }
   let verifierFailure = null;
   try {
-    await run(
-      "docker",
-      [
-        ...dockerArgs,
-        "exec",
-        "-T",
-        "api",
-        "python",
-        "/fullstack/assert_worker_state.py",
-      ],
-      { env: environment },
-    );
+    for (const verifier of ["assert_worker_state.py", "assert_query_timer.py"]) {
+      await run(
+        "docker",
+        [...dockerArgs, "exec", "-T", "api", "python", `/fullstack/${verifier}`],
+        { env: environment },
+      );
+    }
   } catch (error) {
     verifierFailure = error;
   }

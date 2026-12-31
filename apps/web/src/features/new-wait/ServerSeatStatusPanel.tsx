@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { ArrowsClockwise, CheckCircle, WarningCircle } from "@phosphor-icons/react";
 
@@ -20,6 +20,9 @@ const providerLabels = { KORAIL: "코레일", SRT: "SRT" };
 
 export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPanelProps) {
   const [retrying, setRetrying] = useState(false);
+  const resetHintId = useId();
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
   const content = panelContent(summary);
   const holds = useSeatQueryHolds(summary.restrictedProviders);
   const released = holds.filter((item) => item.ready).map((item) => item.provider);
@@ -27,6 +30,14 @@ export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPane
   const retryable = retryableProviders.length > 0;
   const allReleased = summary.state === "restricted" && holds.length > 0
     && released.length === holds.length;
+  const resetting = holds.some((item) => item.reset?.pending);
+  const korailReady = released.includes("KORAIL");
+
+  useEffect(() => {
+    if (resetting || !returnFocus.current) return;
+    returnFocus.current = false;
+    if (korailReady && document.activeElement === document.body) retryButton.current?.focus();
+  }, [korailReady, resetting]);
 
   const retry = async () => {
     if (retrying || !retryable) return;
@@ -49,8 +60,28 @@ export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPane
       </span>
       <div className="server-seat-status-copy">
         <strong>{allReleased ? "좌석 상태를 다시 조회할 수 있습니다" : content.title}</strong>
-        {holds.map(({ provider, message }) => (
-          <span className="seat-query-hold" key={provider}>{providerLabels[provider]} · {message}</span>
+        {holds.map(({ provider, message, reset }) => (
+          <div key={provider} className="seat-query-timer">
+            <span className="seat-query-hold">{providerLabels[provider]} · {message}</span>
+            {reset && (
+              <>
+                <button
+                  type="button"
+                  className="button button-outline compact"
+                  disabled={reset.pending || retrying}
+                  aria-busy={reset.pending}
+                  aria-describedby={resetHintId}
+                  onClick={(event) => {
+                    returnFocus.current = event.currentTarget === document.activeElement;
+                    reset.onReset();
+                  }}
+                >
+                  {reset.pending ? "종료 확인 중" : "조회 타이머 리셋"}
+                </button>
+                <span id={resetHintId}>앱의 대기만 끝납니다. 좌석은 직접 다시 조회해 주세요.</span>
+              </>
+            )}
+          </div>
         ))}
         <span>{content.description}</span>
       </div>
@@ -68,9 +99,10 @@ export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPane
           })}
           {retryable && (
             <button
+              ref={retryButton}
               type="button"
               className="button button-outline compact"
-              disabled={retrying}
+              disabled={retrying || resetting}
               aria-busy={retrying}
               onClick={() => void retry()}
             >

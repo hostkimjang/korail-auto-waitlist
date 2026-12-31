@@ -4,17 +4,56 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
+from uuid import uuid4
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from .korail_sidecar.provider_cooldown import QUERY_KEY
 from .timetable_management.schemas import SeatAvailabilityNotObservedReason
 
 KORAIL_BROWSER_COOLDOWN_KEY = "korail-browser"
 KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY = "korail-browser-outage"
 KORAIL_BROWSER_PROTECTION_STREAK_KEY = "korail-browser"
 SRT_COOLDOWN_KEY = "srt"
+_TIMER_KEY = "rail-waitlist:seat-status:app-timer:korail-browser"
+
+# Keep the ordinary cooldown value readable across an upgrade or rollback. The
+# short-lived companion is created only for an unambiguous, app-owned timer.
+_PUBLISH_QUERY_TIMER = """
+local previous = redis.call('PTTL', KEYS[1])
+local ttl = tonumber(ARGV[1]) * 1000
+if previous == -2 then
+  redis.call('SET', KEYS[1], 'provider_access_restricted', 'PX', ttl)
+  redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
+else
+  redis.call('DEL', KEYS[2])
+  if previous >= 0 and previous < ttl then redis.call('PEXPIRE', KEYS[1], ttl) end
+end
+"""
+
+# Read and reset use the same checks. No application process can swap in a new
+# timer, outage or provider deadline between the comparison and the two releases.
+_QUERY_TIMER = """
+if redis.call('EXISTS', KEYS[3]) ~= 0 then return false end
+local marker = redis.call('GET', KEYS[2])
+if not marker then return false end
+local revision, deadline = string.match(marker, '^([0-9a-f]+):(%d+)$')
+if not revision or #revision ~= 32 or not deadline then return false end
+if redis.call('GET', KEYS[1]) ~= 'provider_access_restricted'
+    or redis.call('PTTL', KEYS[1]) <= 0
+    or redis.call('PEXPIRETIME', KEYS[1]) ~= redis.call('PEXPIRETIME', KEYS[2])
+    or redis.call('HLEN', KEYS[4]) ~= 3
+    or redis.call('HGET', KEYS[4], 'reason') ~= 'provider_access_restricted'
+    or redis.call('HGET', KEYS[4], 'login_failures') ~= '0'
+    or redis.call('HGET', KEYS[4], 'expires_at_ms') ~= deadline then return false end
+if ARGV[1] == 'read' then return revision end
+if ARGV[1] ~= 'reset' or ARGV[2] ~= revision then return false end
+redis.call('HSET', KEYS[4], 'expires_at_ms', 0)
+redis.call('DEL', KEYS[1], KEYS[2])
+return revision
+"""
 
 
 @dataclass(frozen=True)
@@ -32,6 +71,17 @@ class CooldownStore(Protocol):
         reason: SeatAvailabilityNotObservedReason,
         duration_seconds: int,
     ) -> None: ...
+
+
+@runtime_checkable
+class QueryTimerStore(Protocol):
+    """Only stores with an atomic link to the browser's query hold can offer a reset."""
+
+    async def publish_query_timer(self, seconds: int, deadline_ms: int) -> None: ...
+
+    async def query_timer_revision(self) -> str | None: ...
+
+    async def reset_query_timer(self, revision: str) -> bool: ...
 
 
 class MemoryCooldownStore:
@@ -96,9 +146,54 @@ class RedisCooldownStore:
     ) -> None:
         await self._fallback.set(provider, reason, duration_seconds)
         try:
-            await self._redis.set(self._key(provider), reason, ex=duration_seconds, nx=False)
+            if provider == KORAIL_BROWSER_COOLDOWN_KEY:
+                async with self._redis.pipeline(transaction=True) as pipeline:
+                    pipeline.set(self._key(provider), reason, ex=duration_seconds)
+                    pipeline.delete(_TIMER_KEY)
+                    await pipeline.execute()
+            else:
+                await self._redis.set(self._key(provider), reason, ex=duration_seconds, nx=False)
         except RedisError:
             return
+
+    async def publish_query_timer(self, seconds: int, deadline_ms: int) -> None:
+        await self._fallback.set(KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", seconds)
+        try:
+            await self._redis.execute_command(
+                "EVAL",
+                _PUBLISH_QUERY_TIMER,
+                2,
+                self._key(KORAIL_BROWSER_COOLDOWN_KEY),
+                _TIMER_KEY,
+                seconds,
+                f"{uuid4().hex}:{deadline_ms}",
+            )
+        except RedisError:
+            # A timer that could not be linked still needs its full ordinary hold.
+            await self.set(KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", seconds)
+
+    async def _query_timer(self, operation: str, revision: str = "") -> str | None:
+        result = await self._redis.execute_command(
+            "EVAL",
+            _QUERY_TIMER,
+            4,
+            self._key(KORAIL_BROWSER_COOLDOWN_KEY),
+            _TIMER_KEY,
+            self._key(KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY),
+            QUERY_KEY,
+            operation,
+            revision,
+        )
+        return result if isinstance(result, str) else None
+
+    async def query_timer_revision(self) -> str | None:
+        try:
+            return await self._query_timer("read")
+        except RedisError:
+            return None
+
+    async def reset_query_timer(self, revision: str) -> bool:
+        return await self._query_timer("reset", revision) == revision
 
 
 class ProtectionStreakStore(Protocol):

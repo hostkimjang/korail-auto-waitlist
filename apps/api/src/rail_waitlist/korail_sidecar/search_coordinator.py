@@ -56,6 +56,7 @@ class _Cooldown:
     reason: AdapterErrorReason
     expires_at: float
     provider_unavailable_trigger: ProviderUnavailableTrigger | None = None
+    app_timer: bool = False
 
     def rejection(self, now: float) -> BrowserAdapterError:
         remaining = max(1, math.ceil(self.expires_at - now))
@@ -172,6 +173,17 @@ class KorailBrowserAutomation:
         self._consecutive_protection_failures = 0
         self._protection_streak_until = 0.0
 
+    async def _check_query_admission(self) -> None:
+        if self._provider_cooldown is None:
+            return
+        local = self._cooldown
+        action = await self._provider_cooldown.check("query")
+        if action == "query_timer_reset" and local is not None and local.app_timer:
+            async with self._state_lock:
+                # A newer verdict may have arrived during the Redis round trip.
+                if self._cooldown is local:
+                    self._cooldown = None
+
     async def check_background_login(self) -> None:
         """Refuse a new background login while KORAIL restricts seat queries.
 
@@ -248,8 +260,7 @@ class KorailBrowserAutomation:
             raise BrowserAdapterError("passenger_count_not_supported")
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise BrowserSourceUnavailable("caller_deadline")
-        if self._provider_cooldown is not None:
-            await self._provider_cooldown.check("query")
+        await self._check_query_admission()
         key = request.cache_key()
         now = self._monotonic()
         request_id = current_request_id() or new_log_id()
@@ -476,8 +487,7 @@ class KorailBrowserAutomation:
                     raise TimeoutError
                 async with asyncio.timeout(remaining):
                     async with self._browser_gate:
-                        if self._provider_cooldown is not None:
-                            await self._provider_cooldown.check("query")
+                        await self._check_query_admission()
                         queued_cooldown = await self._active_provider_cooldown()
                         if queued_cooldown is not None:
                             now = self._monotonic()
@@ -538,11 +548,10 @@ class KorailBrowserAutomation:
                             # 실패와 로그인 시도 중 보호 신호가 전담한다. 브라우저 게이트
                             # 가 풀리기 전에 프로세스 로컬 쿨다운을 먼저 열어, 제한 판정
                             # 직후 대기열의 후속 조회가 같은 창에 Chromium에 재진입하지
-                            # 못하게 한다(버스트 방지). 외부 핸들러의 동일 오픈은 멱등이다.
+                            # 못하게 한다. 같은 거절로 만료 시각을 두 번 쓰지 않는다.
                             if isinstance(error, BrowserProtectionDetected):
                                 # 거부 1건을 실제로 관측한 시점이므로 카운터를 여기서
-                                # 한 번만 올린다(t_935016a2 램프). 외부 핸들러는 올리지
-                                # 않고 같은 카운터로 대기 초수만 다시 계산한다(이중 증가 금지).
+                                # 한 번만 올린다(t_935016a2 램프).
                                 async with self._state_lock:
                                     now = self._monotonic()
                                     if now >= self._protection_streak_until:
@@ -558,9 +567,12 @@ class KorailBrowserAutomation:
                                         self._protection_cooldown_seconds,
                                         self._consecutive_protection_failures,
                                     )
-                                await self._open_cooldown(
+                                error.app_timer_deadline_ms = await self._open_cooldown(
                                     "provider_access_restricted",
                                     hold_seconds,
+                                    app_timer=(
+                                        error.app_timer_only and error.deferred_seconds is None
+                                    ),
                                 )
                             else:
                                 await self._open_cooldown(
@@ -648,18 +660,8 @@ class KorailBrowserAutomation:
         except BrowserProtectionDetected as error:
             if not query_started:
                 raise
-            # 게이트 핸들러가 이미 카운터를 올렸다. 여기서는 대기 초수만 다시
-            # 계산해 멱등 오픈과 로그의 cooldown_seconds가 램프 단계와 일치하게
-            # 한다(값이 현재 홀드보다 짧아져도 _open_cooldown은 더 늦은 만료를 유지한다).
-            async with self._state_lock:
-                hold_seconds = protection_backoff_seconds(
-                    self._protection_cooldown_seconds,
-                    self._consecutive_protection_failures,
-                )
-            await self._open_cooldown(
-                "provider_access_restricted",
-                hold_seconds,
-            )
+            # The browser gate already published this verdict. Reopening it here
+            # would change the revision between publication and delivery to the API.
             logger.warning(
                 "KORAIL 운영사 조회를 중단합니다 "
                 "event=provider_query_completed outcome=provider_access_restricted "
@@ -745,12 +747,9 @@ class KorailBrowserAutomation:
         seconds: int,
         *,
         provider_unavailable_trigger: ProviderUnavailableTrigger | None = None,
-    ) -> None:
-        # 조회 단계 제한(provider_access_restricted/rate_limited)은 프로세스 로컬
-        # 쿨다운만 연다. 공유 로그인 홀드·에스컬레이션 사다리 승격은 조회 경로가
-        # 아니라 로그인 제출 실패와 로그인 시도 중 보호 신호가 전담한다(12-19 정책
-        # 개정). 장애(outage) 홀드만 공유 게이트를 계속 사용한다 — 로그인 실패
-        # 페이싱과 쿼터 백오프가 함께 의존하는 유일한 공유 신호이기 때문이다.
+        app_timer: bool = False,
+    ) -> int | None:
+        deadline_ms = None
         if self._provider_cooldown is not None and provider_unavailable_trigger is not None:
             await self._provider_cooldown.query_failed(seconds, flow="query")
         elif reason == "provider_access_restricted" and self._provider_cooldown is not None:
@@ -759,15 +758,20 @@ class KorailBrowserAutomation:
             # 사유와 램프 초수를 기록한다. protection_detected를 쓰지 않는
             # 이유는 로그인 사다리(6h/12h/24h)를 조회가 물려받아서는 안
             # 되기 때문이다(12-19 정책).
-            await self._provider_cooldown.query_restricted(seconds, flow="query")
+            persisted = await self._provider_cooldown.query_restricted(seconds, flow="query")
+            if app_timer:
+                deadline_ms = persisted
         async with self._state_lock:
             candidate = _Cooldown(
                 reason,
                 self._monotonic() + seconds,
                 provider_unavailable_trigger,
+                app_timer=deadline_ms is not None,
             )
             if self._cooldown is None or candidate.expires_at > self._cooldown.expires_at:
                 self._cooldown = candidate
+                return deadline_ms
+            return None
 
     async def _active_provider_cooldown(self) -> _Cooldown | None:
         async with self._state_lock:

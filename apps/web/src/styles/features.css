@@ -2321,6 +2321,24 @@
   font-weight: 600;
 }
 
+.seat-query-timer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.seat-query-timer .button {
+  min-height: 44px;
+  white-space: normal;
+}
+
+.seat-query-timer > span:last-child:not(:first-child) {
+  flex-basis: 100%;
+}
+
 .server-seat-status-actions {
   display: grid;
   gap: 6px;

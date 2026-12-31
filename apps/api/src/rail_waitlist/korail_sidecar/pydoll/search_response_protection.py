@@ -19,6 +19,7 @@ import base64
 import binascii
 import json
 import math
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -28,9 +29,28 @@ SEARCH_RESPONSE_MACRO_PROTECTION = "business_macro_err1"
 _MACRO_ERROR_CODE = "macro_err1"
 _OFFICIAL_HOST = "www.korail.com"
 _BUSINESS_RESOURCE_TYPES = frozenset({"XHR", "Fetch"})
+_WAIT_NOTICE = re.compile(
+    r"retry[-_ ]?after|rate[-_ ]?limit|captcha|netfunnel|please\s+wait|try\s+again\s+(?:in|after)"
+    r"|\d\s*(?:seconds?|minutes?|hours?|초|분|시간)\s*(?:후|뒤|동안|간|later|$)"
+    r"|잠시\s*후|기다려|대기\s*시간|까지\s*(?:접속|이용|조회)\s*제한",
+    re.IGNORECASE,
+)
+
+
+def has_provider_wait_notice(text: str) -> bool:
+    """Only disqualify an existing rejection from a local reset, never classify a search."""
+    return _WAIT_NOTICE.search(text) is not None
+
+
+def _wait_header(name: object) -> bool:
+    key = str(name).lower().replace("-", "").replace("_", "")
+    return "retryafter" in key or "ratelimit" in key
+
 
 type CdpCommand = Callable[[dict[str, object]], Awaitable[object]]
-type _BodyVerdict = Literal["not_ready", "unreadable", "other_json", "macro_protection"]
+type _BodyVerdict = Literal[
+    "not_ready", "unreadable", "other_json", "macro_protection", "provider_wait"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +105,7 @@ class PydollSearchResponseProtectionObserver:
         self._observed = 0
         self._pending: dict[str, _Candidate] = {}
         self._evidence: tuple[int, str] | None = None
+        self._provider_wait = False
         self._draining = False
         self._completed_json = 0
         self._unreadable = 0
@@ -135,6 +156,7 @@ class PydollSearchResponseProtectionObserver:
         self._observed = 0
         self._pending.clear()
         self._evidence = None
+        self._provider_wait = False
         self._completed_json = 0
         self._unreadable = 0
         self._web_s_observed = 0
@@ -151,13 +173,24 @@ class PydollSearchResponseProtectionObserver:
         candidate = _official_business_candidate(event, self.MAX_BODY_BYTES)
         if candidate is None:
             return
-        request_id, status, is_web_s = candidate
+        request_id, status, is_web_s, provider_wait = candidate
+        self._provider_wait |= provider_wait
         if len(request_id) > self.MAX_REQUEST_ID_LENGTH or request_id in self._pending:
             return
         self._observed += 1
         if is_web_s:
             self._web_s_observed += 1
         self._pending[request_id] = _Candidate(status, is_web_s)
+
+    async def collect(
+        self, execute_command: CdpCommand, responses: dict[tuple[int, str], None]
+    ) -> None:
+        """Keep only the presence of a provider delay alongside the existing verdict."""
+        evidence = await self.drain(execute_command)
+        if evidence is not None:
+            responses.setdefault(evidence, None)
+            if self._provider_wait:
+                responses.setdefault((evidence[0], "provider_wait"), None)
 
     async def drain(self, execute_command: CdpCommand) -> tuple[int, str] | None:
         """Read a bounded number of pending bodies and return protection evidence once."""
@@ -221,7 +254,8 @@ class PydollSearchResponseProtectionObserver:
                 self._completed_json += 1
                 if candidate.is_web_s:
                     self._web_s_completed_json += 1
-                if verdict == "macro_protection":
+                if verdict in {"macro_protection", "provider_wait"}:
+                    self._provider_wait |= verdict == "provider_wait"
                     self._evidence = (candidate.status, SEARCH_RESPONSE_MACRO_PROTECTION)
                     self._pending.clear()
                     return self._evidence
@@ -237,7 +271,7 @@ class PydollSearchResponseProtectionObserver:
 
 def _official_business_candidate(
     event: object, max_body_bytes: int
-) -> tuple[str, int, bool] | None:
+) -> tuple[str, int, bool, bool] | None:
     if not isinstance(event, Mapping):
         return None
     params = event.get("params")
@@ -273,7 +307,9 @@ def _official_business_candidate(
     if not official or _declared_length(response.get("headers")) > max_body_bytes:
         return None
     is_web_s = parsed.path == "/web_s" or parsed.path.startswith("/web_s/")
-    return request_id, int(status_value), is_web_s
+    headers = response.get("headers")
+    provider_wait = not isinstance(headers, Mapping) or any(_wait_header(key) for key in headers)
+    return request_id, int(status_value), is_web_s, provider_wait
 
 
 def _declared_length(headers: object) -> int:
@@ -313,5 +349,28 @@ def _body_verdict(response: object, max_body_bytes: int) -> _BodyVerdict:
     except (UnicodeDecodeError, ValueError, RecursionError):
         return "unreadable"
     if isinstance(payload, Mapping) and payload.get("errCode") == _MACRO_ERROR_CODE:
+        # A nested or unfamiliar delay instruction cannot establish app ownership.
+        # Keep only this decision, never the provider's keys or messages.
+        for key, value in payload.items():
+            name = key.replace("_", "").replace("-", "").lower()
+            if (
+                isinstance(value, (dict, list))
+                or any(
+                    term in name
+                    for term in (
+                        "retry",
+                        "wait",
+                        "cooldown",
+                        "ratelimit",
+                        "delay",
+                        "until",
+                        "nextallowed",
+                        "captcha",
+                        "netfunnel",
+                    )
+                )
+                or (isinstance(value, str) and has_provider_wait_notice(value))
+            ):
+                return "provider_wait"
         return "macro_protection"
     return "other_json"

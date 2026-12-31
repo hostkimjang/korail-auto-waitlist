@@ -1,3 +1,4 @@
+import { request } from "./client";
 import {
   mapSeatStatusSources,
   type SeatStatusSource,
@@ -31,4 +32,12 @@ export async function fetchSeatStatusSources(signal?: AbortSignal): Promise<Seat
     throw new SeatStatusSourcesRequestError("좌석 조회 제공원 상태 응답 형식을 확인할 수 없습니다.", response.status);
   }
   return mapSeatStatusSources(payload);
+}
+
+export async function resetKorailQueryTimer(revision: string, signal: AbortSignal): Promise<void> {
+  await request("/seat-status/korail/reset-timer", {
+    method: "POST",
+    body: JSON.stringify({ revision }),
+    signal,
+  });
 }

@@ -170,10 +170,13 @@ class BrowserProtectionDetected(BrowserAdapterError):
         stage: str = "unspecified",
         *,
         deferred_seconds: int | None = None,
+        app_timer_only: bool = False,
     ) -> None:
         self.trigger = trigger
         self.stage = stage
         self.deferred_seconds = deferred_seconds
+        self.app_timer_only = app_timer_only
+        self.app_timer_deadline_ms: int | None = None
         super().__init__("provider_access_restricted")
 
 

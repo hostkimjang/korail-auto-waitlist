@@ -32,6 +32,7 @@ from ..seat_status_cooldown import (
     CooldownStore,
     MemoryProtectionStreakStore,
     ProtectionStreakStore,
+    QueryTimerStore,
 )
 from ..timetable_management.schemas import SeatAvailabilityNotObservedReason
 
@@ -446,7 +447,17 @@ class KorailBrowserQueryRuntime:
                     reason=error.reason,
                 )
             return
-        await cooldown_store().set(KORAIL_BROWSER_COOLDOWN_KEY, error.reason, duration)
+        store = cooldown_store()
+        if (
+            error.protection
+            and not error.rate_limited
+            and error.retry_after_seconds is None
+            and error.app_timer_deadline_ms is not None
+            and isinstance(store, QueryTimerStore)
+        ):
+            await store.publish_query_timer(duration, error.app_timer_deadline_ms)
+        else:
+            await store.set(KORAIL_BROWSER_COOLDOWN_KEY, error.reason, duration)
 
     async def drain_pending_calls(self) -> None:
         """Drain shielded searches before the owning transport is closed."""

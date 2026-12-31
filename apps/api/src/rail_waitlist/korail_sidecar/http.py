@@ -559,9 +559,12 @@ def create_adapter_app(
                             "Retry-After": str(min(error.deferred_seconds, 86_400)),
                         },
                     ) from None
+                detail: dict[str, str | int] = {"reason": error.reason}
+                if isinstance(error, BrowserProtectionDetected) and error.app_timer_deadline_ms:
+                    detail["app_timer_deadline_ms"] = error.app_timer_deadline_ms
                 raise HTTPException(
                     429 if isinstance(error, BrowserRateLimited) else 423,
-                    {"reason": error.reason},
+                    detail,
                     headers=response_headers,
                 ) from None
             except BrowserProviderUnavailable as error:

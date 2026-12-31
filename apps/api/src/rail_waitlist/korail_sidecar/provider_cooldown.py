@@ -8,7 +8,7 @@ import math
 import random
 import time
 from collections.abc import Awaitable, Callable
-from typing import Literal, Protocol
+from typing import Literal, Protocol, overload
 
 from ..provider_call_context import current_provider_call_id
 
@@ -84,7 +84,11 @@ class ProviderCooldownDeferred(Exception):
 
 
 class ProviderCooldown(Protocol):
-    async def check(self, flow: ProviderCooldownFlow = "login") -> None: ...
+    @overload
+    async def check(self, flow: Literal["login"] = "login") -> None: ...
+
+    @overload
+    async def check(self, flow: Literal["query"]) -> Literal["query_timer_reset"] | None: ...
 
     async def query_failed(
         self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
@@ -92,7 +96,9 @@ class ProviderCooldown(Protocol):
 
     async def query_restricted(
         self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
-    ) -> None: ...
+    ) -> int | None:
+        """Return the exact expiry only for a freshly persisted query timer."""
+        ...
 
     async def login_failed(self, status: int | None, failure: str | None) -> None: ...
 
@@ -375,6 +381,7 @@ if #fields > 0 then
 end
 local op = ARGV[1]
 local duration = tonumber(ARGV[2])
+local fresh_timer = op == 'query_restricted' and deadline <= now and count == 0
 if op == 'login' then
   count = math.min(3, math.max(count + 1, tonumber(ARGV[3])))
   duration = ({300, 600, 900})[count]
@@ -407,7 +414,14 @@ if op ~= 'read' then
   redis.call('HSET', KEYS[1], 'reason', reason, 'expires_at_ms', deadline, 'login_failures', count)
   redis.call('PEXPIRE', KEYS[1], 86400000)
 end
-return {reason, math.max(0, math.ceil((deadline - now) / 1000)), count}
+-- A reset keeps the closed hash with a zero deadline. A missing key, including
+-- after a store failure, must never be mistaken for an explicit release.
+local result = {reason, math.max(0, math.ceil((deadline - now) / 1000)), count}
+if fresh_timer then result[4] = deadline end
+if op == 'read' and deadline == 0 and reason == 'provider_access_restricted' and count == 0 then
+  result[4] = 0
+end
+return result
 """
 
 # Returns elapsed milliseconds since the recorded submission, or -1 when none is known.
@@ -475,7 +489,8 @@ class RedisProviderCooldown:
             login_submission_jitter_ratio=login_submission_jitter_ratio,
             jitter_rng=jitter_rng,
         )
-        self._store_failed = False
+        # A seat-status poll must not acknowledge an unpersisted login hold.
+        self._pending_merges: set[ProviderCooldownFlow] = set()
         self._last_protection_call_ids: dict[ProviderCooldownFlow, str | None] = {
             "login": None,
             "query": None,
@@ -495,7 +510,7 @@ class RedisProviderCooldown:
         seconds: int = 0,
         *,
         flow: ProviderCooldownFlow | Literal["legacy"] = "login",
-    ) -> tuple[ProviderCooldownReason, int, int]:
+    ) -> tuple[ProviderCooldownReason, int, int, int | None]:
         key = {"login": KEY, "query": QUERY_KEY, "legacy": LEGACY_KEY}[flow]
         row: object = await asyncio.wait_for(
             self._redis.execute_command(
@@ -505,13 +520,14 @@ class RedisProviderCooldown:
                 key,
                 operation,
                 str(seconds),
-                str(self._fallback._login_failures),
-                self._fallback._reasons["login"],
+                str(self._fallback._login_failures if flow == "login" else 0),
+                self._fallback._reasons["query" if flow == "query" else "login"],
             ),
             timeout=3,
         )
-        if type(row) is not list or len(row) != 3:
+        if type(row) is not list or len(row) not in (3, 4):
             raise ValueError("invalid provider cooldown record")
+        timer = row[3] if len(row) == 4 else None
         reason = row[0].decode("ascii") if type(row[0]) is bytes else row[0]
         if (
             reason not in {"provider_unavailable", "provider_access_restricted"}
@@ -519,6 +535,18 @@ class RedisProviderCooldown:
             or not 0 <= row[1] <= 86400
             or type(row[2]) is not int
             or not 0 <= row[2] <= 3
+            or (
+                len(row) == 4
+                and not (
+                    type(timer) is int
+                    and reason == "provider_access_restricted"
+                    and row[2] == 0
+                    and (
+                        (operation == "read" and row[1] == 0 and timer == 0)
+                        or (operation == "query_restricted" and row[1] > 0 and timer > 0)
+                    )
+                )
+            )
         ):
             raise ValueError("invalid provider cooldown record")
         closed_reason: ProviderCooldownReason = (
@@ -526,22 +554,32 @@ class RedisProviderCooldown:
             if reason == "provider_access_restricted"
             else "provider_unavailable"
         )
-        return closed_reason, row[1], row[2]
+        return closed_reason, row[1], row[2], timer
 
-    async def check(self, flow: ProviderCooldownFlow = "login") -> None:
+    @overload
+    async def check(self, flow: Literal["login"] = "login") -> None: ...
+
+    @overload
+    async def check(self, flow: Literal["query"]) -> Literal["query_timer_reset"] | None: ...
+
+    async def check(
+        self, flow: ProviderCooldownFlow = "login"
+    ) -> Literal["query_timer_reset"] | None:
         async with self._lock:
             try:
-                if self._store_failed:
+                if flow in self._pending_merges:
                     # Merge a known minimum; never repeat the ambiguous login
                     # increment. Admission waits until this write is confirmed.
                     await self._command("merge", self._fallback.remaining(flow), flow=flow)
-                reason, remaining, count = await self._command("read", flow=flow)
+                reason, remaining, count, timer = await self._command("read", flow=flow)
                 if not remaining and flow == "login":
                     # A hold written before the split lives on the legacy shared
                     # key. Only the login flow inherits it; query admission never
                     # reads the legacy key, so a pre-split login hold cannot defer
                     # seat queries after the split.
-                    legacy_reason, legacy_remaining, _ = await self._command("read", flow="legacy")
+                    legacy_reason, legacy_remaining, _, _ = await self._command(
+                        "read", flow="legacy"
+                    )
                     if legacy_remaining:
                         reason, remaining = legacy_reason, legacy_remaining
             except Exception as error:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
@@ -556,17 +594,24 @@ class RedisProviderCooldown:
                 raise ProviderCooldownDeferred(
                     "cooldown_store_unavailable", max(60, self._fallback.remaining(flow))
                 ) from None
-            self._store_failed = False
-            self._fallback._login_failures = count
+            self._pending_merges.discard(flow)
+            if flow == "login":
+                self._fallback._login_failures = count
             if remaining:
                 raise ProviderCooldownDeferred(reason, remaining)
+            if flow == "query" and timer == 0:
+                self._fallback._deadlines["query"] = 0.0
+                return "query_timer_reset"
+            return None
 
     async def _observe(
         self, operation: str, seconds: int = 0, *, flow: ProviderCooldownFlow = "login"
-    ) -> None:
+    ) -> int | None:
         try:
-            _, _, count = await self._command(operation, seconds, flow=flow)
-            self._fallback._login_failures = count
+            _, _, count, timer = await self._command(operation, seconds, flow=flow)
+            if flow == "login":
+                self._fallback._login_failures = count
+            return timer
         except Exception as error:  # noqa: BLE001 -- retain the provider verdict; block the next admission.
             # Preserve the real provider failure at the caller. Storage uncertainty
             # prevents the *next* admission; it is not a fabricated skipped request.
@@ -576,7 +621,8 @@ class RedisProviderCooldown:
                 operation,
                 type(error).__name__,
             )
-            self._store_failed = True
+            self._pending_merges.add(flow)
+            return None
 
     async def query_failed(
         self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
@@ -588,11 +634,11 @@ class RedisProviderCooldown:
 
     async def query_restricted(
         self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
-    ) -> None:
+    ) -> int | None:
         seconds = _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS)
         async with self._lock:
             await self._fallback.query_restricted(seconds, flow=flow)
-            await self._observe("query_restricted", seconds, flow=flow)
+            return await self._observe("query_restricted", seconds, flow=flow)
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":

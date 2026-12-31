@@ -82,6 +82,7 @@ class _AdapterFailure(RuntimeError):
         progress_stages: tuple[ReservationProgressStage, ...] = (),
         deadline_exceeded: bool = False,
         provider_deferred: bool = False,
+        app_timer_deadline_ms: int | None = None,
     ) -> None:
         self.reason = reason
         self.rate_limited = rate_limited
@@ -92,10 +93,31 @@ class _AdapterFailure(RuntimeError):
         self.progress_stages = progress_stages
         self.deadline_exceeded = deadline_exceeded
         self.provider_deferred = provider_deferred
+        self.app_timer_deadline_ms = app_timer_deadline_ms
         super().__init__(reason)
 
 
 class HttpBrowserAdapterTransport:
+    @staticmethod
+    def _app_timer_deadline(response: httpx2.Response) -> int | None:
+        """Only a first-party, untimed query rejection can identify an app timer."""
+        if response.status_code != 423 or "retry-after" in response.headers:
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if not isinstance(detail, dict):
+            return None
+        deadline = detail.get("app_timer_deadline_ms")
+        if type(deadline) is not int or not 0 < deadline < 10**14:
+            return None
+        expected = {"reason": "provider_access_restricted", "app_timer_deadline_ms": deadline}
+        if body != {"detail": expected}:
+            return None
+        return deadline
+
     @staticmethod
     def _deferred_response(response: httpx2.Response) -> ProviderCooldownDeferred | None:
         if response.status_code != 503:
@@ -335,7 +357,11 @@ class HttpBrowserAdapterTransport:
         if response.status_code == 429:
             raise _AdapterFailure("provider_access_restricted", rate_limited=True)
         if response.status_code in {403, 423}:
-            raise _AdapterFailure("provider_access_restricted", protection=True)
+            raise _AdapterFailure(
+                "provider_access_restricted",
+                protection=True,
+                app_timer_deadline_ms=self._app_timer_deadline(response),
+            )
         provider_retry_after: int | None = None
         raw_retry_after = (
             response.headers.get("retry-after") if response.status_code == 503 else None

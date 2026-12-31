@@ -596,6 +596,34 @@ async def test_failed_observation_write_preserves_real_failure_and_blocks_next_a
         await RedisProviderCooldown(redis).check()
 
 
+async def test_query_poll_cannot_consume_a_pending_login_hold_after_store_recovery() -> None:
+    redis = _RedisFixture()
+    hold = RedisProviderCooldown(redis)
+    redis.failed = True
+    await hold.login_failed(500, "http_error")
+    redis.failed = False
+    assert await hold.check("query") is None
+    assert redis.operations == ["login", "read"]
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check("login")
+    assert caught.value.retry_after_seconds >= 299
+    assert redis.count == 1
+
+
+async def test_login_check_cannot_consume_an_unpublished_query_restriction() -> None:
+    redis = _RedisFixture()
+    hold = RedisProviderCooldown(redis)
+    redis.failed = True
+    assert await hold.query_restricted(120) is None
+    redis.failed = False
+    await hold.check("login")
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check("query")
+    assert caught.value.reason == "provider_access_restricted"
+    assert caught.value.retry_after_seconds >= 119
+    assert redis.count == 0
+
+
 async def test_redis_client_close_preserves_borrowed_owner() -> None:
     redis = _RedisFixture()
     await RedisProviderCooldown(redis).close()

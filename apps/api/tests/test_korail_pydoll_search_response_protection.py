@@ -99,6 +99,48 @@ async def test_exact_macro_errcode_becomes_typed_protection_evidence(encoded: bo
     assert cdp.calls == ["req-1"]
 
 
+@pytest.mark.parametrize(
+    ("headers", "body", "extra", "notice", "eligible"),
+    [
+        ({}, MACRO_JSON, (), "", True),
+        ({"ReTrY-AfTeR": "90"}, MACRO_JSON, (), "", False),
+        ({"X-RateLimit-Reset": "90"}, MACRO_JSON, (), "", False),
+        ({"X-Retry-After-Ms": "90000"}, MACRO_JSON, (), "", False),
+        ({}, '{"errCode":"macro_err1","retryAfter":120}', (), "", False),
+        ({}, '{"errCode":"macro_err1","details":{"waitSeconds":45}}', (), "", False),
+        ({}, '{"errCode":"macro_err1","errMsg":"2분 후 다시 이용해 주세요"}', (), "", False),
+        ({}, '{"errCode":"macro_err1","errMsg":"Please wait 60 seconds."}', (), "", False),
+        ({}, '{"errCode":"macro_err1","errMsg":"CAPTCHA"}', (), "", False),
+        ({}, MACRO_JSON, (), "30초 뒤에 다시 시도하세요.", False),
+        ({}, MACRO_JSON, ((429, "fetch"),), "", False),
+        ({}, MACRO_JSON, ((403, "document"),), "", False),
+        ({}, MACRO_JSON, (), "CAPTCHA", False),
+        ({}, MACRO_JSON, (), "NetFunnel", False),
+    ],
+)
+async def test_only_an_untimed_search_response_marks_an_app_timer(
+    headers, body, extra, notice, eligible
+):
+    observer = armed_observer(response_event(headers=headers))
+    cdp = FakeCdp({"req-1": [body_reply(body)]})
+    responses = {}
+    await observer.collect(cdp, responses)
+    snapshot = PydollPageSnapshot(body_text=notice, rows=(), network_responses=(*responses, *extra))
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        assert_pydoll_response_allowed(snapshot, "wait_result", event_logger=logging.getLogger())
+    assert caught.value.app_timer_only is eligible
+    assert all(key not in str(responses) for key in headers)
+
+
+def test_other_browser_stages_never_offer_a_query_timer_reset() -> None:
+    snapshot = PydollPageSnapshot(
+        body_text="", rows=(), network_responses=((200, SEARCH_RESPONSE_MACRO_PROTECTION),)
+    )
+    with pytest.raises(BrowserProtectionDetected) as caught:
+        assert_pydoll_response_allowed(snapshot, "login", event_logger=logging.getLogger())
+    assert not caught.value.app_timer_only
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",

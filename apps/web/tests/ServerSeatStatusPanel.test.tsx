@@ -275,6 +275,7 @@ describe("ServerSeatStatusPanel", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    document.cookie = "rail_csrf=; Max-Age=0; Path=/";
   });
 
   it("shows retry only as a fallback for unresolved server results", async () => {
@@ -366,6 +367,95 @@ describe("ServerSeatStatusPanel", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("ends only the displayed app timer and waits for a separate manual seat request", async () => {
+    document.cookie = "rail_csrf=fixture; Path=/";
+    const user = userEvent.setup();
+    const revision = "a".repeat(32);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(statusResponse(45, "seat_query", revision))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(statusResponse(null));
+    vi.stubGlobal("fetch", fetch);
+    const onRetry = vi.fn().mockResolvedValue(undefined);
+    render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    const reset = await screen.findByRole("button", { name: "조회 타이머 리셋" });
+    reset.focus();
+    await user.keyboard("{Enter}");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/seat-status/status", "/api/v1/seat-status/korail/reset-timer", "/api/v1/seat-status/status",
+    ]);
+    const options = fetch.mock.calls[1]?.[1];
+    expect(options).toMatchObject({ method: "POST", credentials: "include", body: JSON.stringify({ revision }) });
+    expect(options.headers.get("X-CSRF-Token")).toBe("fixture");
+    expect(onRetry).not.toHaveBeenCalled();
+    const retry = screen.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" });
+    expect(document.activeElement).toBe(retry);
+    await user.click(retry);
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith(["KORAIL"]);
+  });
+
+  it("ignores a late poll, refuses duplicate resets and shows a newer hold after a conflict", async () => {
+    vi.useFakeTimers();
+    let finishPoll: ((response: Response) => void) | undefined;
+    let finishReset: ((response: Response) => void) | undefined;
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(statusResponse(2, "seat_query", "b".repeat(32)))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishPoll = resolve; }))
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishReset = resolve; }))
+      .mockResolvedValueOnce(statusResponse(300, "shared"));
+    vi.stubGlobal("fetch", fetch);
+    const onRetry = vi.fn();
+    render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    const reset = screen.getByRole("button", { name: "조회 타이머 리셋" });
+    await act(async () => { reset.click(); reset.click(); });
+    expect(screen.getByRole("button", { name: "종료 확인 중" }).hasAttribute("disabled")).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    await act(async () => finishReset?.(new Response(null, { status: 409 })));
+    await act(async () => finishPoll?.(statusResponse(null)));
+    expect(screen.getByText(/타이머 종료를 확인하지 못했습니다.*공통 대기/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("rechecks a timed-out reset once without repeating the mutation or the seat request", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(statusResponse(60, "seat_query", "a".repeat(32)))
+      .mockImplementationOnce((_url: string, options: RequestInit) => new Promise<Response>((_, reject) => {
+        options.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }))
+      .mockResolvedValueOnce(statusResponse(null));
+    vi.stubGlobal("fetch", fetch);
+    const onRetry = vi.fn();
+    render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(async () => screen.getByRole("button", { name: "조회 타이머 리셋" }).click());
+    expect(screen.getByRole("button", { name: "종료 확인 중" }).hasAttribute("disabled")).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/seat-status/status", "/api/v1/seat-status/korail/reset-timer", "/api/v1/seat-status/status",
+    ]);
+    expect(screen.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" })).toBeTruthy();
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
+  it("never assumes a reset succeeded when the server cannot confirm it", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(statusResponse(60, "seat_query", "c".repeat(32)))
+      .mockRejectedValueOnce(new Error("response lost"))
+      .mockRejectedValueOnce(new Error("unavailable"));
+    vi.stubGlobal("fetch", fetch);
+    const onRetry = vi.fn();
+    render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    await userEvent.click(await screen.findByRole("button", { name: "조회 타이머 리셋" }));
+    expect(screen.getByText(/타이머 종료를 확인하지 못했습니다/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(onRetry).not.toHaveBeenCalled();
+  });
+
   it("explains an elapsed departure window without offering a retry", () => {
     render(<ServerSeatStatusPanel
       summary={{
@@ -431,12 +521,12 @@ function restrictedSummary(provider = "KORAIL") {
   );
 }
 
-function statusResponse(seconds: number | null, scope?: string): Response {
+function statusResponse(seconds: number | null, scope?: string, revision?: string): Response {
   return new Response(JSON.stringify([{
     provider: "korail", source: "korail_browser",
     state: seconds === null ? "ready" : "cooldown",
     cause: seconds === null ? null : "provider_access_restricted",
-    retry_after_seconds: seconds, cooldown_scope: scope,
+    retry_after_seconds: seconds, cooldown_scope: scope, reset_revision: revision,
   }]));
 }
 

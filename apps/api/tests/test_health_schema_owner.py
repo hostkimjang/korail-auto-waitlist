@@ -237,8 +237,8 @@ def test_health_owner_move_does_not_change_openapi() -> None:
     }
     encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
 
-    assert len(schema["paths"]) == 40
-    assert len(schema["components"]["schemas"]) == 81
+    assert len(schema["paths"]) == 41
+    assert len(schema["components"]["schemas"]) == 82
     assert AutomaticReservationRetryFenceReason.__module__ == (
         "rail_waitlist.reservations.retry_fence_contracts"
     )
@@ -271,7 +271,7 @@ def test_health_owner_move_does_not_change_openapi() -> None:
         "application/json"
     ]["schema"] == {"$ref": "#/components/schemas/SearchProgress"}
     assert schema["paths"]["/api/v1/seat-status/status"]["get"]["description"] == (
-        "Expose every hold that prevents seat I/O, including authentication protection."
+        "Show the longest current seat hold and an optional app timer revision."
     )
     # 1.4.4 added only the backward-compatible StationCatalog.catalog_origin field.
     assert schema["components"]["schemas"]["StationCatalog"]["properties"]["catalog_origin"] == {
@@ -306,9 +306,14 @@ def test_health_owner_move_does_not_change_openapi() -> None:
         "anyOf": [{"type": "string", "enum": ["seat_query", "shared"]}, {"type": "null"}],
         "title": "Cooldown Scope",
     }
-    assert len(encoded) == 96200
+    # 1.5.36 adds a revision for app-owned seat timers and one authenticated mutation.
+    assert "reset_revision" not in source["required"]
+    assert source["properties"]["reset_revision"]["anyOf"][0]["pattern"] == "^[0-9a-f]{32}$"
+    reset = schema["paths"]["/api/v1/seat-status/korail/reset-timer"]["post"]
+    assert set(reset["responses"]) == {"204", "409", "422", "503"}
+    assert len(encoded) == 97653
     assert hashlib.sha256(encoded).hexdigest() == (
-        "99288bc01ce72a791ffc6e6f30491a8d7d148d469e6bcd9bc36a18987152a84a"
+        "60481f4ffff4bab54765f9b0eeb384af1de5de315a962fb0680dcc5766dab558"
     )
 
 

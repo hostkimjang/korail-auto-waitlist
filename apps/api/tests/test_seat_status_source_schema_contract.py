@@ -32,6 +32,7 @@ def test_seat_status_source_has_one_canonical_schema_object() -> None:
         "cause",
         "retry_after_seconds",
         "cooldown_scope",
+        "reset_revision",
     ]
 
 
@@ -63,8 +64,12 @@ def test_seat_status_source_json_and_openapi_contract_are_preserved() -> None:
     ]
     assert properties["retry_after_seconds"]["default"] is None
     assert properties["cooldown_scope"]["anyOf"][0]["enum"] == ["seat_query", "shared"]
+    assert properties["reset_revision"]["anyOf"][0]["pattern"] == "^[0-9a-f]{32}$"
 
     openapi = app.openapi()
+    reset = openapi["paths"]["/api/v1/seat-status/korail/reset-timer"]["post"]
+    assert "204" in reset["responses"]
+    assert openapi["components"]["schemas"]["ResetQueryTimer"]["additionalProperties"] is False
     component = openapi["components"]["schemas"]["SeatStatusSourceStatus"]
     response_schema = openapi["paths"]["/api/v1/seat-status/status"]["get"]["responses"]["200"][
         "content"

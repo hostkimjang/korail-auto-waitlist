@@ -382,6 +382,26 @@ describe("operations summary API contract", () => {
     });
   });
 
+  it("offers reset only for one unambiguous, revisioned Korail seat timer", () => {
+    const timer = {
+      provider: "korail", source: "korail_browser", state: "cooldown",
+      cause: "provider_access_restricted", retry_after_seconds: 37,
+      cooldown_scope: "seat_query", reset_revision: "a".repeat(32),
+    };
+    expect(mapSeatStatusSources([timer])[0]?.resetRevision).toBe(timer.reset_revision);
+    for (const other of [
+      { cooldown_scope: "shared" }, { cooldown_scope: null }, { cause: "source_unavailable" },
+      { provider: "srt", source: "srt_live" }, { reset_revision: "short" },
+      { reset_revision: 42 }, { reset_revision: "g".repeat(32) },
+    ]) {
+      expect(mapSeatStatusSources([{ ...timer, ...other }]).every((item) => !item.resetRevision)).toBe(true);
+    }
+    const ready = { ...timer, state: "ready", cause: null, retry_after_seconds: null, cooldown_scope: null };
+    expect(mapSeatStatusSources([ready])[0]?.state).toBe("unknown");
+    expect(mapSeatStatusSources([timer, timer])[0]?.state).toBe("unknown");
+    expect(mapSeatStatusSources([timer, ready])[0]?.state).toBe("unknown");
+  });
+
   it("does not infer a shared wait or accept a conflicting ready signal", () => {
     const [korail, srt] = mapSeatStatusSources([
       { provider: "korail", source: "korail_browser", state: "ready",

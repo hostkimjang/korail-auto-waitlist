@@ -18,7 +18,10 @@ ROUTE_CONTRACTS = (
     (official_snapshot_router, {("GET", "/api/v1/korail-browser-snapshot-revision")}),
     (provider_registry_router, {("GET", "/api/v1/providers")}),
     (station_catalog_router, {("GET", "/api/v1/stations")}),
-    (seat_status_operations_router, {("GET", "/api/v1/seat-status/status")}),
+    (
+        seat_status_operations_router,
+        {("GET", "/api/v1/seat-status/status"), ("POST", "/api/v1/seat-status/korail/reset-timer")},
+    ),
     (
         official_confirmation_router,
         {("POST", "/api/v1/seat-observations/official-page-confirmations")},
@@ -60,6 +63,7 @@ def test_remaining_feature_routers_keep_the_original_registration_order(app) -> 
         ("GET", "/api/v1/providers"),
         ("GET", "/api/v1/stations?provider=mock"),
         ("GET", "/api/v1/seat-status/status"),
+        ("POST", "/api/v1/seat-status/korail/reset-timer"),
         ("POST", "/api/v1/seat-observations/official-page-confirmations"),
         ("GET", "/api/v1/events"),
     ],

@@ -10,6 +10,7 @@ export interface SeatStatusSource {
   cause: SeatStatusSourceCause;
   retryAfterSeconds: number | null;
   cooldownScope?: "seat_query" | "shared";
+  resetRevision?: string;
 }
 
 const expectedSources: readonly Pick<SeatStatusSource, "provider" | "source">[] = [
@@ -48,7 +49,8 @@ function mapExpectedSource(
   }
 
   if (payload.state === "ready" && payload.cause === null && payload.retry_after_seconds === null
-    && (payload.cooldown_scope === undefined || payload.cooldown_scope === null)) {
+    && (payload.cooldown_scope === undefined || payload.cooldown_scope === null)
+    && (payload.reset_revision === undefined || payload.reset_revision === null)) {
     return { ...expected, state: "ready", cause: null, retryAfterSeconds: null };
   }
 
@@ -58,11 +60,15 @@ function mapExpectedSource(
   const retryAfter = retryAfterSeconds(payload.retry_after_seconds);
   if (payload.state === "cooldown" && cause !== null && retryAfter !== null) {
     const scope = payload.cooldown_scope;
+    const revision = payload.reset_revision;
     return {
       ...expected, state: "cooldown", cause, retryAfterSeconds: retryAfter,
       ...(scope === "seat_query" || (expected.provider === "korail" && scope === "shared")
         ? { cooldownScope: scope }
         : {}),
+      ...(expected.provider === "korail" && scope === "seat_query"
+        && cause === "provider_access_restricted" && typeof revision === "string"
+        && /^[0-9a-f]{32}$/.test(revision) ? { resetRevision: revision } : {}),
     };
   }
 
@@ -72,7 +78,7 @@ function mapExpectedSource(
 export function mapSeatStatusSources(payload: unknown): SeatStatusSource[] {
   const items = Array.isArray(payload) ? payload : [];
   return expectedSources.map((expected) => {
-    const matching = items.find((item) => isRecord(item) && isExpectedSource(item.provider, item.source, expected));
-    return mapExpectedSource(matching, expected);
+    const matching = items.filter((item) => isRecord(item) && isExpectedSource(item.provider, item.source, expected));
+    return matching.length === 1 ? mapExpectedSource(matching[0], expected) : unknownSource(expected);
   });
 }

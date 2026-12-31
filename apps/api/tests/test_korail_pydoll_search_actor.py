@@ -548,3 +548,43 @@ async def test_direct_navigation_search_captures_dynapath_evidence_around_naviga
         "expand",
         "exit",
     ]
+
+
+@pytest.mark.asyncio
+async def test_direct_navigation_protection_falls_back_to_ui_form_next_search() -> None:
+    session = _ReadOnlySession(_snapshot())
+    actor = PydollReadOnlySearchActor(
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=0,
+        session_reuse_max_searches=1,
+        station_identity_resolver=_FakeResolver(),
+        monotonic=lambda: 0,
+        cleanup=_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+        http_replay_client_factory=lambda *_args, **_kwargs: object(),
+        http_replay_route_cache_size=4,
+        event_logger=logging.getLogger(__name__),
+    )
+    # First search goes through the direct-navigation entry and is rejected.
+    from rail_waitlist.korail_sidecar.browser_contracts import BrowserProtectionDetected
+
+    class _ProtectedDirectSession(_ReadOnlySession):
+        async def navigate_fresh(self, _url: str) -> PydollPageSnapshot:
+            self.events.append("navigate_fresh")
+            raise BrowserProtectionDetected("marker_code_8003", "direct_navigation")
+
+    protected = _ProtectedDirectSession(_snapshot())
+    actor._session_factory = lambda *_: _SessionContext(protected)
+    with pytest.raises(BrowserProtectionDetected):
+        await actor.search(_request())
+    assert actor._direct_navigation_protected is True
+    # The next search must use the UI form path even though a resolver is present.
+    actor._session_factory = lambda *_: _SessionContext(session)
+    result = await actor.search(_request())
+    assert [train.train_number for train in result.trains] == ["43"]
+    assert "navigate_fresh" not in session.events
+    assert "submit" in session.events
+    assert result.official_search_url is None

@@ -1775,6 +1775,13 @@ Redis 대기와 작업자의 `observation_group_deferred`를 함께 보세요. �
 재시도할 수 있음을 알립니다. 실제 재시점은 작업자 주기와 기존 보호 대기에 따릅니다. 이 기록을
 운영사의 새 로그인 거절로 집계하지 않습니다.
 
+1.5.34부터 좌석 조회 대기 중에도 자동 로그인 확인은 평소 주기대로 실행됩니다. 로그인이 유지되고 있으면 어댑터에
+`KORAIL login prewarm completed outcome=authenticated submission_dispatched=false`가 남습니다. 로그인이 풀려 있으면 새 로그인을
+제출하지 않고 `KORAIL login submission deferred reason=provider_access_restricted retry_after_seconds=<n>`을 남깁니다.
+제출은 좌석 대기가 끝난 뒤의 확인에서 합니다. 1.5.27부터 1.5.33까지는 좌석 대기 중 확인 자체가 멈춰 설정에
+`세션 재확인 필요`가 표시될 수 있습니다. 이 문구만으로 로그인이 풀렸다고 판단하지 말고 다음 확인 결과를 보세요. 결제 상태를
+확인하는 예약 목록 읽기도 1.5.34부터 좌석 대기 중에 계속합니다.
+
 조회 단계
 제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을
 열지 않는다(12-19 개정, t_3d9c9b56 — '인증·조회·예약의 공통 대기' 단락의 개정 경계 참조). 두

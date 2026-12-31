@@ -3,6 +3,7 @@ import asyncio
 import inspect
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import admit_login_submission
 from rail_waitlist.provider_call_context import (
     REQUEST_ID_HEADER,
     REQUEST_TIMEOUT_MS_HEADER,
@@ -842,6 +844,20 @@ class LoginAckReservationClient:
         return True
 
 
+class SignedOutClient(LoginAckReservationClient):
+    """The official check finds no session, so the prewarm would submit credentials."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.submitted = 0
+
+    async def prewarm_credentials(self, credential: object) -> bool:
+        await super().prewarm_credentials(credential)
+        await admit_login_submission()
+        self.submitted += 1
+        return True
+
+
 async def test_protection_during_browser_cleanup_stops_overlapping_background_login() -> None:
     closing = asyncio.Event()
     checking_login = asyncio.Event()
@@ -855,11 +871,18 @@ async def test_protection_during_browser_cleanup_stops_overlapping_background_lo
             raise BrowserProtectionDetected("marker_macro_err1", "expand_results")
 
     class Coordinator(canonical_http.KorailBrowserAutomation):
-        async def check_prewarm(self) -> None:
+        async def run_prewarm(
+            self,
+            prewarm: Callable[[], Awaitable[bool]],
+            *,
+            submission_hold_seconds: int | None = None,
+        ) -> bool:
             checking_login.set()
-            await super().check_prewarm()
+            return await super().run_prewarm(
+                prewarm, submission_hold_seconds=submission_hold_seconds
+            )
 
-    login = LoginAckReservationClient()
+    login = SignedOutClient()
     automation = Coordinator(ClosingBrowser(), monotonic=lambda: 100.0)
     app = compatibility_service.create_adapter_app(
         automation=automation,
@@ -885,19 +908,19 @@ async def test_protection_during_browser_cleanup_stops_overlapping_background_lo
             await closing.wait()
             check = await client.post("/v1/prewarm-login", json=login_verify_payload())
         assert query.result().status_code == 423
-        assert login.prewarmed == []
+        assert (len(login.prewarmed), login.submitted) == (1, 0)
         assert check.json()["cooldown_reason"] == "provider_access_restricted"
         assert check.headers["Retry-After"] == "60"
         assert automation._consecutive_protection_failures == 1
 
 
-def test_sidecar_defers_prewarm_before_redis_publication_and_resumes_after_expiry() -> None:
+def test_sidecar_checks_the_session_but_postpones_login_until_the_seat_pause_ends() -> None:
     class RestrictedClient:
         async def search(self, request: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
             raise BrowserProtectionDetected("marker_code_8003", "wait_result")
 
     now = 100.0
-    reservation_client = LoginAckReservationClient()
+    reservation_client = SignedOutClient()
     app = compatibility_service.create_adapter_app(
         automation=canonical_http.KorailBrowserAutomation(
             RestrictedClient(), monotonic=lambda: now
@@ -920,11 +943,19 @@ def test_sidecar_defers_prewarm_before_redis_publication_and_resumes_after_expir
             "cooldown_reason": "provider_access_restricted",
             "retry_after_seconds": 50,
         }
-        assert reservation_client.prewarmed == []
+        assert (len(reservation_client.prewarmed), reservation_client.submitted) == (1, 0)
+        # The main API may hold seat queries longer than this process remembers.
+        longer = client.post(
+            "/v1/prewarm-login",
+            json={**login_verify_payload(), "submission_hold_seconds": 900},
+            headers=auth,
+        )
+        assert longer.json()["retry_after_seconds"] == 900
+        assert reservation_client.submitted == 0
         now = 160.0
         resumed = client.post("/v1/prewarm-login", json=login_verify_payload(), headers=auth)
         assert resumed.json()["outcome"] == "authenticated"
-        assert len(reservation_client.prewarmed) == 1
+        assert reservation_client.submitted == 1
 
 
 def test_login_handlers_bind_echo_and_log_the_sidecar_request_id(

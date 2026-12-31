@@ -230,8 +230,12 @@ class KorailBrowserSeatSource:
         if not self.enabled:
             return self._project_login_verification_failure("failed")
         try:
-            await self._query_runtime.check_prewarm(self._cooldown_store)
-            request = self._build_login_verify_request(credentials)
+            submission_hold = await self._query_runtime.prewarm_submission_hold(
+                self._cooldown_store
+            )
+            request = self._build_login_verify_request(
+                credentials, submission_hold_seconds=submission_hold
+            )
         except _client_owner.ProviderCooldownDeferred as error:
             return self._project_login_verification_result(
                 KorailLoginVerifyResult(

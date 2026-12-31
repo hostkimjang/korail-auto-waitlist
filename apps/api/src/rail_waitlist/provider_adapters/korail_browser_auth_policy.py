@@ -22,7 +22,11 @@ __all__ = (
 )
 
 
-def build_login_verify_request(credentials: ProviderCredentials) -> KorailLoginVerifyRequest:
+def build_login_verify_request(
+    credentials: ProviderCredentials,
+    *,
+    submission_hold_seconds: int | None = None,
+) -> KorailLoginVerifyRequest:
     """Build the redacted sidecar credential contract for one login attempt."""
     return KorailLoginVerifyRequest(
         credential=KorailCredentialRequest(
@@ -30,7 +34,8 @@ def build_login_verify_request(credentials: ProviderCredentials) -> KorailLoginV
             login_id=SecretStr(credentials.login_id),
             password=SecretStr(credentials.password),
             version=str(credentials.credential_version),
-        )
+        ),
+        submission_hold_seconds=submission_hold_seconds,
     )
 
 

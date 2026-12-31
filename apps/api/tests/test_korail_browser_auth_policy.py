@@ -309,7 +309,7 @@ async def test_main_login_skips_transport_under_shared_query_hold(method) -> Non
     assert transport.calls == []
 
 
-async def test_automatic_login_respects_seat_pause_without_escalating_account() -> None:
+async def test_session_check_continues_during_a_seat_pause_without_a_new_login() -> None:
     now = 1000.0
     transport = _LoginTransport()
     admission = MemoryProviderCooldown(clock=lambda: now)
@@ -319,26 +319,26 @@ async def test_automatic_login_respects_seat_pause_without_escalating_account() 
     await seat_hold.set(KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", 6000)
     now += 2180
 
-    deferred = await source.prewarm_login(_credentials())
-
-    assert deferred.failure_kind == "provider_cooldown"
-    assert deferred.cooldown_reason == "provider_access_restricted"
-    assert deferred.retry_after_seconds == 3820
-    assert transport.calls == []
+    # The check itself runs. The adapter is told how long a new login must wait.
+    assert (await source.prewarm_login(_credentials())).authenticated
+    assert [(op, sent.submission_hold_seconds) for op, sent in transport.calls] == [
+        ("prewarm_login", 3820)
+    ]
     assert admission.remaining() == 0
     assert admission._protection_steps["login"] == 0
     # Query protection is not a credential verdict or a common account hold.
     assert (await source.verify_login(_credentials())).authenticated
     now += 3820
     assert (await source.prewarm_login(_credentials())).authenticated
-    assert [op for op, _ in transport.calls] == ["verify_login", "prewarm_login"]
+    assert [(op, sent.submission_hold_seconds) for op, sent in transport.calls[1:]] == [
+        ("verify_login", None),
+        ("prewarm_login", None),
+    ]
 
 
-@pytest.mark.parametrize(
-    ("seat_seconds", "expected"), [(600, 21_600), (23_000, 23_000), (90_000, 86_400)]
-)
-async def test_automatic_login_honors_longest_hold_with_bounded_deferral(
-    seat_seconds: int, expected: int
+@pytest.mark.parametrize("seat_seconds", [600, 90_000])
+async def test_login_hold_stops_the_whole_check_regardless_of_the_seat_pause(
+    seat_seconds: int,
 ) -> None:
     transport = _LoginTransport()
     admission = MemoryProviderCooldown(clock=lambda: 100.0)
@@ -351,9 +351,21 @@ async def test_automatic_login_honors_longest_hold_with_bounded_deferral(
 
     deferred = await source.prewarm_login(_credentials())
     assert deferred.failure_kind == "provider_cooldown"
-    assert deferred.retry_after_seconds == expected
+    assert deferred.retry_after_seconds == 21_600
     assert admission.remaining() == 21_600
     assert transport.calls == []
+
+
+async def test_seat_pause_passed_to_the_adapter_stays_within_the_login_contract() -> None:
+    transport = _LoginTransport()
+    source = _source(transport, provider_cooldown=MemoryProviderCooldown(clock=lambda: 100.0))
+    source._cooldown_store = MemoryCooldownStore(lambda: 100.0)
+    await source._cooldown_store.set(
+        KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", 90_000
+    )
+
+    assert (await source.prewarm_login(_credentials())).authenticated
+    assert transport.calls[0][1].submission_hold_seconds == 86_400
 
 
 @pytest.mark.parametrize(

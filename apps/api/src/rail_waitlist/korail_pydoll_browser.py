@@ -574,9 +574,11 @@ class PydollKorailBrowserClient:
             BrowserRateLimited,
         )
 
-        await self._search_actor.check_admission()
+        # This reads the signed-in reservation list, not a timetable. Only the login
+        # hold applies, so restricted seat queries cannot hide a payment deadline.
+        await self._auth_actor.check_provider_cooldown()
         async with self._session_lock:
-            await self._search_actor.check_admission()
+            await self._auth_actor.check_provider_cooldown()
             active = self._active_session
             if active is None or active.authenticated_credential_version is None:
                 raise BrowserSourceUnavailable("confirmation_session_unavailable")

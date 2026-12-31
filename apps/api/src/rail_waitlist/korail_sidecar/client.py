@@ -552,7 +552,7 @@ class HttpBrowserAdapterTransport:
         # values stay inside the POST body and never enter these lines.
         operation = "prewarm_login" if path == "/v1/prewarm-login" else "verify_login"
         request_id = self._begin_correlated_request(operation)
-        payload = {
+        payload: dict[str, object] = {
             "credential": {
                 "login_method": request.credential.login_method,
                 "login_id": request.credential.login_id.get_secret_value(),
@@ -560,6 +560,8 @@ class HttpBrowserAdapterTransport:
                 "version": request.credential.version,
             }
         }
+        if request.submission_hold_seconds is not None:
+            payload["submission_hold_seconds"] = request.submission_hold_seconds
         try:
             response = await self._client.post(
                 path, json=payload, headers={REQUEST_ID_HEADER: request_id}

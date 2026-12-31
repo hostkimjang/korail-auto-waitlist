@@ -115,28 +115,20 @@ class KorailBrowserQueryRuntime:
                 else "source_unavailable"
             ) from None
 
-    async def check_prewarm(self, store: CooldownStore) -> None:
-        # A background probe can fall through to a credential submission. Wait
-        # out seat protection without opening or advancing an account hold.
-        shared = None
+    async def prewarm_submission_hold(self, store: CooldownStore) -> int | None:
+        """Return how long a new background login must wait for restricted seat queries.
+
+        The login hold still stops the whole check. A seat hold does not: skipping the
+        session check let a valid login look unverified and then expire unnoticed.
+        """
         if self._shared_provider_cooldown is not None:
-            try:
-                await self._shared_provider_cooldown.check("login")
-            except ProviderCooldownDeferred as error:
-                shared = error
+            await self._shared_provider_cooldown.check("login")
         hold = await store.get(KORAIL_BROWSER_COOLDOWN_KEY)
-        if (
-            hold is not None
-            and hold.reason == "provider_access_restricted"
-            and (shared is None or hold.retry_after_seconds > shared.retry_after_seconds)
-        ):
-            # The login contract is bounded to one day. A longer seat hold is
-            # checked again, never cleared or shortened, on the next admission.
-            raise ProviderCooldownDeferred(
-                "provider_access_restricted", min(hold.retry_after_seconds, 86_400)
-            )
-        if shared is not None:
-            raise shared
+        if hold is None or hold.reason != "provider_access_restricted":
+            return None
+        # The login contract is bounded to one day. A longer seat hold is read again,
+        # never cleared or shortened, on the next check.
+        return max(1, min(hold.retry_after_seconds, 86_400))
 
     @staticmethod
     async def _check_seat_holds(store: CooldownStore) -> None:

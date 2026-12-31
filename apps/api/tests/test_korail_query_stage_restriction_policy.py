@@ -50,6 +50,7 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
 )
+from rail_waitlist.korail_sidecar.pydoll.login_submission_pacing import admit_login_submission
 from rail_waitlist.korail_sidecar.pydoll.search_actor import PydollReadOnlySearchActor
 
 
@@ -281,6 +282,56 @@ async def test_cancelled_or_failed_prewarm_releases_search_slot_without_faking_a
     await assert_no_shared_hold(hold)
 
 
+@pytest.mark.parametrize(("api_hold", "expected"), [(None, 60), (3_000, 3_000)])
+async def test_restricted_queries_keep_the_session_check_and_only_veto_a_new_login(
+    api_hold: int | None, expected: int
+) -> None:
+    clock = _Clock()
+    hold = MemoryProviderCooldown(clock=clock)
+    client = FakeClient(failure=BrowserProtectionDetected("marker_macro_err1", "wait_result"))
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
+    checks: list[str] = []
+    with pytest.raises(BrowserProtectionDetected):
+        await automation.search(request())
+
+    async def still_signed_in() -> bool:
+        checks.append("checked")
+        return True
+
+    async def signed_out() -> bool:
+        checks.append("checked")
+        await admit_login_submission()
+        checks.append("submitted")
+        return True
+
+    assert await automation.run_prewarm(still_signed_in, submission_hold_seconds=api_hold)
+    with pytest.raises(ProviderCooldownDeferred) as vetoed:
+        await automation.run_prewarm(signed_out, submission_hold_seconds=api_hold)
+    assert vetoed.value.reason == "provider_access_restricted"
+    assert vetoed.value.retry_after_seconds == expected
+    assert checks == ["checked", "checked"]
+    # The veto is not a login verdict and never reaches the account ladder.
+    await assert_no_shared_hold(hold)
+
+    clock.now = float(expected)
+    assert await automation.run_prewarm(signed_out)
+    assert checks[-1] == "submitted"
+    # The guard never leaks into an explicit login outside the background check.
+    await admit_login_submission()
+
+
+async def test_query_outage_does_not_postpone_a_background_login() -> None:
+    hold = MemoryProviderCooldown()
+    await hold.query_failed(flow="query")
+    automation = KorailBrowserAutomation(FakeClient(), provider_cooldown=hold)
+
+    async def signed_out() -> bool:
+        await admit_login_submission()
+        return True
+
+    assert await automation.run_prewarm(signed_out)
+
+
 async def test_sidecar_starts_a_fresh_streak_after_the_same_quiet_window_as_redis() -> None:
     clock = _Clock()
     client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "wait_result"))
@@ -290,7 +341,7 @@ async def test_sidecar_starts_a_fresh_streak_after_the_same_quiet_window_as_redi
         with pytest.raises(BrowserProtectionDetected):
             await automation.search(request())
         with pytest.raises(ProviderCooldownDeferred) as blocked:
-            await automation.check_prewarm()
+            await automation.check_background_login()
         assert blocked.value.retry_after_seconds == expected
     assert client.calls == 3
 

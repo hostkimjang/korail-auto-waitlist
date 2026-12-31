@@ -35,6 +35,10 @@ from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserRateLimited,
     BrowserSourceUnavailable,
 )
+from rail_waitlist.korail_sidecar.provider_cooldown import (
+    MemoryProviderCooldown,
+    ProviderCooldownDeferred,
+)
 from rail_waitlist.korail_sidecar.pydoll import confirmation_reader as owner
 from rail_waitlist.korail_sidecar.pydoll.confirmation_reader import (
     KorailConfirmationSession,
@@ -446,6 +450,31 @@ async def test_browser_confirmation_attests_official_list_read_to_reuse_evidence
     assert client._active_session is not None
     assert session.closed == 0
     assert not client._session_lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_payment_check_ignores_the_seat_query_hold_but_not_the_login_hold() -> None:
+    hold = MemoryProviderCooldown()
+    session = _ConfirmationSession(_exact_detail_snapshot())
+    client = PydollKorailBrowserClient(
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=60,
+        session_reuse_max_searches=5,
+        monotonic=lambda: 0.0,
+        provider_cooldown=hold,
+    )
+    assert await client.verify_credentials(
+        KorailCredentialInput(login_id="fixture-account", password="fixture-password", version="7")
+    )
+
+    await hold.query_restricted(600)
+    evidence = await client.read_reservation_detail(_target())
+    assert evidence.payment_pending_markers_present is True
+
+    await hold.protection_detected(flow="login")
+    with pytest.raises(ProviderCooldownDeferred):
+        await client.read_reservation_detail(_target())
+    await client.close()
 
 
 @pytest.mark.asyncio

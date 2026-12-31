@@ -8,7 +8,7 @@ about to be submitted. A context-local scope joins the two without widening the
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -95,15 +95,40 @@ def current_submission_purpose() -> str:
     return scope.purpose.value if scope is not None else "unknown"
 
 
-async def admit_login_submission() -> None:
-    """Raise ProviderCooldownDeferred when a background login falls inside the interval."""
+_SUBMISSION_GUARD: ContextVar[Callable[[], Awaitable[None]] | None] = ContextVar(
+    "korail_login_submission_guard", default=None
+)
 
+
+@contextmanager
+def guard_login_submission(guard: Callable[[], Awaitable[None]]) -> Iterator[None]:
+    """Let a guard veto a new submission while the session check itself still runs."""
+
+    token = _SUBMISSION_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _SUBMISSION_GUARD.reset(token)
+
+
+async def _check_submission_guard() -> None:
+    guard = _SUBMISSION_GUARD.get()
+    if guard is not None:
+        await guard()
+
+
+async def admit_login_submission() -> None:
+    """Raise ProviderCooldownDeferred before a login that must not submit now."""
+
+    await _check_submission_guard()
     scope = _CURRENT_SCOPE.get()
     if scope is not None and scope.purpose is LoginSubmissionPurpose.BACKGROUND:
         await scope.pacer.admit_login_submission()
 
 
 async def record_login_submission() -> None:
+    # The form takes a while to fill. A seat query may be refused in the meantime.
+    await _check_submission_guard()
     scope = _CURRENT_SCOPE.get()
     if scope is not None:
         # A concurrent search can publish a shared hold while the form is being

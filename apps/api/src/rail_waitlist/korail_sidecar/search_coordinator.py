@@ -31,6 +31,7 @@ from .browser_service_availability import (
 )
 from .protection_backoff import protection_backoff_seconds, protection_streak_ttl_seconds
 from .provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
+from .pydoll.login_submission_pacing import guard_login_submission
 from .search_progress import (
     IDLE_SEARCH_PROGRESS,
     OfficialQueueProgress,
@@ -171,16 +172,49 @@ class KorailBrowserAutomation:
         self._consecutive_protection_failures = 0
         self._protection_streak_until = 0.0
 
-    async def check_prewarm(self) -> None:
-        """A browser verdict can precede its publication to the main API's Redis store."""
+    async def check_background_login(self) -> None:
+        """Refuse a new background login while KORAIL restricts seat queries.
+
+        A browser verdict can precede its publication to the main API's Redis store,
+        so the process-local hold is checked before the persisted one.
+        """
         active = await self._active_provider_cooldown()
         if active is not None and active.reason in {"provider_access_restricted", "rate_limited"}:
             remaining = max(1, math.ceil(active.expires_at - self._monotonic()))
             raise ProviderCooldownDeferred("provider_access_restricted", min(remaining, 86_400))
+        if self._provider_cooldown is not None:
+            try:
+                await self._provider_cooldown.check("query")
+            except ProviderCooldownDeferred as error:
+                # A query outage says nothing about logins. Only a refusal, or a store
+                # that cannot rule one out, postpones the submission.
+                if error.reason != "provider_unavailable":
+                    raise
 
-    async def run_prewarm(self, prewarm: Callable[[], Awaitable[bool]]) -> bool:
-        """Serialize background checks with seat searches, including browser cleanup."""
-        await self.check_prewarm()
+    async def run_prewarm(
+        self,
+        prewarm: Callable[[], Awaitable[bool]],
+        *,
+        submission_hold_seconds: int | None = None,
+    ) -> bool:
+        """Serialize background checks with seat searches, including browser cleanup.
+
+        Restricted seat queries never stop the session check. They only veto a new
+        credential submission, which could turn a query refusal into an account hold.
+        """
+        hold_until = (
+            None if submission_hold_seconds is None else self._monotonic() + submission_hold_seconds
+        )
+
+        async def admit_submission() -> None:
+            if hold_until is not None:
+                remaining = math.ceil(hold_until - self._monotonic())
+                if remaining > 0:
+                    raise ProviderCooldownDeferred(
+                        "provider_access_restricted", min(remaining, 86_400)
+                    )
+            await self.check_background_login()
+
         try:
             # A long official queue must not use up the login request deadline.
             # Only acquiring the slot may time out here, never a dispatched login.
@@ -195,12 +229,12 @@ class KorailBrowserAutomation:
                 "provider_unavailable", PREWARM_BUSY_RETRY_SECONDS
             ) from None
         try:
-            # A search can see protection before its session finishes closing.
-            # The coordinator publishes that verdict before releasing this slot.
             if self._provider_cooldown is not None:
                 await self._provider_cooldown.check("login")
-            await self.check_prewarm()
-            return await prewarm()
+            # A search publishes its verdict before releasing this slot, so the guard
+            # sees it even when that session was still closing.
+            with guard_login_submission(admit_submission):
+                return await prewarm()
         finally:
             self._browser_gate.release()
 

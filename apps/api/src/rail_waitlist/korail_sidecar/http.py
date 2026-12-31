@@ -1066,7 +1066,12 @@ def create_adapter_app(
             prewarm_credential = cast(Callable[[object], Awaitable[bool]], prewarm)
             with observe_login_submission() as observation:
                 return await _run_prewarm_login(
-                    prewarm_credential, credential, observation, response, request_id
+                    prewarm_credential,
+                    credential,
+                    observation,
+                    response,
+                    request_id,
+                    submission_hold_seconds=request.submission_hold_seconds,
                 )
 
     async def _run_prewarm_login(
@@ -1075,10 +1080,15 @@ def create_adapter_app(
         observation: LoginSubmissionObservation,
         response: Response,
         request_id: str,
+        *,
+        submission_hold_seconds: int | None,
     ) -> KorailLoginVerifyResult:
         try:
             automation_owner = cast(KorailBrowserAutomation, app.state.automation)
-            authenticated = await automation_owner.run_prewarm(lambda: prewarm(credential))
+            authenticated = await automation_owner.run_prewarm(
+                lambda: prewarm(credential),
+                submission_hold_seconds=submission_hold_seconds,
+            )
         except ProviderCooldownDeferred as error:
             response.headers["Retry-After"] = str(error.retry_after_seconds)
             return KorailLoginVerifyResult(

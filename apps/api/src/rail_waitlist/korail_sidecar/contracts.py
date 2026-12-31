@@ -64,6 +64,9 @@ class KorailCredentialRequest(_InternalModel):
 
 class KorailLoginVerifyRequest(_InternalModel):
     credential: KorailCredentialRequest
+    # Background checks only: how long a new credential submission must still wait
+    # because the main API holds seat queries. The session check itself runs.
+    submission_hold_seconds: int | None = Field(default=None, strict=True, ge=1, le=86400)
 
 
 class KorailLoginVerifyResult(_InternalModel):

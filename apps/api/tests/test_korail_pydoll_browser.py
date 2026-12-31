@@ -1052,6 +1052,46 @@ async def test_http_replay_search_limit_is_isolated_by_route(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replay_enabled", [True, False])
+async def test_search_right_after_a_long_watch_uses_the_browser_not_a_resent_request(
+    monkeypatch: pytest.MonkeyPatch, replay_enabled: bool
+) -> None:
+    """2027-01-01 00:53: watch queries had kept one browser open for four minutes.
+
+    The first timetable search succeeded, and the next one resent its request 0.03 s
+    later because the 30 s guard counted from the browser launch. KORAIL answered -8003.
+    """
+    now = 0.0
+    sessions = [AnyRouteCaptureFixtureSession(_fixture_snapshot()) for _ in range(2)]
+    factory = SequenceSessionFactory(*sessions)
+    replay = FakeReplayClient(HttpReplayProtectionDetected("code_8003"))
+    monkeypatch.setattr(pydoll_module, "KorailHttpReplayClient", lambda *_, **__: replay)
+    client = PydollKorailBrowserClient(
+        page_url="http://127.0.0.1:8011/korail_browser_page.html",
+        timeout_seconds=3,
+        allow_test_loopback=True,
+        session_factory=factory,
+        session_reuse_ttl_seconds=1800,
+        session_reuse_max_searches=100,
+        http_replay_first_replay_min_age_seconds=30,
+        http_replay_min_call_interval_seconds=10,
+        http_replay_enabled=replay_enabled,
+        monotonic=lambda: now,
+    )
+    timetable = search_request()
+
+    await client.search(timetable.model_copy(update={"watch_targets": (("43", time(15, 45)),)}))
+    now = 258.0
+    await client.search(timetable)
+    now += 0.03
+    assert (await client.search(timetable.model_copy(update={"departure_from": time(15)}))).trains
+
+    assert replay.requests == []
+    assert sum(session.capture_started for session in sessions) == (2 if replay_enabled else 0)
+    await client.close()
+
+
+@pytest.mark.asyncio
 async def test_http_replay_protection_retires_only_selected_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

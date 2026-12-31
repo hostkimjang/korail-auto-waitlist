@@ -201,6 +201,7 @@ class PydollReadOnlySearchActor:
         http_replay_route_cache_size: int,
         http_replay_first_replay_min_age_seconds: float = 0.0,
         http_replay_min_call_interval_seconds: float = 0.0,
+        http_replay_enabled: bool = True,
         event_logger: logging.Logger,
         provider_cooldown: ProviderCooldown | None = None,
     ) -> None:
@@ -243,6 +244,7 @@ class PydollReadOnlySearchActor:
             # 첫 리플레이 지연과 동일 경로 최소 간격(운영 기본값은 런타임이 주입).
             first_replay_min_age_seconds=http_replay_first_replay_min_age_seconds,
             min_call_interval_seconds=http_replay_min_call_interval_seconds,
+            enabled=http_replay_enabled,
         )
 
     @property
@@ -365,7 +367,10 @@ class PydollReadOnlySearchActor:
                         installed = await self._http_replay_manager.install_capture(
                             session=session,
                             request=request,
-                            created_at=lease.created_at,
+                            # Age the plan from its capture. Watch queries keep one
+                            # browser open for minutes, and that age let a replay run
+                            # right after the lookup it copied.
+                            created_at=self._monotonic(),
                             searches_started=lease.searches_started,
                         )
                         if installed and lease.persistent:

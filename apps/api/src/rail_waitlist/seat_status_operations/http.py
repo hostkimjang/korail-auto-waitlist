@@ -18,6 +18,8 @@ from .schemas import SeatStatusSourceStatus
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_admin)])
 
+CooldownScope = Literal["seat_query", "shared"]
+
 
 @router.get("/seat-status/status", response_model=list[SeatStatusSourceStatus])
 async def seat_status_sources(
@@ -27,12 +29,13 @@ async def seat_status_sources(
     """Expose every hold that prevents seat I/O, including authentication protection."""
     response.headers["Cache-Control"] = "no-store"
     cooldown_store = request.app.state.seat_status_cooldown_store
-    korail_outage, korail_cooldown, srt_cooldown, korail_admission = await asyncio.gather(
+    korail_outage, korail_cooldown, srt_cooldown, admission = await asyncio.gather(
         cooldown_store.get(KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY),
         cooldown_store.get(KORAIL_BROWSER_COOLDOWN_KEY),
         cooldown_store.get(SRT_COOLDOWN_KEY),
         _korail_admission_cooldown(request),
     )
+    korail_admission, admission_scope = admission
     korail_active = max(
         (item for item in (korail_admission, korail_outage, korail_cooldown) if item is not None),
         key=lambda item: (
@@ -46,15 +49,21 @@ async def seat_status_sources(
             "korail",
             "korail_browser",
             korail_active,
-            scope="shared" if korail_active is korail_admission else "seat_query",
+            scope=admission_scope if korail_active is korail_admission else "seat_query",
         ),
         _seat_status_source_status("srt", "srt_live", srt_cooldown),
     ]
 
 
-async def _korail_admission_cooldown(request: Request) -> ProviderCooldown | None:
+async def _korail_admission_cooldown(
+    request: Request,
+) -> tuple[ProviderCooldown | None, CooldownScope]:
+    """Read the seat-query hold. Logins keep their own hold since 1.5.32.
+
+    Only an unreadable store stops both, because neither can rule out a hold.
+    """
     if not request.app.state.korail_browser_seat_source.enabled:
-        return None
+        return None, "seat_query"
     cooldown: AdmissionCooldown = request.app.state.korail_provider_cooldown
     try:
         await cooldown.check("query")
@@ -66,8 +75,8 @@ async def _korail_admission_cooldown(request: Request) -> ProviderCooldown | Non
                 else "source_unavailable"
             ),
             retry_after_seconds=error.retry_after_seconds,
-        )
-    return None
+        ), ("shared" if error.reason == "cooldown_store_unavailable" else "seat_query")
+    return None, "seat_query"
 
 
 def _seat_status_source_status(
@@ -75,7 +84,7 @@ def _seat_status_source_status(
     source: Literal["korail_browser", "srt_live"],
     cooldown: ProviderCooldown | None,
     *,
-    scope: Literal["seat_query", "shared"] = "seat_query",
+    scope: CooldownScope = "seat_query",
 ) -> SeatStatusSourceStatus:
     if cooldown is None:
         return SeatStatusSourceStatus(

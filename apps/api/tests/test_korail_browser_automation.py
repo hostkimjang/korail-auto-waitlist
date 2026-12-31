@@ -305,6 +305,8 @@ def test_pydoll_engine_factory_and_probe_are_selected_without_network(
             "allow_fullstack_fixture": False,
             "session_reuse_ttl_seconds": 1800,
             "session_reuse_max_searches": 100,
+            # Resending a captured lookup stays off unless the operator enables it.
+            "http_replay_enabled": False,
             # Replay pacing guards (card t_3d9c9b56): runtime env defaults are
             # injected here (no override in this test); 0 would disable a guard.
             "http_replay_first_replay_min_age_seconds": 30.0,

@@ -470,7 +470,8 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # and the navigate_fresh journal placement adds five more.
     # The reservation-list read checks the login hold instead of the seat-query hold;
     # the two-line rationale for that choice stays next to the call.
-    assert len(source.splitlines()) <= 1_690 + 2 + 2 + 2 + 4 + 6 + 5 + 10 + 32 + 5 + 2
+    # The replay switch adds two forwarding lines; the replay manager applies it.
+    assert len(source.splitlines()) <= 1_690 + 2 + 2 + 2 + 4 + 6 + 5 + 10 + 32 + 5 + 2 + 2
     # The evidence seam reaches its helpers through the forensics module that the
     # facade already owns, so neither surface grows.
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84

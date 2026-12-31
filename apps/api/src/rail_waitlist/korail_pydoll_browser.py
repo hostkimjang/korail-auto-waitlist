@@ -342,6 +342,7 @@ class PydollKorailBrowserClient:
         session_reuse_max_searches: int = 1,
         http_replay_first_replay_min_age_seconds: float = 0.0,
         http_replay_min_call_interval_seconds: float = 0.0,
+        http_replay_enabled: bool = True,
         station_identity_resolver: KorailStationIdentityResolver | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         auto_handle_dialogs: bool = False,
@@ -425,6 +426,7 @@ class PydollKorailBrowserClient:
             # 런타임의 환경변수 배선이 운영 값(30/10초)을 주입한다.
             http_replay_first_replay_min_age_seconds=http_replay_first_replay_min_age_seconds,
             http_replay_min_call_interval_seconds=http_replay_min_call_interval_seconds,
+            http_replay_enabled=http_replay_enabled,
             event_logger=logger,
             provider_cooldown=provider_cooldown,
         )

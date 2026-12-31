@@ -110,6 +110,7 @@ class PydollHttpReplayManager:
         capture_suspension_seconds: float = _DEFAULT_CAPTURE_SUSPENSION_SECONDS,
         first_replay_min_age_seconds: float = 0.0,
         min_call_interval_seconds: float = 0.0,
+        enabled: bool = True,
     ) -> None:
         if capture_suspension_threshold < 1:
             raise ValueError("capture_suspension_threshold must be at least 1")
@@ -119,6 +120,7 @@ class PydollHttpReplayManager:
             raise ValueError("first_replay_min_age_seconds must be non-negative")
         if min_call_interval_seconds < 0:
             raise ValueError("min_call_interval_seconds must be non-negative")
+        self._enabled = enabled
         self._timeout_seconds = timeout_seconds
         self._reuse_ttl_seconds = reuse_ttl_seconds
         self._reuse_max_searches = reuse_max_searches
@@ -404,7 +406,7 @@ class PydollHttpReplayManager:
 
     @property
     def _reuse_enabled(self) -> bool:
-        return self._reuse_ttl_seconds > 0 and self._reuse_max_searches > 1
+        return self._enabled and self._reuse_ttl_seconds > 0 and self._reuse_max_searches > 1
 
     def _note_replay_failure(self) -> None:
         """Stop re-capturing leases once replay is proven unusable for this deployment."""

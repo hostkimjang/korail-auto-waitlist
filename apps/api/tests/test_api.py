@@ -1413,7 +1413,7 @@ async def test_seat_status_source_status_uses_the_longest_active_korail_hold(app
     assert 120 < korail["retry_after_seconds"] <= 300
 
 
-async def test_seat_status_includes_login_hold_and_expires_without_provider_io(app, client):
+async def test_seat_status_includes_admission_hold_and_expires_without_provider_io(app, client):
     from rail_waitlist.korail_sidecar.provider_cooldown import MemoryProviderCooldown
     from rail_waitlist.seat_status_cooldown import MemoryCooldownStore
 
@@ -1436,7 +1436,8 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
         "state": "cooldown",
         "cause": "provider_access_restricted",
         "retry_after_seconds": 21_600,
-        "cooldown_scope": "shared",
+        # A refused seat query never holds the login, so the screen must not say so.
+        "cooldown_scope": "seat_query",
     }
     assert second.json()[0]["retry_after_seconds"] == 21_570
     assert expired.json()[0]["state"] == "ready"
@@ -1471,9 +1472,7 @@ async def test_seat_status_uses_longest_hold_and_prefers_protection_on_tie(
 
     assert response.json()[0]["cause"] == expected_cause
     assert response.json()[0]["retry_after_seconds"] == expected_seconds
-    assert response.json()[0]["cooldown_scope"] == (
-        "shared" if legacy_seconds <= 21_600 else "seat_query"
-    )
+    assert response.json()[0]["cooldown_scope"] == "seat_query"
 
 
 @pytest.mark.parametrize("reason", ["provider_unavailable", "cooldown_store_unavailable"])
@@ -1495,6 +1494,10 @@ async def test_seat_status_never_reports_ready_when_admission_denies_io(app, cli
     assert response.json()[0]["state"] == "cooldown"
     assert response.json()[0]["cause"] == "source_unavailable"
     assert response.json()[0]["retry_after_seconds"] == 60
+    # An unreadable store stops logins and seat queries alike. A query outage does not.
+    assert response.json()[0]["cooldown_scope"] == (
+        "shared" if reason == "cooldown_store_unavailable" else "seat_query"
+    )
 
 
 async def test_timetable_rejects_invalid_passenger_count(client):

@@ -170,6 +170,9 @@ def build_browser_client(
         session_reuse_max_searches=integer_setting(
             "KORAIL_BROWSER_SESSION_REUSE_MAX_SEARCHES", 100, minimum=2, maximum=100
         ),
+        # Off by default since 1.5.35: resending a captured lookup drew -8003 one second
+        # after the browser lookup succeeded, and one refusal pauses every KORAIL query.
+        http_replay_enabled=boolean_setting("KORAIL_BROWSER_HTTP_REPLAY_ENABLED", False),
         # Card t_3d9c9b56 (12-19): pace the non-browser replay shortcut so the
         # first business replay after a cold start and tight same-route bursts
         # stop drawing KORAIL access scores (forensics forms A/B). A paced call

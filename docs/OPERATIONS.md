@@ -1765,7 +1765,8 @@ Redis 대기와 작업자의 `observation_group_deferred`를 함께 보세요. �
 최대 좌석 대기의 두 배를 지나면 새로 시작합니다. 활성 대기 자체를 단축하지 않습니다.
 
 `GET /api/v1/seat-status/status`의 `cooldown_scope`와 `retry_after_seconds`는 가장 늦게 끝나는 대기를
-나타냅니다. `shared`이면 로그인과 조회의 공통 대기, `seat_query`이면 좌석 전용 대기입니다.
+나타냅니다. `seat_query`이면 열차 조회만 쉬는 상태이고 로그인은 영향을 받지 않습니다. `shared`는 대기 저장소를 읽지
+못해 로그인과 조회를 모두 미루는 상태입니다. 1.5.34까지는 조회 대기도 `shared`로 표시됐습니다.
 표시 시각은 분 단위로 올린 예상치입니다. `ready`, 서비스 health, 세션 재사용 성공, TAGO 시간표 수신
 각각으로는 좌석 조회 복구를 판정할 수 없습니다. 새 공식 조회의 `provider_query_completed outcome=success`와
 실제 좌석 근거를 확인하세요. 대기 해제를 확인하려고 Redis 키를 지우거나 로그인을 강제로 시작하지 않습니다.
@@ -1860,6 +1861,12 @@ replay가 설치된 뒤에도 실패하면 `event=cold_reinit source=http_replay
 `unexpected_status`는 상태 코드 계열, `service_unavailable`은 503, `transport`는 네트워크 실패,
 `oversize_body`는 응답 크기 초과, `page_limit`은 페이지 순회 한도 초과입니다. 이 값은 운영 진단용 분류일 뿐
 URL·쿠키·토큰·응답 본문을 담지 않습니다.
+
+**1.5.35부터 저장한 요청의 재전송은 기본으로 꺼져 있습니다.** `KORAIL_BROWSER_HTTP_REPLAY_ENABLED`가 `false`이면 요청을
+저장하지 않고 매번 브라우저에서 조회합니다. 2027년 1월 1일 00시 53분에 새 대기 화면의 조회가 성공하고 0.03초 뒤 다음 조회가
+재전송으로 나가 `stage=http_replay trigger=marker_code_8003`으로 거절됐기 때문입니다. 자동 대기의 관측은 1.5.28부터 재전송을
+쓰지 않으므로 속도가 달라지지 않습니다. `true`로 켜면 아래 두 간격 규칙이 적용됩니다. 첫 규칙은 이제 브라우저를 연 시각 대신
+조회를 저장한 시각부터 셉니다. 간격을 지켜도 거절되지 않는다는 보장은 없습니다.
 
 2026년 12월 19일 어댑터 로그 포렌식(t_3d9c9b56)에서 조회 성공과 `-8003` 제한이 교대로 발생하던 교차
 패턴이 확인됐습니다. 형태 A는 콜드 스타트 브라우저 조회가 성공하고 리스가 설치된 직후 2~9초 뒤 첫

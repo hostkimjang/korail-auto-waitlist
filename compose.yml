@@ -470,6 +470,8 @@ services:
       SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS: ${SEAT_STATUS_RATE_LIMIT_COOLDOWN_SECONDS:-300}
       SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS: ${SEAT_STATUS_PROTECTION_COOLDOWN_SECONDS:-60}
       SEAT_STATUS_PROVIDER_UNAVAILABLE_COOLDOWN_SECONDS: ${SEAT_STATUS_PROVIDER_UNAVAILABLE_COOLDOWN_SECONDS:-300}
+      # 저장한 조회 요청의 재전송은 기본으로 끈다(1.5.35). 형식은 .env.example과 동일하다.
+      KORAIL_BROWSER_HTTP_REPLAY_ENABLED: ${KORAIL_BROWSER_HTTP_REPLAY_ENABLED:-false}
       # 비브라우저 리플레이 페이싱 가드(t_3d9c9b56): 콜드 스타트 직후 첫 리플레이 최소
       # 연령·동일 경로 최소 간격. 미달 시 보류 후 사용자 동급 브라우저 조회로 폴백한다.
       # 유효 리스 위 재설치는 원 캡처 앵커를 보존한다(t_353ee16f, 12-21).

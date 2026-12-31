@@ -25,7 +25,6 @@ from .page_contracts import (
     PydollTrainRow,
 )
 from .page_safety import assert_pydoll_response_allowed as _assert_pydoll_response_allowed
-from .search_input_humanization import HumanizedSearchClickInput
 from .search_notice import NoticeReportSink, dismiss_public_search_notices
 from .search_snapshot_policy import (
     SearchExpansionState,
@@ -286,7 +285,6 @@ class PydollSearchDomDriver:
         notice_report_sink: NoticeReportSink | None = None,
         execute_command: ExecuteCommand | None = None,
         refresh_network_responses: Callable[[], Awaitable[None]] | None = None,
-        humanized_click_input: HumanizedSearchClickInput | None = None,
     ) -> None:
         self._port = port
         self._timeout_seconds = timeout_seconds
@@ -307,7 +305,6 @@ class PydollSearchDomDriver:
         self._protection_surface_selector = protection_surface_selector
         self._notice_report_sink = notice_report_sink
         self._refresh_network_responses = refresh_network_responses
-        self._humanized_click_input = humanized_click_input
         # Applied-state cache: the DOM domain cannot read live JS input
         # properties (``input.value`` set by picker JS never reaches the
         # ``value`` attribute), so after a confirmed dialog application
@@ -315,19 +312,6 @@ class PydollSearchDomDriver:
         # stale attribute. Confirmations use dialog closure.
         self._applied_stations: dict[str, str] = {}
         self._applied_schedule: tuple[date, int] | None = None
-
-    async def _click(self, element: Any) -> None:
-        """Click one search-form control through the humanized pointer path.
-
-        When the CDP seam is unavailable (unit-test drivers) or no humanized
-        owner was injected, fall back to the vendor click so the search
-        behavior is unchanged.
-        """
-
-        if self._humanized_click_input is None:
-            await element.click()
-            return
-        await self._humanized_click_input.click(element)
 
     async def pre_submit_snapshot(self) -> PydollPageSnapshot:
         """Read body text, URL and title via ``DOM.getDocument`` only.
@@ -367,7 +351,7 @@ class PydollSearchDomDriver:
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
         station_triggers = {"departure": "출발역 선택", "arrival": "도착역 선택"}
         trigger = await self._port._find_exact_visible("a", station_triggers[kind])
-        await self._click(trigger)
+        await trigger.click()
         dialog = await self._wait_for_station_dialog(station_triggers[kind])
         try:
             target = await self._port._find_exact_visible("a", station, scope=dialog)
@@ -381,9 +365,9 @@ class PydollSearchDomDriver:
             await self._clear_search_input(inputs[0])
             await inputs[0].type_text(station)
             search = await self._port._find_exact_visible("button", "검색", scope=dialog)
-            await self._click(search)
+            await search.click()
             target = await self._port._wait_for_exact_text("a", station, scope=dialog)
-        await self._click(target)
+        await target.click()
         await self._wait_for_dialog_closed("기차역 조회", failure_stage="input_readback")
         self._applied_stations[kind] = station
 
@@ -488,7 +472,7 @@ class PydollSearchDomDriver:
                     raise BrowserSourceUnavailable("station_notice_action_limit")
                 retried_after_notice = True
                 trigger = await self._port._find_exact_visible("a", trigger_label)
-                await self._click(trigger)
+                await trigger.click()
             await self._sleep(0.1)
         raise BrowserSourceUnavailable("dialog")
 
@@ -497,7 +481,7 @@ class PydollSearchDomDriver:
         target_date_was_selected = applied_date == travel_date
         pre_picker_hour_matches = applied_hour == departure_hour
         trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
-        await self._click(trigger)
+        await trigger.click()
         dialog = await self._port._wait_for_dialog("날짜 선택")
         target_month = f"{travel_date.year}. {travel_date.month:02d}."
         target_slide = None
@@ -534,7 +518,7 @@ class PydollSearchDomDriver:
             )
             if arrow is None:
                 raise BrowserSourceUnavailable("departure_month_navigate")
-            await self._click(arrow)
+            await arrow.click()
             await self._sleep(0.3)
         if target_slide is None:
             raise BrowserSourceUnavailable("departure_month_find")
@@ -577,11 +561,11 @@ class PydollSearchDomDriver:
                 target_date_was_selected = True
                 day = None
             if day is not None:
-                await self._click(day)
+                await day.click()
                 # The official picker can retain the previous service date's hour state.
                 # Commit and verify only the date before reopening the hour controls.
                 apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
-                await self._click(apply_button)
+                await apply_button.click()
                 await self._wait_for_dialog_closed(
                     "날짜 선택", failure_stage="departure_schedule_readback"
                 )
@@ -590,7 +574,7 @@ class PydollSearchDomDriver:
                 # script evaluation), so the hour phase always re-selects.
                 pre_picker_hour_matches = False
                 trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
-                await self._click(trigger)
+                await trigger.click()
                 dialog = await self._port._wait_for_dialog("날짜 선택")
                 target_date_was_selected = True
 
@@ -670,7 +654,7 @@ class PydollSearchDomDriver:
                     raise BrowserSourceUnavailable("departure_hour_navigate")
                 arrow = await self._port._find_hour_navigation_control(direction, scope=dialog)
                 if arrow is not None:
-                    await self._click(arrow)
+                    await arrow.click()
                     if await self._port._wait_for_hour_window_change(
                         dialog,
                         current_hours,
@@ -705,7 +689,7 @@ class PydollSearchDomDriver:
         else:
             raise BrowserSourceUnavailable("departure_hour_find")
         apply_button = await self._port._find_exact_visible("button", "적용", scope=dialog)
-        await self._click(apply_button)
+        await apply_button.click()
         await self._wait_for_dialog_closed("날짜 선택", failure_stage="departure_schedule_readback")
         self._applied_schedule = (travel_date, departure_hour)
 
@@ -735,8 +719,7 @@ class PydollSearchDomDriver:
             raise BrowserSourceUnavailable("submit_button")
         # Latch before awaiting the click so an uncertain result cannot resubmit.
         self._mark_submitted()
-        submit = await self._port._find_exact_visible("button", "열차 조회")
-        await self._click(submit)
+        await self._port._click_exact_text("button", "열차 조회")
 
     async def _wait_result_snapshot(self) -> PydollPageSnapshot:
         """Read one ``wait_for_result`` poll from the DOM tree only.
@@ -973,7 +956,7 @@ class PydollSearchDomDriver:
                     return self._merge_page_snapshots(state.accumulated, current)
                 if current is not state.accumulated:
                     more = await self._port._find_exact_visible("a", "더보기")
-            await self._click(more)
+            await more.click()
             candidate, progressed = await self._port._wait_for_result_growth(
                 set(state.seen_identities)
             )
@@ -1121,7 +1104,7 @@ class PydollSearchDomDriver:
             "event=result_expansion_retried rows=%d",
             len(state.accumulated.rows),
         )
-        await self._click(more)
+        await more.click()
         return await self._port._wait_for_result_growth(set(state.seen_identities))
 
     async def wait_for_result_growth(

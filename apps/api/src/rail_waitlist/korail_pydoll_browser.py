@@ -47,7 +47,6 @@ from .korail_sidecar.pydoll import (
     search_hour_carousel_observation as _search_hour_carousel_observation_owner,
 )
 from .korail_sidecar.pydoll import search_hour_policy as _search_hour_policy_owner
-from .korail_sidecar.pydoll import search_input_humanization as _search_input_humanization_owner
 from .korail_sidecar.pydoll import search_schedule_commit as _search_schedule_commit_owner
 from .korail_sidecar.pydoll.auth_actor import (
     ActivePydollAuthenticationSession as _ActivePydollSession,
@@ -831,14 +830,6 @@ class _PydollSession:
             if humanized_login_input
             else None
         )
-        # Search-form clicks use the same human-paced CDP pointer contract as
-        # the login click, through a separate owner so cursor state never
-        # leaks between the two flows. The vendor click stays the fallback
-        # inside the owner when a bounds read or dispatch fails.
-        self._search_click_input = _search_input_humanization_owner.HumanizedSearchClickInput(
-            execute_command=lambda command: self._tab._execute_command(command),
-            event_logger=logger,
-        )
         self._login_driver = PydollLoginDomDriver(
             port=self,
             page_url=self.page_url,
@@ -924,7 +915,6 @@ class _PydollSession:
             notice_report_sink=notice_report_sink,
             execute_command=self._search_execute_command,
             refresh_network_responses=self._drain_search_response_protection,
-            humanized_click_input=self._search_click_input,
         )
 
     @property
@@ -1587,11 +1577,6 @@ class _PydollSession:
             sleep=asyncio.sleep,
             source_unavailable_type=BrowserSourceUnavailable,
         )
-
-    async def _humanized_click(self, element: Any) -> None:
-        """Click one schedule-picker control through the humanized pointer path."""
-
-        await self._search_click_input.click(element)
 
     async def _click_hour_and_confirm(self, candidate: _HourCandidate) -> bool:
         return await self._click_hour_and_confirm_commit(

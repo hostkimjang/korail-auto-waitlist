@@ -47,18 +47,15 @@ async def test_search_driver_resolves_submit_seam_after_session_construction(
         1_000,
         True,
     )
-    submit = _ClickControl()
-    find_visible = AsyncMock(return_value=submit)
-    monkeypatch.setattr(session, "_find_exact_visible", find_visible)
-    monkeypatch.setattr(session._search_driver, "_humanized_click_input", None)
+    click_exact = AsyncMock()
+    monkeypatch.setattr(session, "_click_exact_text", click_exact)
 
     await session.submit_once()
 
     with pytest.raises(BrowserSourceUnavailable) as exc_info:
         await session.submit_once()
     assert exc_info.value.stage == "submit_button"
-    find_visible.assert_awaited_once_with("button", "열차 조회")
-    assert submit.clicks == 1
+    click_exact.assert_awaited_once_with("button", "열차 조회")
 
 
 @pytest.mark.asyncio
@@ -1459,8 +1456,7 @@ async def test_wait_result_logs_ui_panel_entry_and_poll_completion(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
-    monkeypatch.setattr(session, "_find_exact_visible", AsyncMock(return_value=_ClickControl()))
-    monkeypatch.setattr(session._search_driver, "_humanized_click_input", None)
+    monkeypatch.setattr(session, "_click_exact_text", AsyncMock())
     snapshot_reader = AsyncMock(
         side_effect=[
             PydollPageSnapshot(body_text="KORAIL", rows=()),

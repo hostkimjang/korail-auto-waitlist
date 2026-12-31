@@ -670,6 +670,13 @@ class KorailBrowserAutomation:
         # 페이싱과 쿼터 백오프가 함께 의존하는 유일한 공유 신호이기 때문이다.
         if self._provider_cooldown is not None and provider_unavailable_trigger is not None:
             await self._provider_cooldown.query_failed(seconds, flow="query")
+        elif reason == "provider_access_restricted" and self._provider_cooldown is not None:
+            # 조회 홀드와 로그인 홀드는 1.5.32부터 분리돼 있다. 프로세스 로컬
+            # 게이트만으로는 재시작을 버티지 못하므로 Redis 쿼리 홀드에도 같은
+            # 사유와 램프 초수를 기록한다. protection_detected를 쓰지 않는
+            # 이유는 로그인 사다리(6h/12h/24h)를 조회가 물려받아서는 안
+            # 되기 때문이다(12-19 정책).
+            await self._provider_cooldown.query_restricted(seconds, flow="query")
         async with self._state_lock:
             candidate = _Cooldown(
                 reason,

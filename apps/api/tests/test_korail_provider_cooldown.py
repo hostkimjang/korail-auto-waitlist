@@ -198,13 +198,13 @@ class _RedisFixture:
             state["count"] = 0
         elif operation == "merge":
             state["count"] = max(int(state["count"]), minimum_count)
-        if operation in {"login", "query", "protection", "merge"}:
+        if operation in {"login", "query", "protection", "merge", "query_restricted"}:
             candidate = self.now + seconds
             if candidate > int(state["deadline"]):
                 state["deadline"] = candidate
                 state["reason"] = (
                     "provider_access_restricted"
-                    if operation == "protection"
+                    if operation in {"protection", "query_restricted"}
                     else "provider_unavailable"
                 )
                 if operation == "merge":
@@ -265,6 +265,35 @@ async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
         21_600,
     )
     assert redis.escalation_operations == ["bump"]
+
+
+async def test_query_restricted_persists_reason_without_ladder_or_login_hold() -> None:
+    redis = _RedisFixture()
+    await RedisProviderCooldown(redis).query_restricted(600, flow="query")
+    # The hold survives a fresh owner and keeps its own reason and interval.
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check("query")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        600,
+    )
+    assert redis.operations == ["query_restricted", "read"]
+    assert redis.escalation_operations == []
+    # Login admission is untouched: a query restriction never defers logins.
+    await RedisProviderCooldown(redis).check("login")
+
+
+async def test_memory_query_restricted_keeps_reason_and_respects_floor() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(clock=lambda: now[0])
+    await hold.query_restricted(30)
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check("query")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        60,
+    )
+    await hold.check()
 
 
 async def test_redis_protection_escalation_ladder_survives_restarts_and_resets() -> None:

@@ -1373,12 +1373,16 @@ class _RecordingProviderCooldown:
 
     def __init__(self) -> None:
         self.protection_durations: list[int | None] = []
+        self.query_restricted_durations: list[int] = []
 
     async def check(self, flow: str = "login") -> None:
         return None
 
     async def query_failed(self, duration_seconds: int = 300, *, flow: str = "query") -> None:
         return None
+
+    async def query_restricted(self, duration_seconds: int, *, flow: str = "query") -> None:
+        self.query_restricted_durations.append(duration_seconds)
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         return None
@@ -1418,6 +1422,12 @@ async def test_query_protection_verdict_does_not_publish_a_shared_hold() -> None
         await automation.search(request())
 
     assert cooldown.protection_durations == []
+    # The verdict is persisted under the query flow only, with the coordinator's
+    # own backoff interval, so an adapter restart cannot re-enter the query.
+    # The gate handler and the outer handler both publish the same verdict;
+    # the admission merge keeps the longer deadline, so a duplicate write is
+    # idempotent and both records carry the same ramp interval.
+    assert cooldown.query_restricted_durations == [60, 60]
     # 프로세스 로컬 조회 쿨다운은 그대로 열린다: 창 안의 재시도는 브라우저
     # 두 번째 호출 없이 같은 제한으로 거절된다.
     with pytest.raises(BrowserProtectionDetected):
@@ -1443,8 +1453,8 @@ async def test_query_rate_limit_verdict_does_not_publish_a_shared_hold() -> None
 @pytest.mark.asyncio
 async def test_query_protection_verdict_does_not_escalate_the_ladder() -> None:
     # 개정 전에는 조회 보호 판정 하나가 공유 사다리를 step 1(21_600초)까지 올려
-    # 관측 목표가 수 시간 밀렸다(12-19 새벽 실측). 이제 공유 게이트를 전혀
-    # 만지지 않으므로 홀드가 없고 계정도 동결되지 않는다.
+    # 관측 목표가 수 시간 밀렸다(12-19 새벽 실측). 이제 로그인 사다리와 로그인
+    # 홀드만 분리하고, 쿼리 홀드는 쿼리 흐름의 짧은 램프(기본 60초)만 기록한다.
     client = FakeClient(failure=BrowserProtectionDetected())
     cooldown = MemoryProviderCooldown(protection_seconds=90)
     automation = KorailBrowserAutomation(client, provider_cooldown=cooldown)
@@ -1454,6 +1464,12 @@ async def test_query_protection_verdict_does_not_escalate_the_ladder() -> None:
 
     await cooldown.check()
     assert cooldown.remaining() == 0
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await cooldown.check("query")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        60,
+    )
 
 
 @pytest.mark.asyncio

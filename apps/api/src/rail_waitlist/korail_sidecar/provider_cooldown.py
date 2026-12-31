@@ -90,6 +90,10 @@ class ProviderCooldown(Protocol):
         self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
     ) -> None: ...
 
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
+    ) -> None: ...
+
     async def login_failed(self, status: int | None, failure: str | None) -> None: ...
 
     async def protection_detected(
@@ -208,6 +212,21 @@ class MemoryProviderCooldown:
     ) -> None:
         async with self._lock:
             await self._open(flow, "provider_unavailable", _duration(duration_seconds, 300))
+
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
+        # Query-flow restriction verdicts keep their own backoff interval and
+        # reason. They must not enter the login escalation ladder, but the
+        # hold must survive an adapter restart, so it is persisted under the
+        # query flow's own admission key. A 60 s floor keeps a restriction
+        # from collapsing into a tight retry loop.
+        async with self._lock:
+            await self._open(
+                flow,
+                "provider_access_restricted",
+                _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS),
+            )
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":
@@ -363,12 +382,12 @@ elseif op == 'authenticated' then
   count = 0
 elseif op == 'merge' then
   count = math.max(count, tonumber(ARGV[3]))
-elseif op ~= 'read' and op ~= 'query' and op ~= 'protection' then
+elseif op ~= 'read' and op ~= 'query' and op ~= 'protection' and op ~= 'query_restricted' then
   return redis.error_reply('invalid admission operation')
 end
-if op == 'query' or op == 'login' or op == 'protection' or op == 'merge' then
+if op == 'query' or op == 'login' or op == 'protection' or op == 'merge' or op == 'query_restricted' then
   local candidate = now + duration * 1000
-  local next_reason = op == 'protection' and 'provider_access_restricted' or 'provider_unavailable'
+  local next_reason = (op == 'protection' or op == 'query_restricted') and 'provider_access_restricted' or 'provider_unavailable'
   if op == 'merge' then
     if ARGV[4] ~= 'provider_access_restricted' and ARGV[4] ~= 'provider_unavailable' then
       return redis.error_reply('invalid admission reason')
@@ -548,6 +567,14 @@ class RedisProviderCooldown:
         async with self._lock:
             await self._fallback.query_failed(seconds, flow=flow)
             await self._observe("query", seconds, flow=flow)
+
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
+        seconds = _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS)
+        async with self._lock:
+            await self._fallback.query_restricted(seconds, flow=flow)
+            await self._observe("query_restricted", seconds, flow=flow)
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":

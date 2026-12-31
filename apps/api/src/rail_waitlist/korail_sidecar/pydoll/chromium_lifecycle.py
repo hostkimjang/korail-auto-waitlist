@@ -35,14 +35,6 @@ DEDICATED_PROFILE_SINGLETON_NAMES = (
 # so leftovers of hard-killed process generations are unambiguously reclaimable
 # at the next startup without touching foreign /tmp entries (GitHub issue #3).
 PYDOLL_TEMP_PROFILE_PREFIX = "railwait-korail-browser-"
-# Timetable searches from the container's Linux Chrome are refused even when no
-# Runtime command is sent. This exact Mac UA was verified for one search in the
-# isolated container probe (card t_9eda32ce) and applies to the read-only search
-# browser alone. Keep the string byte-identical to the probed value.
-KORAIL_CHROMIUM_USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-)
 # Younger than the floor a directory may belong to a sibling process that just
 # started (Chrome has not written SingletonLock yet); never reclaimed.
 STALE_TEMP_PROFILE_MIN_AGE_SECONDS = 300.0
@@ -624,11 +616,8 @@ def configure_chromium_options(
     # otherwise reports navigator.webdriver=true on every request. This flag is the
     # dependency-free suppression.
     chromium_options.add_argument("--disable-blink-features=AutomationControlled")
-    if not allow_dedicated_profile:
-        # The authentication browser keeps Chrome's own identity. All six recorded
-        # logins that carried this override ended in -8003, on two installations,
-        # while the last logins without it succeeded (docs/INCIDENTS.md, 2026-12-29).
-        chromium_options.add_argument(f"--user-agent={KORAIL_CHROMIUM_USER_AGENT}")
+    # Both browsers keep Chrome's own identity. A fixed Mac User-Agent ended every
+    # recorded login and production search in -8003 (docs/INCIDENTS.md, 2026-12-31).
     profile = (
         dedicated_browser_profile_directory(headless=headless) if allow_dedicated_profile else None
     )

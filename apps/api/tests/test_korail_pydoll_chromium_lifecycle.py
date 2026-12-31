@@ -329,7 +329,7 @@ def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize("profile_mode", ["ephemeral", "dedicated_auto"])
-def test_only_the_search_browser_overrides_the_user_agent(
+def test_login_and_search_browsers_keep_the_real_browser_identity(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     profile_mode: str,
@@ -351,15 +351,9 @@ def test_only_the_search_browser_overrides_the_user_agent(
             argument for argument in options.arguments if argument.startswith("--user-agent")
         ]
 
-    # KORAIL refused every recorded login that carried the override (-8003), so the
-    # authentication browser keeps Chrome's own identity. Search keeps the probed value.
-    assert launched == {
-        "login": [],
-        "search": [
-            "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-        ],
-    }
+    # KORAIL refused every recorded login and production search that carried a fixed
+    # Mac User-Agent (-8003), so neither browser may override Chrome's own identity.
+    assert launched == {"login": [], "search": []}
 
 
 @pytest.mark.parametrize(

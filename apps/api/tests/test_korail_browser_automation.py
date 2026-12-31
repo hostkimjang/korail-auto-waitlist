@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime, time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -57,6 +58,9 @@ from rail_waitlist.korail_sidecar.provider_cooldown import (
     ProviderCooldownDeferred,
 )
 from rail_waitlist.provider_call_context import bind_request_id
+
+if TYPE_CHECKING:
+    from playwright.async_api import Locator, Page
 
 
 @pytest.fixture(autouse=True)
@@ -2081,6 +2085,15 @@ async def test_duplicate_visible_station_trigger_fails_closed(
             timeout_seconds=10,
             allow_test_loopback=True,
         )
+        original = client._station_trigger
+
+        async def after_the_form_is_visible(page: Page, label_text: str) -> Locator:
+            # The fixture reveals its form late. Wait for it so the result never depends
+            # on how fast the runner reaches this lookup.
+            await page.locator("#origin-trigger").wait_for(state="visible")
+            return await original(page, label_text)
+
+        monkeypatch.setattr(client, "_station_trigger", after_the_form_is_visible)
         with pytest.raises(BrowserSourceUnavailable) as raised:
             await client.search(request())
 

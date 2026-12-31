@@ -300,11 +300,15 @@ async def station_trigger(
     page: Page,
     label_text: str,
 ) -> Locator:
-    direct = page.get_by_role("link", name=f"{label_text} 선택", exact=True)
-    direct_count = await direct.count()
-    if direct_count == 1:
-        return direct.first
-    if direct_count > 1:
+    # The official form changed these controls from links to buttons. Count both, so a
+    # link and a button with the same name are ambiguous instead of picking the link.
+    name = f"{label_text} 선택"
+    links = page.get_by_role("link", name=name, exact=True)
+    buttons = page.get_by_role("button", name=name, exact=True)
+    link_count, button_count = await links.count(), await buttons.count()
+    if link_count + button_count == 1:
+        return links.first if link_count == 1 else buttons.first
+    if link_count + button_count > 1:
         raise BrowserSourceUnavailable("station_trigger")
 
     labels = page.get_by_text(label_text, exact=True)

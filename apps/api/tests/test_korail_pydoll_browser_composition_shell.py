@@ -442,8 +442,9 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # (dynapath_asset_window + capture_dynapath_install, logic in
     # dynpath_install_forensics) add 23 lines plus the 4-line direct import
     # block and the 4-line PydollBrowserSession protocol extension, raising
-    # it to 1711.
-    assert len(source.splitlines()) <= 1_711
+    # it to 1711. The navigate_fresh journal placement (5 lines: comment
+    # plus the with-block) raises it to 1716.
+    assert len(source.splitlines()) <= 1_716
     # +3 contextlib, DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS, capture_dynapath_install_forensics:
     # the search-path evidence seam imports them directly (logic stays in
     # dynpath_install_forensics).

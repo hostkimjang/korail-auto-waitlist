@@ -1093,7 +1093,12 @@ class _PydollSession:
             if capture_started:
                 self._http_capture_start = len(await self._tab.get_network_logs())
         self._opened_once = True
-        return await self.navigate(url)
+        # The dyna asset journal must span the actual go_to: opening it in the
+        # actor around navigate_fresh would bind the listener to the previous
+        # tab when a fresh tab is created here. The install probe runs in the
+        # actor after this returns (the lookup has already started).
+        async with self.dynapath_asset_window():
+            return await self.navigate(url)
 
     async def read_reservation_list(self) -> PydollReservationListSnapshot:
         """Open the official list without selecting rows or clicking actions."""

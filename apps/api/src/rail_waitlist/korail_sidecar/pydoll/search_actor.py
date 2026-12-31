@@ -305,10 +305,10 @@ class PydollReadOnlySearchActor:
                         capture_started = await self._http_replay_manager.begin_capture(session)
                         stage = "direct_navigation"
                         await self.check_admission()
-                        async with session.dynapath_asset_window():
-                            self._response_safety_guard(
-                                await session.navigate_fresh(direct_url), stage
-                            )
+                        # navigate_fresh opens the dyna asset journal itself, after
+                        # any fresh-tab replacement, so the listener binds to the
+                        # tab that actually navigates.
+                        self._response_safety_guard(await session.navigate_fresh(direct_url), stage)
                         await session.capture_dynapath_install(include_env=False)
                     stage = "wait_result"
                     snapshot = await session.wait_for_result()

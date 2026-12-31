@@ -301,7 +301,7 @@ def test_domain_cooldown_rejects_untyped_or_misclassified_metadata(changes) -> N
 async def test_main_login_skips_transport_under_shared_query_hold(method) -> None:
     transport = _LoginTransport()
     hold = MemoryProviderCooldown(clock=lambda: 1000)
-    await hold.query_failed()
+    await hold.login_failed(500, "http_error")
     result = await getattr(_source(transport, provider_cooldown=hold), method)(_credentials())
     assert result.failure_kind == "provider_cooldown"
     assert result.retry_after_seconds == 300
@@ -326,7 +326,7 @@ async def test_automatic_login_respects_seat_pause_without_escalating_account() 
     assert deferred.retry_after_seconds == 3820
     assert transport.calls == []
     assert admission.remaining() == 0
-    assert admission._protection_step == 0
+    assert admission._protection_steps["login"] == 0
     # Query protection is not a credential verdict or a common account hold.
     assert (await source.verify_login(_credentials())).authenticated
     now += 3820

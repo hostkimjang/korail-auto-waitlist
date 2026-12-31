@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import logging
 import re
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from typing import Self
@@ -204,6 +205,12 @@ class BlockingTimetableSession:
 
     async def __aexit__(self, *args: object) -> None:
         self.closed += 1
+
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        return None
 
     async def open(self) -> PydollPageSnapshot:
         return PydollPageSnapshot(body_text="KORAIL", rows=())

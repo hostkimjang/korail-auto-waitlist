@@ -28,8 +28,10 @@ type ProviderCooldownFlow = Literal["login", "query"]
 # logins. Each flow keeps its own closed-schema hash and escalation step.
 KEY = "rail-waitlist:korail:provider-admission:login:v1"
 QUERY_KEY = "rail-waitlist:korail:provider-admission:query:v1"
-# Legacy shared key, read only during the transition window so a hold written
-# before the split still defers both flows until it expires naturally.
+# Legacy shared key, read only during the transition window and only for the
+# login flow. A hold written before the split may have come from a login
+# verdict, and seat queries must not inherit it: the split exists so a login
+# protection verdict does not defer queries.
 LEGACY_KEY = "rail-waitlist:korail:provider-admission:v1"
 # The last official credential submission lives under its own fixed key so the admission
 # hash keeps its closed three-field schema. Redis is the restart-surviving owner.
@@ -86,6 +88,10 @@ class ProviderCooldown(Protocol):
 
     async def query_failed(
         self, duration_seconds: int = 300, *, flow: ProviderCooldownFlow = "query"
+    ) -> None: ...
+
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
     ) -> None: ...
 
     async def login_failed(self, status: int | None, failure: str | None) -> None: ...
@@ -206,6 +212,21 @@ class MemoryProviderCooldown:
     ) -> None:
         async with self._lock:
             await self._open(flow, "provider_unavailable", _duration(duration_seconds, 300))
+
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
+        # Query-flow restriction verdicts keep their own backoff interval and
+        # reason. They must not enter the login escalation ladder, but the
+        # hold must survive an adapter restart, so it is persisted under the
+        # query flow's own admission key. A 60 s floor keeps a restriction
+        # from collapsing into a tight retry loop.
+        async with self._lock:
+            await self._open(
+                flow,
+                "provider_access_restricted",
+                _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS),
+            )
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":
@@ -361,12 +382,16 @@ elseif op == 'authenticated' then
   count = 0
 elseif op == 'merge' then
   count = math.max(count, tonumber(ARGV[3]))
-elseif op ~= 'read' and op ~= 'query' and op ~= 'protection' then
+elseif op ~= 'read' and op ~= 'query' and op ~= 'protection' and op ~= 'query_restricted' then
   return redis.error_reply('invalid admission operation')
 end
-if op == 'query' or op == 'login' or op == 'protection' or op == 'merge' then
+if op == 'query' or op == 'query_restricted' or op == 'login'
+    or op == 'protection' or op == 'merge' then
   local candidate = now + duration * 1000
-  local next_reason = op == 'protection' and 'provider_access_restricted' or 'provider_unavailable'
+  local next_reason = 'provider_unavailable'
+  if op == 'protection' or op == 'query_restricted' then
+    next_reason = 'provider_access_restricted'
+  end
   if op == 'merge' then
     if ARGV[4] ~= 'provider_access_restricted' and ARGV[4] ~= 'provider_unavailable' then
       return redis.error_reply('invalid admission reason')
@@ -511,12 +536,14 @@ class RedisProviderCooldown:
                     # increment. Admission waits until this write is confirmed.
                     await self._command("merge", self._fallback.remaining(flow), flow=flow)
                 reason, remaining, count = await self._command("read", flow=flow)
-                if not remaining:
+                if not remaining and flow == "login":
                     # A hold written before the split lives on the legacy shared
-                    # key. It still defers both flows until it expires naturally.
+                    # key. Only the login flow inherits it; query admission never
+                    # reads the legacy key, so a pre-split login hold cannot defer
+                    # seat queries after the split.
                     legacy_reason, legacy_remaining, _ = await self._command("read", flow="legacy")
                     if legacy_remaining:
-                        reason, remaining, count = legacy_reason, legacy_remaining, count
+                        reason, remaining = legacy_reason, legacy_remaining
             except Exception as error:  # noqa: BLE001 -- storage and schema errors deny admission, redacted.
                 # Name only the closed type, like the escalation paths below: the
                 # deferral alone cannot tell a down store from an ACL denial, a
@@ -558,6 +585,14 @@ class RedisProviderCooldown:
         async with self._lock:
             await self._fallback.query_failed(seconds, flow=flow)
             await self._observe("query", seconds, flow=flow)
+
+    async def query_restricted(
+        self, duration_seconds: int, *, flow: ProviderCooldownFlow = "query"
+    ) -> None:
+        seconds = _duration(duration_seconds, MINIMUM_PROTECTION_SECONDS)
+        async with self._lock:
+            await self._fallback.query_restricted(seconds, flow=flow)
+            await self._observe("query_restricted", seconds, flow=flow)
 
     async def login_failed(self, status: int | None, failure: str | None) -> None:
         if type(status) is not int or not 500 <= status <= 599 or failure != "http_error":

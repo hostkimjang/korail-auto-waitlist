@@ -198,13 +198,13 @@ class _RedisFixture:
             state["count"] = 0
         elif operation == "merge":
             state["count"] = max(int(state["count"]), minimum_count)
-        if operation in {"login", "query", "protection", "merge"}:
+        if operation in {"login", "query", "protection", "merge", "query_restricted"}:
             candidate = self.now + seconds
             if candidate > int(state["deadline"]):
                 state["deadline"] = candidate
                 state["reason"] = (
                     "provider_access_restricted"
-                    if operation == "protection"
+                    if operation in {"protection", "query_restricted"}
                     else "provider_unavailable"
                 )
                 if operation == "merge":
@@ -230,10 +230,29 @@ async def test_new_redis_owner_reads_persisted_hold_and_login_sequence() -> None
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await RedisProviderCooldown(redis).check()
     assert caught.value.retry_after_seconds == 600
-    # Each read now also probes the legacy shared key (transition window).
     # The first read probes the legacy shared key; the second read already
     # sees the login hold and skips the legacy probe.
     assert redis.operations == ["login", "read", "read", "login", "read"]
+
+
+async def test_legacy_shared_hold_defers_login_but_never_queries() -> None:
+    redis = _RedisFixture()
+    # Simulate a pre-split hold on the shared key, as written before the
+    # login/query split (the current production state at 1.5.32 rollout).
+    redis._admissions[LEGACY_KEY] = {
+        "deadline": redis.now + 21_600,
+        "reason": "provider_access_restricted",
+        "count": 0,
+    }
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check("login")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        21_600,
+    )
+    # The split exists so a login verdict does not defer seat queries; the
+    # legacy hold must not leak into the query flow.
+    await RedisProviderCooldown(redis).check("query")
 
 
 async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
@@ -246,6 +265,35 @@ async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
         21_600,
     )
     assert redis.escalation_operations == ["bump"]
+
+
+async def test_query_restricted_persists_reason_without_ladder_or_login_hold() -> None:
+    redis = _RedisFixture()
+    await RedisProviderCooldown(redis).query_restricted(600, flow="query")
+    # The hold survives a fresh owner and keeps its own reason and interval.
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await RedisProviderCooldown(redis).check("query")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        600,
+    )
+    assert redis.operations == ["query_restricted", "read"]
+    assert redis.escalation_operations == []
+    # Login admission is untouched: a query restriction never defers logins.
+    await RedisProviderCooldown(redis).check("login")
+
+
+async def test_memory_query_restricted_keeps_reason_and_respects_floor() -> None:
+    now = [1_700_000_000.0]
+    hold = MemoryProviderCooldown(clock=lambda: now[0])
+    await hold.query_restricted(30)
+    with pytest.raises(ProviderCooldownDeferred) as caught:
+        await hold.check("query")
+    assert (caught.value.reason, caught.value.retry_after_seconds) == (
+        "provider_access_restricted",
+        60,
+    )
+    await hold.check()
 
 
 async def test_redis_protection_escalation_ladder_survives_restarts_and_resets() -> None:

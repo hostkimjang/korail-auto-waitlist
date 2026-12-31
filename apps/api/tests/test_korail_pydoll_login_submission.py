@@ -493,8 +493,11 @@ def test_owner_does_not_retain_url_body_or_headers() -> None:
     owner.on_request_will_be_sent(event)
     owner.on_response_received(response(url="https://www.korail.com/fixture-private-path"))
     state = repr(vars(owner)) + repr(owner.snapshot())
-    for value in ("fixture-private-path", "fixture-body", "fixture-header", "fixture-value"):
+    # Header NAMES are retained by design (names only, never values); the
+    # URL path and the body value stay private.
+    for value in ("fixture-private-path", "fixture-body", "fixture-value"):
         assert value not in state
+    assert "fixture-header" in state
 
 
 @pytest.mark.parametrize(

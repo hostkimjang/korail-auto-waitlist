@@ -53,6 +53,10 @@ INSTALL_PROBE_VALUE: dict[str, Any] = {
     "dpSerialType": "function",
     "dpSubmitType": "function",
     "dpSymbolType": "undefined",
+    "dpCnfType": "object",
+    "dponType": "undefined",
+    "webglPresent": True,
+    "webglRenderer": "ANGLE (SwiftShader)",
     "xhrOpen": {"present": True, "argc": 5, "length": 2317, "native": False},
     "xhrSend": {"present": True, "argc": 1, "length": 1802, "native": False},
     "windowFetch": {"present": True, "argc": 1, "length": 44, "native": True},
@@ -148,6 +152,10 @@ def test_parse_install_probe_keeps_booleans_lengths_and_tokens() -> None:
     assert parsed["dp_serial_typeof"] == "function"
     assert parsed["dp_submit_typeof"] == "function"
     assert parsed["dp_symbol_key_typeof"] == "undefined"
+    assert parsed["dp_cnf_typeof"] == "object"
+    assert parsed["dpon_typeof"] == "undefined"
+    assert parsed["webgl_present"] is True
+    assert parsed["webgl_renderer"] == "ANGLE (SwiftShader)"
     assert parsed["xhr_open"] == {
         "present": True,
         "arg_count": 5,
@@ -176,11 +184,16 @@ def test_parse_install_probe_payload_carries_no_free_text() -> None:
     for key, value in parsed.items():
         if key == "dynapath_window_keys":
             continue
-        assert isinstance(value, str) is False or value in {
-            "object",
-            "function",
-            "undefined",
-        }, (key, value)
+        assert (
+            isinstance(value, str) is False
+            or value
+            in {
+                "object",
+                "function",
+                "undefined",
+            }
+            or key == "webgl_renderer"
+        ), (key, value)
     assert "function (" not in serialized
     assert "native code]" not in serialized  # raw toString text, not the flag
 

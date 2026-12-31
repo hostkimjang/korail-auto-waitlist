@@ -175,6 +175,8 @@ from .reservations.provider_confirmation.contracts import ReservationConfirmatio
 from .reservations.provider_confirmation.korail import KorailSameSessionDetailEvidence
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     from .korail_sidecar.provider_cooldown import ProviderCooldown
     from .korail_sidecar.pydoll.page_contracts import (
         PydollIssuedTicketListSnapshot,
@@ -242,6 +244,10 @@ class PydollBrowserSession(Protocol):
     ) -> KorailHttpReplayPlan: ...
 
     async def submit_once(self) -> None: ...
+
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[object]: ...
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None: ...
 
     async def wait_for_result(self) -> PydollPageSnapshot: ...
 
@@ -727,6 +733,10 @@ class _PydollSession:
         _login_submission_context_owner.observe_login_submission
     )
     _observe_dynpath_asset_journal = staticmethod(_dynpath_forensics_owner.observe_dynpath_assets)
+    _capture_dynpath_install_evidence = staticmethod(
+        _dynpath_forensics_owner.capture_dynpath_install_forensics
+    )
+    _dynpath_env_timeout_seconds = _dynpath_forensics_owner.DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS
     _read_reservation_list_response = staticmethod(
         _reservation_list_response_owner.read_reservation_list
     )
@@ -1093,7 +1103,12 @@ class _PydollSession:
             if capture_started:
                 self._http_capture_start = len(await self._tab.get_network_logs())
         self._opened_once = True
-        return await self.navigate(url)
+        # The dyna asset journal must span the actual go_to: opening it in the
+        # actor around navigate_fresh would bind the listener to the previous
+        # tab when a fresh tab is created here. The install probe runs in the
+        # actor after this returns (the lookup has already started).
+        async with self.dynapath_asset_window():
+            return await self.navigate(url)
 
     async def read_reservation_list(self) -> PydollReservationListSnapshot:
         """Open the official list without selecting rows or clicking actions."""
@@ -1279,6 +1294,28 @@ class _PydollSession:
     async def submit_once(self) -> None:
         self._search_entry_path = "ui_panel"
         await self._search_driver.submit_once()
+
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[object]:
+        """Evidence-only dyna asset journal around one search navigation."""
+
+        return self._observe_dynpath_asset_journal(self._tab, event_logger=logger)
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        """Log the DynaPath install state of the current search document.
+
+        Evidence only: never gates the lookup. On the UI path this runs just
+        before the submit click (install plus page environment, matching the
+        login capture); on the direct-navigation path the lookup has already
+        started, so the install state alone is read (no environment chain).
+        """
+
+        await self._capture_dynpath_install_evidence(
+            lambda command: self._tab._execute_command(command),
+            event_logger=logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+            env_timeout_seconds=self._dynpath_env_timeout_seconds,
+            include_env=include_env,
+        )
 
     async def wait_for_result(self) -> PydollPageSnapshot:
         from .korail_sidecar.pydoll.search_response_diagnostic import wait_with_search_diagnostic

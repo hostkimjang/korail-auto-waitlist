@@ -2318,8 +2318,10 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
   기동 계약 플래그(`--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--no-first-run`,
   `--no-default-browser-check` 등)는 허용 목록에 있어 그대로 표시되므로 `-8002` 조사 시 플래그 유무를 이 로그로
   바로 확인할 수 있습니다. 인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
-- 1.5.30부터 `--user-agent=[REDACTED]`는 열차 조회용 Chrome에만 붙습니다. 로그인용 Chrome은 실제 리눅스
-  Chrome으로 표시합니다. 두 Chrome 모두 1.5.24~1.5.29에는 이 인자가 있었고 1.5.23 이하에는 없었습니다.
+- 1.5.33부터 로그인용과 열차 조회용 Chrome 모두 `--user-agent` 인자가 없습니다. 두 Chrome을 실제 리눅스 Chrome으로
+  표시하며, 이 인자가 기록에 보이면 이전 이미지가 섞인 것입니다. 1.5.24~1.5.29와 1.5.31~1.5.32에는 두 Chrome에,
+  1.5.30에는 조회용 Chrome에만 맥 표시가 붙었습니다. 컨테이너의 Chrome에는 소프트웨어 WebGL 인자
+  `--use-angle=swiftshader`와 `--enable-unsafe-swiftshader`가 붙습니다.
   예매 단계는 로그인용 Chrome에서 열차를 다시 조회하므로 `-2000` 안내로 중단될 수 있습니다.
 - 현재 브라우저 설정에도 12월 28일까지 조회 거절(`macro_err1`)이 이어졌습니다. 호스트 Chrome에서의
   수동 조회 성공만으로 운영사가 어느 조건을 검사하는지 확정할 수 없습니다.
@@ -2329,28 +2331,26 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
   폴백으로 강등됩니다(`pre_submit_snapshot`→`_port._snapshot`, `read_control_state`→`execute_script`) — 폴백에서도
   `Runtime.enable`은 미발송이지만 `Runtime.evaluate`가 재유입될 수 있습니다.
   공지 분류기(`search_notice`)의 `Runtime.evaluate`와 pydoll 요소 조회·클릭 내부의 `Runtime.evaluate`/`callFunctionOn`은
-  잔존합니다(도메인 enable 없음). 현재 수정 작업 트리에서는 실제 Chrome의 역·날짜·시각 입력을 유일한 DOM 요소에
+  잔존합니다(도메인 enable 없음). 1.5.33부터는 실제 Chrome의 역·날짜·시각 입력을 유일한 DOM 요소에
   연결된 접근성 트리 값으로 확인하며, 날짜 적용 뒤에도 요청값 캐시만으로 일치 판정을 내리지 않습니다. 승객 표시는
-  가시 컨트롤이 유일할 때만 인정합니다. 실제 코레일 화면의 접근성 구조와 UI 시각 클릭의 안정성은 아직 미검증이고,
-  관리형 1.5.30 이미지에는 이 수정이 반영되지 않았습니다. 결과 수신은 기존 네트워크 응답 캡처를 유지합니다.
-- 작업 트리의 조회 보호 로그에는 `marker_visibility=visible|css_hidden|unresolved`가 추가됩니다. 이는 마커를 본 뒤
+  가시 컨트롤이 유일할 때만 인정합니다. 실제 코레일 화면의 접근성 구조와 UI 시각 클릭의 안정성은 아직
+  미검증입니다. 결과 수신은 기존 네트워크 응답 캡처를 유지합니다.
+- 1.5.33부터 조회 보호 로그에는 `marker_visibility=visible|css_hidden|unresolved`가 추가됩니다. 이는 마커를 본 뒤
   최대 0.5초 동안 계산 스타일과 레이아웃을 읽은 진단값이며 보호 판정·쿨다운을 바꾸지 않습니다.
   `visible`도 실제 화면의 모든 가림 상태를 증명하지 않고, 판독 실패·시간 초과는 `unresolved`입니다.
-  이 필드는 운영 1.5.30 이미지에 아직 없습니다.
-- 작업 트리의 Pydoll·Playwright 조회 판독은 정확한 `CODE : -2000` 안내와 과거 열차 행이 함께
+- 1.5.33부터 Pydoll·Playwright 조회 판독은 정확한 `CODE : -2000` 안내와 과거 열차 행이 함께
   있어도 그 행을 좌석 성공으로 반환하지 않고 `source_unavailable`로 종료합니다. 이 화면 문구만으로
   공식 업무 보호 응답을 확정할 수 없어 새 보호 쿨다운으로 승격하지 않습니다. 스타일시트에 숨은
   문구가 남을 수 있으므로 실제 표시 여부와 업무 응답의 일치성은 별도 확인이 필요합니다.
-- 작업 트리의 Pydoll 결과 대기 종료 로그 `event=search_response_diagnostic`은 한 대기마다 한 번
+- 1.5.33부터 Pydoll 결과 대기 종료 로그 `event=search_response_diagnostic`은 한 대기마다 한 번
   비민감 카운터와 `rows`를 기록합니다. `observed/completed_json/unreadable/pending`과 `web_s_` 부분집합은
   공식 2xx XHR·Fetch 응답 후보의 **결과 대기 종료 시점** 수치이며 `completed_json`은 업무 성공이
   아닌 JSON 파싱 완료입니다. `macro_protection=True`만 기존 최상위 업무 보호 양성이고,
   `saturated=True`이면 64건 상한 때문에 `web_s_observed=0`도 실제 요청 부재를 뜻하지 않습니다.
   후보 필터 밖의 응답도 수치에 없으며 JS 다운로드·실행이나 서버 판정식은 확인할 수 없습니다.
   검색 세대가 바뀐 대기는 `result=stale_generation`만 기록합니다. 원문 URL·본문·헤더·쿠키·토큰은
-  로그에 남지 않고, 이 진단은 보호 판정·쿨다운·재시도 정책을 바꾸지 않습니다. 운영 1.5.30 이미지에는
-  아직 반영되지 않았습니다.
-- 작업 트리의 탭 교체 경로는 이전 탭에서 늦게 도착한 네트워크 콜백을 현재 탭 증거로
+  로그에 남지 않고, 이 진단은 보호 판정·쿨다운·재시도 정책을 바꾸지 않습니다.
+- 1.5.33부터 탭 교체 경로는 이전 탭에서 늦게 도착한 네트워크 콜백을 현재 탭 증거로
   받아들이지 않습니다. 가짜 탭 회귀에서 교체 후 이전 콜백이 새 조회에 섞이던 상태를
   재현·수정했습니다. 실제 공식 조회의 복구 여부는 이 로컬 관측 경계 수정으로 증명되지 않습니다.
 - `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.

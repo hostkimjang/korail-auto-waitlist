@@ -190,6 +190,15 @@ class LoginRequestDiagnostic:
     response_schema_fields: tuple[str, ...] = ()
     response_err_codes: tuple[str, ...] = ()
     request_security_header_names: tuple[str, ...] | None = None
+    # Sorted, lowercased header NAMES only (values never kept), so a future
+    # -8003 run can show which headers the wire request carried. None means
+    # CDP supplied no header map; an empty tuple means none were observed.
+    request_header_names: tuple[str, ...] | None = None
+    response_header_names: tuple[str, ...] | None = None
+    # Bounded request body field NAMES (values discarded by _bounded_payload_keys).
+    # A ts.wseq-style field name, if present, is visible here without keeping values.
+    request_payload_field_names: tuple[str, ...] | None = None
+    request_body_length: int | None = None
     # None means CDP did not supply request headers; an empty tuple means the headers were
     # observed and none of the closed security names was present. Values are never kept.
     # Closed evidence for the DynaPath decoration header (lead steering t_fe9a7c4b, from
@@ -285,6 +294,16 @@ def _public_bundle_pin_drift(url: object) -> bool:
     except ValueError:
         return False
     return match is not None and match[1] != _PUBLIC_CALLSITE_BUNDLE_HASH
+
+
+def _header_names(headers: object) -> tuple[str, ...] | None:
+    """Sorted, lowercased header names only; values are never kept."""
+
+    if not isinstance(headers, Mapping):
+        return None
+    return tuple(
+        sorted({key.lower() for key in headers if isinstance(key, str) and 0 < len(key) <= 128})
+    )
 
 
 def _security_header_names(headers: object) -> tuple[str, ...] | None:
@@ -1314,10 +1333,14 @@ class PydollLoginSubmission:
                 self._fail("ambiguous")
                 self._telemetry_excluded_other += 1
                 return None
+            post_data = request.get("postData") if method == "POST" else None
             payload_role, request_payload_shape = (
-                _request_payload_diagnostics(request.get("postData"))
+                _request_payload_diagnostics(post_data)
                 if method == "POST"
                 else ("unresolved", "absent")
+            )
+            payload_keys, _payload_outcome = (
+                _bounded_payload_keys(post_data) if post_data is not None else (None, "absent")
             )
             if payload_role == "login_submission":
                 # The exact wire field set is the content identity of the login
@@ -1337,6 +1360,15 @@ class PydollLoginSubmission:
                     initiator_handle_login=False,
                     initiator_complete=False,
                     request_security_header_names=_security_header_names(request.get("headers")),
+                    request_header_names=_header_names(request.get("headers")),
+                    request_payload_field_names=(
+                        tuple(sorted(payload_keys)) if payload_keys is not None else None
+                    ),
+                    request_body_length=(
+                        len(post_data.encode("utf-8", errors="ignore"))
+                        if isinstance(post_data, str)
+                        else None
+                    ),
                     request_dynapath_deferred=_deferred_header_evidence(request.get("headers")),
                     evidence_complete=self._diagnostic_evidence_complete
                     and params.get("redirectResponse") is None,
@@ -1435,6 +1467,7 @@ class PydollLoginSubmission:
             self._diagnostics[index] = replace(
                 self._diagnostics[index],
                 response_media=_response_media(response.get("mimeType")),
+                response_header_names=_header_names(response.get("headers")),
                 response_dynapath_deferred=_deferred_header_evidence(response.get("headers")),
             )
         if (

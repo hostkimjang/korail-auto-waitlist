@@ -358,9 +358,7 @@ def test_slick_current_disabled_first_slide_counts_as_selected() -> None:
                 enabled=False,
                 aria_disabled="true",
                 classes=("disabled",),
-                slide_classes=(
-                    "slick-slide", "slick-active", "slick-current"
-                )
+                slide_classes=("slick-slide", "slick-active", "slick-current")
                 if hour == 7
                 else ("slick-slide", "slick-active"),
             ),
@@ -387,6 +385,8 @@ def test_slick_current_disabled_first_slide_counts_as_selected() -> None:
         )
         is False
     )
+
+
 def test_all_disabled_active_group_is_still_the_current_window() -> None:
     # After paging back, the official picker renders the whole active group
     # as SPAN.disabled. The window must still be that group so the driver
@@ -398,9 +398,7 @@ def test_all_disabled_active_group_is_still_the_current_window() -> None:
                 enabled=False,
                 aria_disabled="true",
                 classes=("disabled",),
-                slide_classes=(
-                    "slick-slide", "slick-active", "slick-current"
-                )
+                slide_classes=("slick-slide", "slick-active", "slick-current")
                 if hour == 11
                 else ("slick-slide", "slick-active"),
             ),

@@ -467,3 +467,55 @@ async def test_real_chrome_distinguishes_css_hidden_marker_without_changing_verd
                 "protection",
                 "marker_code_8003",
             )
+
+
+@pytest.mark.asyncio
+async def test_pre_submit_snapshot_collects_visible_protection_surfaces() -> None:
+    tree = _tree()
+    html = tree["children"][0]
+    body = html["children"][1]
+    body["children"].extend(
+        [
+            {
+                "nodeType": 1,
+                "nodeName": "DIV",
+                "attributes": ["class", "popup"],
+                "children": [
+                    {"nodeType": 3, "nodeValue": "CODE:-8003"},
+                    {"nodeType": 3, "nodeValue": "허가되지 않은 요청입니다."},
+                ],
+            },
+            {
+                "nodeType": 1,
+                "nodeName": "DIV",
+                "attributes": ["class", "modal", "style", "display: none"],
+                "children": [{"nodeType": 3, "nodeValue": "CODE:-2000"}],
+            },
+            {
+                "nodeType": 1,
+                "nodeName": "DIV",
+                "attributes": ["role", "alert"],
+                "children": [{"nodeType": 3, "nodeValue": "CODE:-8003"}],
+            },
+            {
+                "nodeType": 1,
+                "nodeName": "DIV",
+                "attributes": ["class", "notice"],
+                "children": [{"nodeType": 3, "nodeValue": "일반 공지"}],
+            },
+        ]
+    )
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        if command["method"] == "DOM.getDocument":
+            return {"result": {"root": tree}}
+        if command["method"] == "Page.getNavigationHistory":
+            return {"result": {"currentIndex": 0, "entries": [{"url": "https://example.test/"}]}}
+        raise AssertionError(command)
+
+    snapshot = await pre_submit_snapshot(execute_command)
+
+    assert snapshot.protection_texts == (
+        "CODE:-8003허가되지 않은 요청입니다.",
+        "CODE:-8003",
+    )

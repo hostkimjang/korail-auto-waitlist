@@ -66,6 +66,8 @@ METHOD_INVENTORIES = {
         "begin_http_replay_capture",
         "export_http_replay_plan",
         "submit_once",
+        "dynapath_asset_window",
+        "capture_dynapath_install",
         "wait_for_result",
         "dismiss_search_notice",
         "expand_results",
@@ -159,6 +161,8 @@ METHOD_INVENTORIES = {
         "begin_http_replay_capture",
         "export_http_replay_plan",
         "submit_once",
+        "dynapath_asset_window",
+        "capture_dynapath_install",
         "wait_for_result",
         "dismiss_search_notice",
         "expand_results",
@@ -226,7 +230,10 @@ STATIC_OWNER_HOOKS = {
     "_login_submission_context_owner": {"observe_login_submission"},
     # Card t_b439f1cc: evidence-only dyna asset journal hook (card logic lives
     # in dynpath_install_forensics; the shell only binds it to the live tab).
-    "_dynpath_forensics_owner": {"observe_dynpath_assets"},
+    "_dynpath_forensics_owner": {
+        "capture_dynpath_install_forensics",
+        "observe_dynpath_assets",
+    },
     "_reservation_list_response_owner": {"read_reservation_list"},
     "_dom_interaction_owner": {
         "click_exact_text",
@@ -458,7 +465,12 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # lines) instead of relying on the owner's wall-clock defaults, and the
     # re-prime closure is split into a factory and a one-shot method (seven
     # more lines) so the shell keeps its flat method shape.
-    assert len(source.splitlines()) <= 1_690 + 2 + 2 + 2 + 4 + 6 + 5 + 10
+    # The search-path DynaPath evidence seams (dynapath_asset_window +
+    # capture_dynapath_install, logic in dynpath_install_forensics) add 32 lines
+    # and the navigate_fresh journal placement adds five more.
+    assert len(source.splitlines()) <= 1_690 + 2 + 2 + 2 + 4 + 6 + 5 + 10 + 32 + 5
+    # The evidence seam reaches its helpers through the forensics module that the
+    # facade already owns, so neither surface grows.
     assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")

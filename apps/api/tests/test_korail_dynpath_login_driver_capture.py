@@ -169,7 +169,10 @@ async def test_login_records_loader_in_journal_then_probe_before_submit(
         assert await session._login_driver._ensure_authenticated(_credential()) is False
 
     (journal_line,) = _lines(JOURNAL_MARKER, caplog)
-    (probe_line,) = _lines(PROBE_MARKER, caplog)
+    probe_lines = _lines(PROBE_MARKER, caplog)
+    assert len(probe_lines) == 2
+    probe_line, submit_probe_line = probe_lines
+    assert _payload(submit_probe_line)["env"] is None
     submit = session._submit_login_form
     assert isinstance(submit, AsyncMock)
     submit.assert_awaited_once()
@@ -218,7 +221,7 @@ async def test_login_records_loader_in_journal_then_probe_before_submit(
         and isinstance(command.get("params"), dict)
         and dynpath.INSTALL_PROBE_MARKER in str(command["params"].get("expression", ""))
     ]
-    assert len(probe_commands) == 1
+    assert len(probe_commands) == 2
 
 
 @pytest.mark.asyncio
@@ -235,7 +238,9 @@ async def test_login_still_probes_when_tab_cannot_host_the_journal(
     assert await session._login_driver._ensure_authenticated(_credential()) is False
 
     (journal_line,) = _lines(JOURNAL_MARKER, caplog)
-    (probe_line,) = _lines(PROBE_MARKER, caplog)
+    probe_lines = _lines(PROBE_MARKER, caplog)
+    assert len(probe_lines) == 2
+    probe_line = probe_lines[0]
     assert _payload(journal_line)["capture_errors"] == ["observer_setup_failed"]
     assert "fixture listener unsupported" not in journal_line
     assert _payload(probe_line)["install"]["window_fetch"]["native"] is True
@@ -260,8 +265,9 @@ async def test_probe_env_survives_the_login_install_budget_at_its_real_duration(
 
     assert await session._login_driver._ensure_authenticated(_credential()) is False
 
-    (probe_line,) = _lines(PROBE_MARKER, caplog)
-    payload = _payload(probe_line)
+    probe_lines = _lines(PROBE_MARKER, caplog)
+    assert len(probe_lines) == 2
+    payload = _payload(probe_lines[0])
     assert payload["env"] == {
         "has_focus": False,
         "visible": False,

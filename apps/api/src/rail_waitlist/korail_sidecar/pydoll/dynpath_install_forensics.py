@@ -91,6 +91,24 @@ DYNAPATH_INSTALL_PROBE_SOURCE: Final[str] = (
     }
   } catch (e) {}
   try { out.dpSymbolType = typeof window[Symbol.for('dp')]; } catch (e) {}
+  try { out.dpCnfType = typeof window.dpCnf; } catch (e) {}
+  try { out.dponType = typeof window._dpon; } catch (e) {}
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') || canvas.getContext('webgl2');
+    if (gl) {
+      out.webglPresent = true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      if (ext) {
+        const renderer = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+        if (typeof renderer === 'string' && renderer.length <= 128) {
+          out.webglRenderer = renderer;
+        }
+      }
+    } else {
+      out.webglPresent = false;
+    }
+  } catch (e) {}
   const probe = (holder, name) => {
     let fn;
     try { fn = holder ? holder[name] : undefined; } catch (e) { return { present: false }; }
@@ -330,6 +348,8 @@ def parse_install_probe(response: object) -> dict[str, object] | None:
         ("dpSerialType", "dp_serial_typeof"),
         ("dpSubmitType", "dp_submit_typeof"),
         ("dpSymbolType", "dp_symbol_key_typeof"),
+        ("dpCnfType", "dp_cnf_typeof"),
+        ("dponType", "dpon_typeof"),
     ):
         token = _typeof_token(value.get(source_key))
         if token is not None:
@@ -338,6 +358,16 @@ def parse_install_probe(response: object) -> dict[str, object] | None:
         wrapper = _wrapper_evidence(value.get(source_key))
         if wrapper is not None:
             parsed[field] = wrapper
+    webgl_present = _flag(value.get("webglPresent"))
+    if webgl_present is not None:
+        parsed["webgl_present"] = webgl_present
+    renderer = value.get("webglRenderer")
+    if (
+        isinstance(renderer, str)
+        and 0 < len(renderer) <= 128
+        and all(32 <= ord(char) <= 126 for char in renderer)
+    ):
+        parsed["webgl_renderer"] = renderer
     keys = value.get("dynaKeys")
     if isinstance(keys, list):
         clean = [
@@ -584,6 +614,7 @@ async def capture_dynpath_install_forensics(
     timeout_seconds: float = DYNAPATH_PROBE_TIMEOUT_SECONDS,
     env_timeout_seconds: float = DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
     flow: str | None = None,
+    include_env: bool = True,
 ) -> dict[str, object]:
     """Evaluate the install and page-environment probes; log one line.
 
@@ -629,24 +660,29 @@ async def capture_dynpath_install_forensics(
         payload["install"] = parsed
     else:
         capture_errors.append("install_probe_unreadable")
-    try:
-        async with asyncio.timeout(max(0.1, env_timeout_seconds)):
-            response = await execute_command(
-                {
-                    "method": "Runtime.evaluate",
-                    "params": {
-                        "expression": DYNAPATH_ENV_PROBE_SOURCE,
-                        "returnByValue": True,
-                        "awaitPromise": True,
-                    },
-                }
-            )
-        env = parse_env_probe(response)
-    except Exception:  # noqa: BLE001 -- the measurement is null-safe by contract.
-        env = None
-    payload["env"] = env
-    if env is None:
-        capture_errors.append("env_probe_unreadable")
+    if not include_env:
+        # The submit-time reading is the install state only; re-running the
+        # ~2.1s environment chain right before the click would delay it.
+        payload["env"] = None
+    else:
+        try:
+            async with asyncio.timeout(max(0.1, env_timeout_seconds)):
+                response = await execute_command(
+                    {
+                        "method": "Runtime.evaluate",
+                        "params": {
+                            "expression": DYNAPATH_ENV_PROBE_SOURCE,
+                            "returnByValue": True,
+                            "awaitPromise": True,
+                        },
+                    }
+                )
+            env = parse_env_probe(response)
+        except Exception:  # noqa: BLE001 -- the measurement is null-safe by contract.
+            env = None
+        payload["env"] = env
+        if env is None:
+            capture_errors.append("env_probe_unreadable")
     if capture_errors:
         payload["capture_errors"] = capture_errors
     event_logger.info(

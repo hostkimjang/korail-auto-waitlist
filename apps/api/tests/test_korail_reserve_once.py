@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
@@ -81,7 +81,7 @@ async def test_reservation_auth_lock_rechecks_hold_without_click_or_generation_c
     await client._session_lock.acquire()
     task = asyncio.create_task(client.reserve_once(reservation_request()))
     await asyncio.sleep(0)
-    await hold.query_failed()
+    await hold.login_failed(500, "http_error")
     client._session_lock.release()
     with pytest.raises(ProviderCooldownDeferred):
         await task
@@ -3995,6 +3995,7 @@ async def test_real_session_fresh_navigation_replaces_tab_before_direct_url() ->
     session._replace_tab = AsyncMock()  # type: ignore[method-assign]
     expected = PydollPageSnapshot("열차 조회 결과", ())
     session.navigate = AsyncMock(return_value=expected)  # type: ignore[method-assign]
+    session.dynapath_asset_window = nullcontext  # type: ignore[method-assign]
     valid_url = pydoll_module.build_korail_general_search_url(
         origin=KorailStationIdentity("0010", "대전"),
         destination=KorailStationIdentity("0001", "서울"),
@@ -4010,11 +4011,36 @@ async def test_real_session_fresh_navigation_replaces_tab_before_direct_url() ->
     assert "txtGoStartCode=0010" in valid_url
 
 
+@pytest.mark.parametrize("include_env", [False, True])
+async def test_real_session_search_evidence_runs_and_never_raises(include_env: bool) -> None:
+    # The facade deletes its owner modules after class creation, so a method that
+    # still names one fails only when it runs.
+    session = object.__new__(_PydollSession)
+    session.timeout_ms = 1000
+    commands: list[str] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(str(command["method"]))
+        raise RuntimeError("fixture evidence read failed")
+
+    session._chromium_lifecycle = SimpleNamespace(tab=SimpleNamespace(_execute_command=execute))
+
+    await session.capture_dynapath_install(include_env=include_env)
+
+    assert commands
+
+
 class ReplayCaptureSearchSession(ReservationFixtureSession):
     def __init__(self) -> None:
         super().__init__()
         self.capture_started = 0
         self.capture_exported = 0
+
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        return None
 
     async def begin_http_replay_capture(self) -> None:
         self.capture_started += 1

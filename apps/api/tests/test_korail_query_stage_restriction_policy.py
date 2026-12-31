@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from types import SimpleNamespace
@@ -145,8 +146,10 @@ async def test_query_stage_protection_keeps_only_query_cooldown_and_retry_recove
     assert client.calls == 1
 
     # 쿨다운 창 안의 재시도는 브라우저 두 번째 호출 없이 같은 제한으로 거절된다.
-    with pytest.raises(BrowserProtectionDetected):
+    # 보류는 재시작을 버티도록 공용 저장소의 조회 전용 항목에 있으므로 그 판정이 먼저 나온다.
+    with pytest.raises(ProviderCooldownDeferred) as deferred:
         await automation.search(request())
+    assert deferred.value.reason == "provider_access_restricted"
     assert client.calls == 1
 
     # 60초급 쿨다운 만료 후 재시도가 브라우저 조회에 그대로 성립해야 한다
@@ -179,7 +182,7 @@ async def test_repeated_query_stage_restrictions_never_freeze_the_account() -> N
         assert round(automation._cooldown.expires_at - clock.now) == expected_holds[cycle]
         # 홀드 안의 재시도는 Chromium에 도달하지 않는다 — 램프가 '거부 후 강제
         # 재시도'를 줄이는 동작 그 자체(버스트 방지).
-        with pytest.raises(BrowserProtectionDetected):
+        with pytest.raises(ProviderCooldownDeferred):
             await automation.search(request())
         assert client.calls == cycle + 1
         clock.now += float(expected_holds[cycle]) + 1.0
@@ -411,6 +414,12 @@ class _ReadOnlySession:
     def reset_search_state(self) -> None:
         return None
 
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        return None
+
     async def begin_http_replay_capture(self) -> None:
         raise AssertionError("reuse is disabled")
 
@@ -523,6 +532,12 @@ class _CapturingSuccessSession:
 
     def reset_search_state(self) -> None:
         self.submitted = False
+
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        return None
 
     async def begin_http_replay_capture(self) -> None:
         self.events.append("capture_begin")

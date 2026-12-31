@@ -1196,7 +1196,8 @@ async def test_login_diag_off_sends_no_stack_stealth_probes(
         for c in evaluates
     )
     assert sum(1 for c in evaluates if _is_visibility_reread(c)) == 4  # 2 points x before/after
-    assert sum(1 for c in evaluates if _is_dynpath_capture(c)) == 2  # install + env, after navigate
+    # install + env after navigate, then the submit-time install probe.
+    assert sum(1 for c in evaluates if _is_dynpath_capture(c)) == 3
     assert sum(1 for c in evaluates if _is_post_click_snapshot(c)) == 1
     # Card t_a089ede3: the failure-time modal probe rides the same observation
     # seam exactly once per failed attempt (the protected raise above).
@@ -1491,7 +1492,9 @@ async def test_slow_pacing_preserves_the_submission_window(
                 await session.ensure_authenticated(_credential())
             probe.assert_not_awaited()
 
-    assert operations == [("read", 4), ("record", 4), ("read", 4)]
+    # The entry admission read probes the login key then the legacy key; the
+    # submit-time record re-checks the login key, writes, then re-checks it.
+    assert operations == [("read", 4), ("read", 4), ("record", 4), ("read", 4), ("read", 4)]
     assert attempt.submission_dispatched
     submit.assert_awaited_once()
     (line,) = _window_lines(caplog)

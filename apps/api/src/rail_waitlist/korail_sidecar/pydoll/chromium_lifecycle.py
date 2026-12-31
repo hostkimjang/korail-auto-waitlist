@@ -7,7 +7,6 @@ import logging
 import os
 import shutil
 import socket
-import sys
 import subprocess
 import tempfile
 import time
@@ -377,6 +376,8 @@ def chromium_launch_argv_text(command: list[str]) -> str:
         "--disable-sync",
         "--restore-last-session",
         "--profile-directory=Default",
+        "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
     }
     masked_flags = {
         "--proxy-server",
@@ -628,12 +629,11 @@ def configure_chromium_options(
         chromium_options.add_argument("--restore-last-session")
     for argument in chromium_sandbox_arguments():
         chromium_options.add_argument(argument)
-    if os.name != "nt" and sys.platform.startswith("linux"):
-        # Linux containers have no GPU, so Chrome reports no WebGL context.
-        # KORAIL's search flow then answers the /web_s/ lookup with
-        # macro_err1 and renders -2000. SwiftShader restores a WebGL
-        # context (software rendered) and the same search returned rows
-        # in two container runs. Host Chrome keeps its real GPU path.
+    if os.name != "nt" and os.uname().sysname == "Linux":
+        # Linux containers have no GPU, so Chrome reports no WebGL context at all.
+        # In the 2026-12-30 comparison the search was refused without a context and
+        # returned rows with SwiftShader (software rendered). This is a local
+        # correlation, not a confirmed server rule. Host Chrome keeps its real GPU.
         chromium_options.add_argument("--use-angle=swiftshader")
         chromium_options.add_argument("--enable-unsafe-swiftshader")
     set_chromium_binary(chromium_options)

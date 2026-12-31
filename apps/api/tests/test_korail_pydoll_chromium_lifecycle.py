@@ -25,6 +25,7 @@ from rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle import (
     PydollChromiumLifecycle,
     PydollChromiumPhase,
     PydollChromiumRuntime,
+    chromium_launch_argv_text,
     cleanup_dedicated_profile_singletons,
     configure_chromium_options,
     finish_owned_cleanup,
@@ -295,14 +296,23 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     assert options.arguments.count("--disable-blink-features=AutomationControlled") == 1
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
+    assert browser_facade._set_chromium_binary is set_chromium_binary
+    assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
+    assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium
+
+
+class _FakeUname:
+    def __init__(self, sysname: str) -> None:
+        self.sysname = sysname
+
 
 def test_linux_launch_enables_software_webgl(monkeypatch: pytest.MonkeyPatch) -> None:
     # Linux containers have no GPU, so Chrome reports no WebGL context and
-    # KORAIL answers /web_s/ with macro_err1 (-2000). SwiftShader restores
-    # a WebGL context; the flag must be Linux-only so host Chrome keeps
-    # its real GPU path.
-    monkeypatch.setattr(lifecycle_module.sys, "platform", "linux")
+    # the /web_s/ lookup answered macro_err1 (-2000) in the 2026-12-30
+    # paired flow record. SwiftShader restores a WebGL context; the flag
+    # must be Linux-only so host Chrome keeps its real GPU path.
     monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.setattr(lifecycle_module.os, "uname", lambda: _FakeUname("Linux"))
     monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
     options = _Options()
 
@@ -311,10 +321,16 @@ def test_linux_launch_enables_software_webgl(monkeypatch: pytest.MonkeyPatch) ->
     assert options.arguments.count("--use-angle=swiftshader") == 1
     assert options.arguments.count("--enable-unsafe-swiftshader") == 1
 
+    # The launch log must show the flags instead of [REDACTED] so a later
+    # -2000 forensic can tell whether SwiftShader was actually passed.
+    rendered = chromium_launch_argv_text(["google-chrome", *options.arguments])
+    assert "--use-angle=swiftshader" in rendered
+    assert "--enable-unsafe-swiftshader" in rendered
+
 
 def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(lifecycle_module.sys, "platform", "darwin")
     monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.setattr(lifecycle_module.os, "uname", lambda: _FakeUname("Darwin"))
     monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
     options = _Options()
 
@@ -322,10 +338,6 @@ def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -
 
     assert "--use-angle=swiftshader" not in options.arguments
     assert "--enable-unsafe-swiftshader" not in options.arguments
-
-    assert browser_facade._set_chromium_binary is set_chromium_binary
-    assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
-    assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium
 
 
 @pytest.mark.parametrize("profile_mode", ["ephemeral", "dedicated_auto"])
@@ -337,6 +349,7 @@ def test_login_and_search_browsers_keep_the_real_browser_identity(
     monkeypatch.setenv("KORAIL_BROWSER_PROFILE_MODE", profile_mode)
     monkeypatch.setenv("KORAIL_BROWSER_PROFILE_DIR", str(_dedicated_profile(tmp_path)))
     monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    monkeypatch.setattr(lifecycle_module.os, "uname", lambda: _FakeUname("Linux"))
     launched: dict[str, list[str]] = {}
     client = browser_facade.PydollKorailBrowserClient(headless=False)
     # Drive the wiring the adapter uses, not a flag this test sets itself.
@@ -347,13 +360,14 @@ def test_login_and_search_browsers_keep_the_real_browser_identity(
         options = _Options()
         context = cast(Any, factory(client.page_url, client.timeout_ms, False))
         context._session._chromium_lifecycle._options_configurer(options, headless=False)
-        launched[role] = [
-            argument for argument in options.arguments if argument.startswith("--user-agent")
-        ]
+        launched[role] = options.arguments
 
     # KORAIL refused every recorded login and production search that carried a fixed
     # Mac User-Agent (-8003), so neither browser may override Chrome's own identity.
-    assert launched == {"login": [], "search": []}
+    for arguments in launched.values():
+        assert not any(argument.startswith("--user-agent") for argument in arguments)
+        assert arguments.count("--use-angle=swiftshader") == 1
+        assert arguments.count("--enable-unsafe-swiftshader") == 1
 
 
 @pytest.mark.parametrize(

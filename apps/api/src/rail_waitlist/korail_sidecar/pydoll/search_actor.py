@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from datetime import time as clock_time
@@ -136,6 +137,13 @@ class KorailPydollReadOnlySearchSession(Protocol):
         complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot: ...
 
+    # Evidence-only DynaPath capture (same closed shapes as the login path).
+    # The production session wires both to the real CDP seams, and every session
+    # fake must provide inert versions because the actor always calls them.
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[object]: ...
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None: ...
+
 
 class KorailPydollReadOnlySearchSessionContext(Protocol):
     async def __aenter__(self) -> KorailPydollReadOnlySearchSession: ...
@@ -186,6 +194,7 @@ class PydollReadOnlySearchActor:
         session_reuse_max_searches: int,
         station_identity_resolver: KorailStationIdentityResolver | None,
         monotonic: Callable[[], float],
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         cleanup: Cleanup,
         response_safety_guard: ResponseSafetyGuard,
         http_replay_client_factory: KorailHttpReplayClientFactory,
@@ -203,10 +212,22 @@ class PydollReadOnlySearchActor:
         self._session_reuse_max_searches = session_reuse_max_searches
         self._station_identity_resolver = station_identity_resolver
         self._monotonic = monotonic
+        self._sleep = sleep
         self._cleanup = cleanup
         self._response_safety_guard = response_safety_guard
         self._event_logger = event_logger
         self._provider_cooldown = provider_cooldown
+        # Direct-navigation lookups skip the search form entirely. A protection
+        # verdict on that path may mean the entry itself is scored, so after the
+        # first one this actor falls back to the UI form path (which the login
+        # actor already uses) instead of re-entering the same scored entry.
+        self._direct_navigation_protected = False
+        # A replay lease reuses a captured request's headers, body values and
+        # cookies verbatim. If a replay of a route is scored, that route's
+        # capture is unusable, so the actor stops replaying that route and
+        # falls back to the browser flow for it. Other routes keep their own
+        # leases (per-route retirement is the manager's contract).
+        self._replay_protected_routes: set[tuple[str, str]] = set()
         self._search_lock = asyncio.Lock()
         self._active_session: _ActiveReadOnlySearchSession | None = None
         self._http_replay_manager = PydollHttpReplayManager(
@@ -240,29 +261,33 @@ class PydollReadOnlySearchActor:
         await self.check_admission()
         async with self._search_lock:
             await self.check_admission()
-            try:
-                # A bounded observation never consumes or installs a full-day plan.
-                replayed = (
-                    None
-                    if request.watch_targets
-                    else await self._http_replay_manager.try_search(request)
-                )
-            except BrowserProviderUnavailable as error:
-                await self.observe_provider_unavailable(error)
-                raise
-            except (BrowserProtectionDetected, BrowserRateLimited):
-                # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19 정책
-                # 개정). 쿨다운·재시도 페이싱은 코디네이터의 프로세스 로컬 게이트가
-                # 전담하고, 공유 에스컬레이션은 로그인 경로만 사용한다.
-                raise
+            replayed = None
+            # A bounded observation never consumes or installs a full-day plan.
+            if (
+                not request.watch_targets
+                and (request.origin, request.destination) not in self._replay_protected_routes
+            ):
+                try:
+                    replayed = await self._http_replay_manager.try_search(request)
+                except BrowserProviderUnavailable as error:
+                    await self.observe_provider_unavailable(error)
+                    raise
+                except (BrowserProtectionDetected, BrowserRateLimited):
+                    # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19 정책
+                    # 개정). 쿨다운·재시도 페이싱은 코디네이터의 프로세스 로컬 게이트가
+                    # 전담하고, 공유 에스컬레이션은 로그인 경로만 사용한다.
+                    self._replay_protected_routes.add((request.origin, request.destination))
+                    raise
             if replayed is not None:
                 return replayed
-            direct_url = await self.direct_search_url(
-                request.origin,
-                request.destination,
-                request.travel_date,
-                request.departure_from,
-            )
+            direct_url = None
+            if not self._direct_navigation_protected:
+                direct_url = await self.direct_search_url(
+                    request.origin,
+                    request.destination,
+                    request.travel_date,
+                    request.departure_from,
+                )
             cold_recovery_used = False
             while True:
                 await self.check_admission()
@@ -280,7 +305,8 @@ class PydollReadOnlySearchActor:
                         session.reset_search_state()
                     if direct_url is None:
                         stage = "load_page"
-                        self._response_safety_guard(await session.open(), stage)
+                        async with session.dynapath_asset_window():
+                            self._response_safety_guard(await session.open(), stage)
                         stage = "choose_origin"
                         await session.choose_station("departure", request.origin)
                         stage = "choose_destination"
@@ -297,6 +323,7 @@ class PydollReadOnlySearchActor:
                         )
                         stage = "submit_search"
                         await self.check_admission()
+                        await session.capture_dynapath_install(include_env=True)
                         await session.submit_once()
                     else:
                         # Navigation itself starts the one official business lookup.
@@ -306,7 +333,15 @@ class PydollReadOnlySearchActor:
                         )
                         stage = "direct_navigation"
                         await self.check_admission()
+                        # navigate_fresh opens the dyna asset journal itself, after
+                        # any fresh-tab replacement, so the listener binds to the
+                        # tab that actually navigates.
                         self._response_safety_guard(await session.navigate_fresh(direct_url), stage)
+                        await session.capture_dynapath_install(include_env=False)
+                        # The lookup already started during navigation, but the
+                        # marker may still be rendering. Give the first poll a
+                        # chance to see it instead of returning a stale snapshot.
+                        await self._sleep(0.5)
                     stage = "wait_result"
                     snapshot = await session.wait_for_result()
                     self._response_safety_guard(snapshot, stage)
@@ -354,6 +389,8 @@ class PydollReadOnlySearchActor:
                 except (BrowserProtectionDetected, BrowserRateLimited):
                     # 조회 단계 제한은 공유 로그인 홀드로 승격하지 않는다(12-19 정책
                     # 개정): 세션 정리와 재발생만 유지하고 쿨다운은 코디네이터가 담당한다.
+                    if stage in {"direct_navigation", "wait_result"}:
+                        self._direct_navigation_protected = True
                     if lease is not None and lease.persistent:
                         await self._discard_active_session()
                     raise

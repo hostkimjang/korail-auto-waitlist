@@ -1,6 +1,6 @@
 # 코레일 조회·로그인 제한 상세 조사 자료
 
-12월 23일부터 31일까지 이어진 제한을 조사하며 남긴 상세 기록과 측정값입니다. 결론부터 보려면
+12월 23일부터 이어진 제한과 1월 1일 후속 조사를 담은 기록과 측정값입니다. 결론부터 보려면
 [연구 노트](../KORAIL_RESTRICTION_RESEARCH.md)를, 운영에서 일어난 일은 [장애 기록](../INCIDENTS.md)을 읽으세요.
 
 현재 채택한 구성은 [운영 브라우저 환경](../KORAIL_RESTRICTION_RESEARCH.md#현재-운영에서-채택한-브라우저-환경)에,
@@ -12,7 +12,7 @@
 
 | 문서 | 내용 |
 | --- | --- |
-| [자동 대기와 로그인 유지 검증](production-verification-2026-12-31.md) | 1.5.33의 두 차례 조회 제한과 마지막 381건 연속 성공, 결제 대기 전이, 1.5.34 교체 후 인증 확인 |
+| [자동 대기와 로그인 유지 검증](production-verification-2026-12-31.md) | 1.5.33의 두 차례 제한과 마지막 381건 연속 성공, 1.5.34의 조회 제한 중 로그인 확인 네 번, 1.5.35 교체 후 관측 |
 | [브라우저·JavaScript 조사](browser-js-debug-2026-12-29.md) | 가장 긴 기록입니다. 브라우저별 결과, 전송값 비교, 페이지 JavaScript의 조회 순서, 동적 스크립트의 관측 범위, 레일웨잇 내부 경로, 가설별 판정 |
 | [30일 흐름 기록](flow-record-2026-12-30.md) | 맥과 컨테이너의 같은 조회를 요청 순서, 헤더 이름, 본문 필드 이름, 화면 변화까지 비교한 원본 기록. WebGL 설정을 바꾼 시험 포함 (영어) |
 | [REA 진입 비교](rea-entry-comparison-2026-12-28.md) | REA 7.2.0으로 조회 화면에만 진입한 두 실행에서 요청·응답·전송 완료를 맞춘 방법과 소요 시간 |
@@ -30,6 +30,7 @@
 | [production-watch-minutes-2026-12-31.csv](data/production-watch-minutes-2026-12-31.csv) | 15:35~16:25, 자동 대기 1분별 조회 시작·완료·실패, 좌석 관측 시각과 행 수, WebGL 진단 수, 처리 시간 |
 | [production-watch-followup-2026-12-31.csv](data/production-watch-followup-2026-12-31.csv) | 16:25~18:00, 1분별 조회 결과와 고유 좌석 관측 시각 수, 세션 확인·예약 목록 읽기·로그인 제출 건수. 조회를 쉰 분도 포함 |
 | [production-watch-end-2026-12-31.csv](data/production-watch-end-2026-12-31.csv) | 18:00~19:17, 대기 종료까지의 분별 조회·인증 기록. 접근 제한과 일반 조회 실패, 정상 좌석 행과 오류 행을 구분 |
+| [production-query-minutes-2027-01-01.csv](data/production-query-minutes-2027-01-01.csv) | 00:00~01:35, 자동 대기와 새 대기를 합친 분별 조회 결과와 로그인 확인 시각. 01:12:04에 교체한 두 버전을 나눠 기록 |
 | [production-session-checks-2026-12-31.csv](data/production-session-checks-2026-12-31.csv) | 최초 로그인 제출, 세션 확인, 재로그인 필요 여부, 인증된 공식 예약 목록 읽기의 시각과 결과 |
 | [submit-polls-2026-12-29.csv](data/submit-polls-2026-12-29.csv) | 여섯 조건에서 조회를 누른 뒤 화면의 행 수, 안내 번호, 대화상자 변화 |
 | [submit-responses-2026-12-29.csv](data/submit-responses-2026-12-29.csv) | 같은 여섯 조회에서 받은 응답의 순서, 시각, 상태, 종류. 동적 스크립트 내려받기 포함 |

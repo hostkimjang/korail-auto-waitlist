@@ -183,8 +183,9 @@ def _parse_train_rows(root: Mapping[str, Any]) -> tuple[PydollTrainRow, ...]:
     rows: list[PydollTrainRow] = []
     for row in _find_visible_descendants(
         root,
-        lambda node: str(node.get("nodeName", "")).upper() == "LI"
-        and "tckList" in _class_tokens(node),
+        lambda node: (
+            str(node.get("nodeName", "")).upper() == "LI" and "tckList" in _class_tokens(node)
+        ),
     ):
         inner = (
             _find_visible_descendant(row, lambda node: "tck_inner" in _class_tokens(node)) or row
@@ -248,12 +249,33 @@ async def _current_url(execute_command: ExecuteCommand) -> str:
     return ""
 
 
+def _is_protection_surface(node: Mapping[str, Any]) -> bool:
+    """Match the CSS surface classes/roles the script snapshot queries."""
+
+    if node.get("nodeType") != 1:
+        return False
+    attributes = _attributes(node)
+    if attributes.get("role") == "alert" or attributes.get("aria-modal") == "true":
+        return True
+    if str(node.get("nodeName", "")).upper() == "DIALOG" and "open" in attributes:
+        return True
+    return bool(_class_tokens(node) & {"alert", "error", "popup", "modal"})
+
+
+def _protection_texts(root: Mapping[str, Any]) -> tuple[str, ...]:
+    """Visible protection-surface texts, mirroring the script snapshot."""
+
+    return tuple(
+        _node_text(node) for node in _find_visible_descendants(root, _is_protection_surface)
+    )
+
+
 async def pre_submit_snapshot(
     execute_command: ExecuteCommand,
     *,
     network_responses: tuple[tuple[int, str], ...] = (),
 ) -> PydollPageSnapshot:
-    """Return body text, URL and title without script evaluation."""
+    """Return body text, URL, title and protection surfaces without script evaluation."""
 
     response = await execute_command(
         {"method": "DOM.getDocument", "params": {"depth": -1, "pierce": True}}
@@ -276,4 +298,5 @@ async def pre_submit_snapshot(
         url=await _current_url(execute_command),
         title=" ".join(title_parts),
         network_responses=network_responses,
+        protection_texts=_protection_texts(root),
     )

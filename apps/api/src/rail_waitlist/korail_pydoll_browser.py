@@ -251,6 +251,8 @@ class PydollBrowserSession(Protocol):
         self,
         snapshot: PydollPageSnapshot,
         max_actions: int,
+        *,
+        complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot: ...
 
     async def reserve_once(
@@ -759,6 +761,9 @@ class _PydollSession:
     )
     _click_hour_and_confirm_commit = staticmethod(
         _search_schedule_commit_owner.click_hour_and_confirm
+    )
+    _move_pointer_to_hour_center_commit = staticmethod(
+        _search_schedule_commit_owner.move_pointer_to_hour_center
     )
     _current_hour_window = staticmethod(_search_hour_policy_owner.current_hour_window)
     _hour_window_signature = staticmethod(_search_hour_policy_owner.hour_window_signature)
@@ -1276,7 +1281,13 @@ class _PydollSession:
         await self._search_driver.submit_once()
 
     async def wait_for_result(self) -> PydollPageSnapshot:
-        return await self._search_driver.wait_for_result(entry_path=self._search_entry_path)
+        from .korail_sidecar.pydoll.search_response_diagnostic import wait_with_search_diagnostic
+
+        return await wait_with_search_diagnostic(
+            self._search_driver.wait_for_result(entry_path=self._search_entry_path),
+            self._search_response_protection,
+            logger,
+        )
 
     async def dismiss_search_notice(self, snapshot: PydollPageSnapshot) -> PydollPageSnapshot:
         return await self._search_driver.dismiss_search_notice(snapshot, observe_current=True)
@@ -1285,8 +1296,10 @@ class _PydollSession:
         self,
         snapshot: PydollPageSnapshot,
         max_actions: int,
+        *,
+        complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot:
-        return await self._search_driver.expand_results(snapshot, max_actions)
+        return await self._search_driver.expand_results(snapshot, max_actions, complete=complete)
 
     async def reserve_once(
         self,
@@ -1559,7 +1572,25 @@ class _PydollSession:
             timeout_seconds=lambda: self._timeout_seconds,
             monotonic=time.monotonic,
             sleep=asyncio.sleep,
+            prime=self._hour_prime_factory(candidate),
         )
+
+    def _hour_prime_factory(
+        self, candidate: _HourCandidate
+    ) -> Callable[[], Awaitable[tuple[int, int] | None]]:
+        return lambda: self._prime_hour_once(candidate)
+
+    async def _prime_hour_once(self, candidate: _HourCandidate) -> tuple[int, int] | None:
+        try:
+            return await self._move_pointer_to_hour_center_commit(
+                self,
+                candidate,
+                timeout_seconds=lambda: self._timeout_seconds,
+                monotonic=time.monotonic,
+                sleep=asyncio.sleep,
+            )
+        except BrowserSourceUnavailable:
+            return None
 
     async def _wait_for_visible_elements(
         self,

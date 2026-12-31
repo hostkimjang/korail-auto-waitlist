@@ -5,6 +5,7 @@ from redis.exceptions import RedisError
 from rail_waitlist.seat_status_cooldown import (
     KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY,
     KORAIL_BROWSER_PROTECTION_STREAK_KEY,
+    MemoryCooldownStore,
     MemoryProtectionStreakStore,
     RedisCooldownStore,
     RedisProtectionStreakStore,
@@ -26,7 +27,7 @@ class FakePipeline:
         self.key = key
         return self
 
-    def ttl(self, key):
+    def pttl(self, key):
         self.key = key
         return self
 
@@ -44,7 +45,7 @@ class FakeRedis:
 
     async def set(self, key, value, *, ex, nx):
         self.values[key] = value
-        self.ttls[key] = ex
+        self.ttls[key] = ex * 1000
         return True
 
 
@@ -66,6 +67,27 @@ async def test_unknown_redis_reason_is_ignored_fail_closed() -> None:
     redis.values["rail-waitlist:seat-status:cooldown:korail"] = "raw-provider-body"
     redis.ttls["rail-waitlist:seat-status:cooldown:korail"] = 30
     assert await RedisCooldownStore(redis).get("korail") is None
+
+
+async def test_positive_fraction_of_a_second_never_releases_a_hold_early() -> None:
+    now = 100.0
+    local = MemoryCooldownStore(lambda: now)
+    await local.set("korail", "provider_access_restricted", 2)
+    now += 1.99
+    hold = await local.get("korail")
+    assert hold is not None and hold.retry_after_seconds == 1
+    now = 102.0
+    assert await local.get("korail") is None
+
+    redis = FakeRedis()
+    store = RedisCooldownStore(redis)
+    await store.set("korail", "provider_access_restricted", 2)
+    for milliseconds, expected in [(1001, 2), (50, 1), (0, 1)]:
+        redis.ttls["rail-waitlist:seat-status:cooldown:korail"] = milliseconds
+        hold = await store.get("korail")
+        assert hold is not None and hold.retry_after_seconds == expected
+    redis.ttls["rail-waitlist:seat-status:cooldown:korail"] = -2
+    assert await store.get("korail") is None
 
 
 async def test_korail_outage_hold_is_visible_to_a_new_store_instance() -> None:

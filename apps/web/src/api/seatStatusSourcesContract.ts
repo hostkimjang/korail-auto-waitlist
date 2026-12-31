@@ -9,6 +9,7 @@ export interface SeatStatusSource {
   state: SeatStatusSourceState;
   cause: SeatStatusSourceCause;
   retryAfterSeconds: number | null;
+  cooldownScope?: "seat_query" | "shared";
 }
 
 const expectedSources: readonly Pick<SeatStatusSource, "provider" | "source">[] = [
@@ -46,7 +47,8 @@ function mapExpectedSource(
     return unknownSource(expected);
   }
 
-  if (payload.state === "ready" && payload.cause === null && payload.retry_after_seconds === null) {
+  if (payload.state === "ready" && payload.cause === null && payload.retry_after_seconds === null
+    && (payload.cooldown_scope === undefined || payload.cooldown_scope === null)) {
     return { ...expected, state: "ready", cause: null, retryAfterSeconds: null };
   }
 
@@ -55,7 +57,13 @@ function mapExpectedSource(
     : null;
   const retryAfter = retryAfterSeconds(payload.retry_after_seconds);
   if (payload.state === "cooldown" && cause !== null && retryAfter !== null) {
-    return { ...expected, state: "cooldown", cause, retryAfterSeconds: retryAfter };
+    const scope = payload.cooldown_scope;
+    return {
+      ...expected, state: "cooldown", cause, retryAfterSeconds: retryAfter,
+      ...(scope === "seat_query" || (expected.provider === "korail" && scope === "shared")
+        ? { cooldownScope: scope }
+        : {}),
+    };
   }
 
   return unknownSource(expected);

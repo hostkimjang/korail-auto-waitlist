@@ -132,6 +132,8 @@ class KorailPydollReadOnlySearchSession(Protocol):
         self,
         snapshot: PydollPageSnapshot,
         max_actions: int,
+        *,
+        complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot: ...
 
 
@@ -239,7 +241,12 @@ class PydollReadOnlySearchActor:
         async with self._search_lock:
             await self.check_admission()
             try:
-                replayed = await self._http_replay_manager.try_search(request)
+                # A bounded observation never consumes or installs a full-day plan.
+                replayed = (
+                    None
+                    if request.watch_targets
+                    else await self._http_replay_manager.try_search(request)
+                )
             except BrowserProviderUnavailable as error:
                 await self.observe_provider_unavailable(error)
                 raise
@@ -285,14 +292,18 @@ class PydollReadOnlySearchActor:
                         )
                         stage = "pre_submit_identity_check"
                         await self._assert_identity(session, request, stage)
-                        capture_started = await self._http_replay_manager.begin_capture(session)
+                        capture_started = not request.watch_targets and (
+                            await self._http_replay_manager.begin_capture(session)
+                        )
                         stage = "submit_search"
                         await self.check_admission()
                         await session.submit_once()
                     else:
                         # Navigation itself starts the one official business lookup.
                         # Capture first, and never retry through the UI after this point.
-                        capture_started = await self._http_replay_manager.begin_capture(session)
+                        capture_started = not request.watch_targets and (
+                            await self._http_replay_manager.begin_capture(session)
+                        )
                         stage = "direct_navigation"
                         await self.check_admission()
                         self._response_safety_guard(await session.navigate_fresh(direct_url), stage)
@@ -300,7 +311,14 @@ class PydollReadOnlySearchActor:
                     snapshot = await session.wait_for_result()
                     self._response_safety_guard(snapshot, stage)
                     stage = "expand_results"
-                    snapshot = await session.expand_results(snapshot, _MAX_MORE_RESULT_ACTIONS)
+                    if request.watch_targets:
+                        snapshot = await session.expand_results(
+                            snapshot,
+                            _MAX_MORE_RESULT_ACTIONS,
+                            complete=lambda page: self._watch_targets_complete(page, request),
+                        )
+                    else:
+                        snapshot = await session.expand_results(snapshot, _MAX_MORE_RESULT_ACTIONS)
                     self._response_safety_guard(snapshot, stage)
                     stage = "result_identity_check"
                     await self._assert_result_identity(session, request)
@@ -414,15 +432,15 @@ class PydollReadOnlySearchActor:
     async def observe_provider_unavailable(self, error: BrowserSourceUnavailable) -> None:
         """Record explicit provider outages in the actor's shared cooldown owner."""
         if isinstance(error, BrowserProviderUnavailable) and self._provider_cooldown is not None:
-            await self._provider_cooldown.query_failed()
+            await self._provider_cooldown.query_failed(flow="query")
 
     async def observe_provider_protection(self) -> None:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.protection_detected()
+            await self._provider_cooldown.protection_detected(flow="query")
 
     async def check_admission(self) -> None:
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("query")
 
     async def _acquire_session(self) -> _ReadOnlySearchSessionLease:
         if not self._session_reuse_enabled:
@@ -534,14 +552,34 @@ class PydollReadOnlySearchActor:
             )
             raise BrowserSourceUnavailable("result_identity_check")
 
-    @staticmethod
-    def read_result(
+    @classmethod
+    def _watch_targets_complete(
+        cls,
         snapshot: PydollPageSnapshot,
         request: BrowserSeatSearchRequest,
-    ) -> BrowserSeatSearchResult:
+    ) -> bool:
+        # Reuse the exact same route, train, departure and seat checks as the final read.
+        return len(cls._read_trains(snapshot, request)) == len(request.watch_targets)
+
+    @staticmethod
+    def _read_trains(
+        snapshot: PydollPageSnapshot,
+        request: BrowserSeatSearchRequest,
+    ) -> list[BrowserTrainSnapshot]:
         trains: list[BrowserTrainSnapshot] = []
+        targets = set(request.watch_targets)
+        matched: dict[tuple[str, clock_time], BrowserTrainSnapshot] = {}
         for row in snapshot.rows:
             train_type = parse_official_train_type(row.kind_text)
+            if train_type is None:
+                # Adjacent flag and .num nodes may read as "KTX026". Split only
+                # an independently observed numeric suffix, never an arbitrary label.
+                number = row.train_number.strip()
+                label = row.kind_text.strip()
+                if number.isascii() and number.isdigit() and label.endswith(number):
+                    prefix = label.removesuffix(number).rstrip()
+                    if prefix and not prefix[-1].isdigit():
+                        train_type = parse_official_train_type(prefix)
             if train_type is None:
                 continue
             route = KORAIL_ROUTE_HEADING.match(" ".join(row.route_text.split()))
@@ -558,6 +596,13 @@ class PydollReadOnlySearchActor:
             )
             if not request.departure_from <= departure_time <= request.departure_to:
                 continue
+            try:
+                train_number = normalize_korail_train_number(row.train_number)
+            except ValueError as error:
+                raise BrowserSourceUnavailable("read_result") from error
+            identity = train_number, departure_time
+            if targets and identity not in targets:
+                continue
             arrival_time = clock_time.fromisoformat(
                 route.group("second_time") or route.group("first_time")
             )
@@ -572,22 +617,43 @@ class PydollReadOnlySearchActor:
                 departure_time,
                 arrival_time,
             )
-            try:
-                train_number = normalize_korail_train_number(row.train_number)
-            except ValueError as error:
-                raise BrowserSourceUnavailable("read_result") from error
-            trains.append(
-                BrowserTrainSnapshot(
-                    train_number=train_number,
-                    train_type=train_type,
-                    departure_at=departure_at,
-                    arrival_at=arrival_at,
-                    adult_fare=parse_unambiguous_adult_fare(row.seats[0].text),
-                    standard=standard,
-                    first=first,
-                    expected_delay_minutes=parse_expected_delay_minutes(row.full_text),
-                )
+            train = BrowserTrainSnapshot(
+                train_number=train_number,
+                train_type=train_type,
+                departure_at=departure_at,
+                arrival_at=arrival_at,
+                adult_fare=parse_unambiguous_adult_fare(row.seats[0].text),
+                standard=standard,
+                first=first,
+                expected_delay_minutes=parse_expected_delay_minutes(row.full_text),
             )
+            if targets:
+                previous = matched.get(identity)
+                if previous is not None:
+                    # The same row can reappear with an updated delay annotation.
+                    if (
+                        previous.arrival_at != train.arrival_at
+                        or previous.train_type != train.train_type
+                        or previous.standard != train.standard
+                        or previous.first != train.first
+                    ):
+                        raise BrowserSourceUnavailable("read_result")
+                    if previous.expected_delay_minutes is not None and (
+                        train.expected_delay_minutes is None
+                    ):
+                        continue
+                matched[identity] = train
+            else:
+                trains.append(train)
+        return list(matched.values()) if targets else trains
+
+    @classmethod
+    def read_result(
+        cls,
+        snapshot: PydollPageSnapshot,
+        request: BrowserSeatSearchRequest,
+    ) -> BrowserSeatSearchResult:
+        trains = cls._read_trains(snapshot, request)
         if not trains:
             raise BrowserSourceUnavailable("read_result")
         return BrowserSeatSearchResult(

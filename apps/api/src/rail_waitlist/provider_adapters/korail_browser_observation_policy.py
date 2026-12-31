@@ -11,7 +11,11 @@ from ..korail_sidecar.browser_contracts import (
     BrowserSeatSearchRequest,
     BrowserSeatSearchResult,
 )
-from ..observations.contracts import SeatObservationRequest, SeatObservationResult
+from ..observations.contracts import (
+    GroupedSeatObservationRequest,
+    SeatObservationRequest,
+    SeatObservationResult,
+)
 
 __all__ = (
     "build_observation_search_request",
@@ -38,21 +42,44 @@ def build_observation_search_request(
         return None
 
     local_departure = request.departure_at.astimezone(KOREA)
+    departures: tuple[tuple[str, clock_time], ...] = ()
+    if isinstance(request, GroupedSeatObservationRequest):
+        if (request.train_number, request.departure_at) not in request.departures:
+            return None
+        # The existing full-day query is also the fallback for legacy identifiers.
+        if len(request.departures) <= 300 and all(
+            number.isascii()
+            and number.isdigit()
+            and at.tzinfo is not None
+            and at.astimezone(KOREA).date() == local_departure.date()
+            and not (at.second or at.microsecond)
+            for number, at in request.departures
+        ):
+            departures = tuple(
+                (number, at.astimezone(KOREA).time()) for number, at in request.departures
+            )
+    earliest = min((at for _, at in departures), default=local_departure.time())
     departure_from = select_departure_from(
-        local_departure.replace(minute=0, second=0, microsecond=0),
+        local_departure.replace(hour=earliest.hour, minute=0, second=0, microsecond=0),
         local_departure.replace(hour=23, minute=59, second=59, microsecond=0),
     )
     if departure_from is None:
         return None
+    if departures:
+        # Bound only watch searches. Timetables still include coupled services
+        # which can be absent from a later official search window.
+        departure_from = max(departure_from, clock_time(earliest.hour))
+        if local_departure.time() < departure_from:
+            return None
+        departures = tuple(item for item in departures if item[1] >= departure_from)
     return BrowserSeatSearchRequest(
         origin=origin,
         destination=destination,
         travel_date=local_departure.date(),
-        # Future service days start at midnight. Today's picker cannot select elapsed
-        # KST hours, so the injected selector chooses a bounded current/request hour.
         departure_from=departure_from,
         departure_to=clock_time(23, 59, 59),
         passenger_count=request.passenger_count,
+        watch_targets=departures,
     )
 
 

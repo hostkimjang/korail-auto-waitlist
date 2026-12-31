@@ -14,6 +14,7 @@
 - [설치·운영 가이드](OPERATIONS.md): 설치 방법별 업데이트, 안전한 재배포, 접속, 알림, 백업, 문제 해결
 - [설치 CLI 안내](../apps/cli/README.md): `railwait` 명령, 로컬 패키지 설치와 업데이트, 보안·알림 키, Tailscale HTTPS
 - [운영 장애 기록](INCIDENTS.md): 실제 발생한 장애의 원인, 조치, 검증 근거와 재발 감지 방법
+- [KORAIL 조회 브라우저·JavaScript 디버깅 보고서](KORAIL_QUERY_BROWSER_JS_DEBUG_2026-12-29.md): 브라우저·REA 환경, 전송값, 공식 페이지와 레일웨잇 백엔드의 조회 흐름 비교
 - [공지 팝업 대응 검증 기록](NOTICE_ADAPTATION_VERIFICATION.md): 코레일 공지 구조 변경에 대응하는 판정 기준과 검증 범위
 - [Android 공식 앱 인계 검증](ANDROID_APP_HANDOFF_QA.md): 코레일+ 딥링크와 SRT 웹 인계의 ADB·실기기 QA 절차
 - [KORAIL 브라우저 화면 진단](../apps/api/KORAIL_BROWSER_DIAGNOSTICS.md): 짧은 화면 진단과 앱 전용 Chrome의 직접 로그인 인계

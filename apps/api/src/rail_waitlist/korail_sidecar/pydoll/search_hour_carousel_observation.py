@@ -60,6 +60,10 @@ async def read_hour_candidates(
         elements = await port._visible_elements(selector, scope=scope)
     else:
         elements = await scope.query(selector, find_all=True, raise_exc=False) or []
+        if hasattr(elements, "__aiter__"):
+            elements = [element async for element in elements]
+        else:
+            elements = list(elements)
     for element in elements:
         label = (await element.text).strip()
         if re.fullmatch(r"\d{2}시", label) is None:
@@ -91,7 +95,7 @@ async def wait_for_hour_window_change(
     stable_reads = 0
     while monotonic() < deadline:
         candidates = await port._read_hour_candidates(
-            ".slideWrap .slick-slide.slick-active a", scope=dialog
+            ".slideWrap .slick-slide.slick-active :is(a, span.disabled)", scope=dialog
         )
         after = tuple(candidate.hour for candidate in port._current_hour_window(candidates))
         progressed = bool(after) and (
@@ -122,7 +126,7 @@ async def log_hour_window_navigation_failure(
     event_logger: Logger,
 ) -> None:
     candidates = await port._read_hour_candidates(
-        ".slideWrap .slick-slide.slick-active a", scope=dialog
+        ".slideWrap .slick-slide.slick-active :is(a, span.disabled)", scope=dialog
     )
     after = tuple(candidate.hour for candidate in port._current_hour_window(candidates))
     event_logger.warning(
@@ -152,7 +156,7 @@ async def wait_for_hour_animation(
     try:
         for _attempt in range(32):
             candidates = await port._read_hour_candidates(
-                ".slideWrap .slick-slide.slick-active a",
+                ".slideWrap .slick-slide.slick-active :is(a, span.disabled)",
                 scope=dialog,
             )
             settled_hours = tuple(

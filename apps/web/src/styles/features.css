@@ -2315,6 +2315,23 @@
   line-height: 1.45;
 }
 
+.server-seat-status-copy .seat-query-hold {
+  color: var(--navy);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.server-seat-status-actions {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.server-seat-status-actions .button {
+  white-space: normal;
+  min-height: 44px;
+}
+
 @keyframes server-seat-status-spin {
   to { transform: rotate(360deg); }
 }

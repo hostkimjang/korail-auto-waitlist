@@ -7,8 +7,9 @@ current search and classifies their completed bodies in memory.
 
 Only the exact top-level JSON ``errCode`` value is trusted. Free-text markers such as
 NetFunnel also appear in ordinary static configuration and must never block a search.
-No URL, body, cookie, identifier, or field value leaves this module; the only output is
-the code-owned ``(status, SEARCH_RESPONSE_MACRO_PROTECTION)`` evidence tuple.
+No URL, body, cookie, identifier, or field value leaves this module. Outputs are
+the code-owned ``(status, SEARCH_RESPONSE_MACRO_PROTECTION)`` evidence tuple and
+closed, attempt-scoped diagnostic counters. Other JSON is never success evidence.
 """
 
 from __future__ import annotations
@@ -29,12 +30,29 @@ _OFFICIAL_HOST = "www.korail.com"
 _BUSINESS_RESOURCE_TYPES = frozenset({"XHR", "Fetch"})
 
 type CdpCommand = Callable[[dict[str, object]], Awaitable[object]]
-type _BodyVerdict = Literal["not_ready", "ignored", "macro_protection"]
+type _BodyVerdict = Literal["not_ready", "unreadable", "other_json", "macro_protection"]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchResponseDiagnostic:
+    """Closed counters for one search window; any completed JSON is not success proof."""
+
+    observed: int
+    completed_json: int
+    unreadable: int
+    pending: int
+    web_s_observed: int
+    web_s_completed_json: int
+    web_s_unreadable: int
+    web_s_pending: int
+    macro_protection: bool
+    saturated: bool
 
 
 @dataclass(slots=True)
 class _Candidate:
     status: int
+    is_web_s: bool
     read_attempts: int = 0
 
 
@@ -47,6 +65,10 @@ class PydollSearchResponseProtectionObserver:
     # response that carries the verdict is never crowded out.
     MAX_CANDIDATES_PER_SEARCH = 64
     MAX_READS_PER_DRAIN = 4
+    # The result page can complete its /web_s/ response while dozens of page
+    # bootstrap bodies still occupy the FIFO. Read the business response first,
+    # while reserving reads for other official responses on each snapshot.
+    MAX_WEB_S_READS_PER_DRAIN = 2
     # A body read before loadingFinished fails. Retry on later snapshots only a bounded
     # number of times so a never-finishing request cannot pin the candidate set.
     MAX_READ_ATTEMPTS = 20
@@ -64,6 +86,11 @@ class PydollSearchResponseProtectionObserver:
         self._pending: dict[str, _Candidate] = {}
         self._evidence: tuple[int, str] | None = None
         self._draining = False
+        self._completed_json = 0
+        self._unreadable = 0
+        self._web_s_observed = 0
+        self._web_s_completed_json = 0
+        self._web_s_unreadable = 0
 
     @property
     def armed(self) -> bool:
@@ -72,6 +99,29 @@ class PydollSearchResponseProtectionObserver:
     @property
     def pending_count(self) -> int:
         return len(self._pending)
+
+    @property
+    def generation(self) -> int:
+        """Allow a diagnostic consumer to reject a superseded search window."""
+
+        return self._generation
+
+    @property
+    def diagnostic(self) -> SearchResponseDiagnostic:
+        """Return non-sensitive counts without retaining response contents."""
+
+        return SearchResponseDiagnostic(
+            observed=self._observed,
+            completed_json=self._completed_json,
+            unreadable=self._unreadable,
+            pending=len(self._pending),
+            web_s_observed=self._web_s_observed,
+            web_s_completed_json=self._web_s_completed_json,
+            web_s_unreadable=self._web_s_unreadable,
+            web_s_pending=sum(candidate.is_web_s for candidate in self._pending.values()),
+            macro_protection=self._evidence is not None,
+            saturated=self._observed >= self.MAX_CANDIDATES_PER_SEARCH,
+        )
 
     def arm(self) -> None:
         """Start a new search window so earlier tabs or lookups never leak into it."""
@@ -85,6 +135,11 @@ class PydollSearchResponseProtectionObserver:
         self._observed = 0
         self._pending.clear()
         self._evidence = None
+        self._completed_json = 0
+        self._unreadable = 0
+        self._web_s_observed = 0
+        self._web_s_completed_json = 0
+        self._web_s_unreadable = 0
 
     def observe(self, event: object) -> None:
         """Record one candidate request id from a synchronous CDP response event."""
@@ -96,11 +151,13 @@ class PydollSearchResponseProtectionObserver:
         candidate = _official_business_candidate(event, self.MAX_BODY_BYTES)
         if candidate is None:
             return
-        request_id, status = candidate
+        request_id, status, is_web_s = candidate
         if len(request_id) > self.MAX_REQUEST_ID_LENGTH or request_id in self._pending:
             return
         self._observed += 1
-        self._pending[request_id] = _Candidate(status)
+        if is_web_s:
+            self._web_s_observed += 1
+        self._pending[request_id] = _Candidate(status, is_web_s)
 
     async def drain(self, execute_command: CdpCommand) -> tuple[int, str] | None:
         """Read a bounded number of pending bodies and return protection evidence once."""
@@ -112,7 +169,20 @@ class PydollSearchResponseProtectionObserver:
         self._draining = True
         generation = self._generation
         try:
-            for request_id in tuple(self._pending)[: self.MAX_READS_PER_DRAIN]:
+            web_s = [
+                request_id for request_id, candidate in self._pending.items() if candidate.is_web_s
+            ]
+            other = [
+                request_id
+                for request_id, candidate in self._pending.items()
+                if not candidate.is_web_s
+            ]
+            selected = (
+                web_s[: self.MAX_WEB_S_READS_PER_DRAIN]
+                + other
+                + web_s[self.MAX_WEB_S_READS_PER_DRAIN :]
+            )[: self.MAX_READS_PER_DRAIN]
+            for request_id in selected:
                 try:
                     response = await asyncio.wait_for(
                         execute_command(
@@ -141,8 +211,16 @@ class PydollSearchResponseProtectionObserver:
                         # Requeue behind later candidates so slow or unfinished
                         # requests cannot starve a completed response.
                         self._pending[request_id] = candidate
+                    else:
+                        self._record_unreadable(candidate)
                     continue
                 del self._pending[request_id]
+                if verdict == "unreadable":
+                    self._record_unreadable(candidate)
+                    continue
+                self._completed_json += 1
+                if candidate.is_web_s:
+                    self._web_s_completed_json += 1
                 if verdict == "macro_protection":
                     self._evidence = (candidate.status, SEARCH_RESPONSE_MACRO_PROTECTION)
                     self._pending.clear()
@@ -151,8 +229,15 @@ class PydollSearchResponseProtectionObserver:
         finally:
             self._draining = False
 
+    def _record_unreadable(self, candidate: _Candidate) -> None:
+        self._unreadable += 1
+        if candidate.is_web_s:
+            self._web_s_unreadable += 1
 
-def _official_business_candidate(event: object, max_body_bytes: int) -> tuple[str, int] | None:
+
+def _official_business_candidate(
+    event: object, max_body_bytes: int
+) -> tuple[str, int, bool] | None:
     if not isinstance(event, Mapping):
         return None
     params = event.get("params")
@@ -187,7 +272,8 @@ def _official_business_candidate(event: object, max_body_bytes: int) -> tuple[st
         return None
     if not official or _declared_length(response.get("headers")) > max_body_bytes:
         return None
-    return request_id, int(status_value)
+    is_web_s = parsed.path == "/web_s" or parsed.path.startswith("/web_s/")
+    return request_id, int(status_value), is_web_s
 
 
 def _declared_length(headers: object) -> int:
@@ -213,19 +299,19 @@ def _body_verdict(response: object, max_body_bytes: int) -> _BodyVerdict:
     raw = result.get("body")
     encoded = result.get("base64Encoded")
     if not isinstance(raw, str) or not isinstance(encoded, bool):
-        return "ignored"
+        return "unreadable"
     if len(raw) > max_body_bytes * 4 // 3 + 4:
-        return "ignored"
+        return "unreadable"
     try:
         body = base64.b64decode(raw, validate=True) if encoded else raw.encode("utf-8")
     except (binascii.Error, ValueError):
-        return "ignored"
+        return "unreadable"
     if len(body) > max_body_bytes:
-        return "ignored"
+        return "unreadable"
     try:
         payload = json.loads(body.decode("utf-8-sig"))
     except (UnicodeDecodeError, ValueError, RecursionError):
-        return "ignored"
+        return "unreadable"
     if isinstance(payload, Mapping) and payload.get("errCode") == _MACRO_ERROR_CODE:
         return "macro_protection"
-    return "ignored"
+    return "other_json"

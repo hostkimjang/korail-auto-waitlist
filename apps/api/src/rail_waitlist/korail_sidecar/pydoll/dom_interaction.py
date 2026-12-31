@@ -88,8 +88,8 @@ class _TextExtractor(HTMLParser):
 async def evaluate_value(tab: Any, selector: str) -> object:
     """Read a form control's ``value`` attribute via the DOM domain only.
 
-    KORAIL scores any Runtime-domain traffic before the search POST as macro
-    traffic, so this must not fall back to script evaluation. The DOM
+    Keep the pre-submit read in the DOM domain without running page JavaScript.
+    The provider's server-side detection rule is not established. The DOM
     domain exposes attributes, not live JS properties; the KORAIL form controls
     read here keep their value in the ``value`` attribute (verified in the
     t_9eda32ce container probe). A missing control reads as ``""``, matching

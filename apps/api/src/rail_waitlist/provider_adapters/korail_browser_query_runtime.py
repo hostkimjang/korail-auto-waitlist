@@ -7,7 +7,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ..korail_sidecar.browser_contracts import BrowserSeatSearchRequest, BrowserSeatSearchResult
+from ..korail_sidecar.browser_contracts import (
+    BrowserSeatSearchRequest,
+    BrowserSeatSearchResult,
+    SearchKey,
+)
 from ..korail_sidecar.client import _AdapterFailure
 from ..korail_sidecar.protection_backoff import (
     protection_backoff_seconds,
@@ -31,7 +35,7 @@ from ..seat_status_cooldown import (
 )
 from ..timetable_management.schemas import SeatAvailabilityNotObservedReason
 
-QueryKey = tuple[str, str, str, str, str, int]
+QueryKey = SearchKey
 QueryLoad = Callable[
     [QueryKey, BrowserSeatSearchRequest],
     Coroutine[Any, Any, BrowserSeatSearchResult],
@@ -103,13 +107,44 @@ class KorailBrowserQueryRuntime:
         if self._shared_provider_cooldown is None:
             return
         try:
-            await self._shared_provider_cooldown.check()
+            await self._shared_provider_cooldown.check("query")
         except ProviderCooldownDeferred as error:
             raise _ProviderCooldown(
                 "provider_access_restricted"
                 if error.reason == "provider_access_restricted"
                 else "source_unavailable"
             ) from None
+
+    async def check_prewarm(self, store: CooldownStore) -> None:
+        # A background probe can fall through to a credential submission. Wait
+        # out seat protection without opening or advancing an account hold.
+        shared = None
+        if self._shared_provider_cooldown is not None:
+            try:
+                await self._shared_provider_cooldown.check("login")
+            except ProviderCooldownDeferred as error:
+                shared = error
+        hold = await store.get(KORAIL_BROWSER_COOLDOWN_KEY)
+        if (
+            hold is not None
+            and hold.reason == "provider_access_restricted"
+            and (shared is None or hold.retry_after_seconds > shared.retry_after_seconds)
+        ):
+            # The login contract is bounded to one day. A longer seat hold is
+            # checked again, never cleared or shortened, on the next admission.
+            raise ProviderCooldownDeferred(
+                "provider_access_restricted", min(hold.retry_after_seconds, 86_400)
+            )
+        if shared is not None:
+            raise shared
+
+    @staticmethod
+    async def _check_seat_holds(store: CooldownStore) -> None:
+        if await store.get(KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY) is not None:
+            raise _ProviderCooldown("source_unavailable")
+        hold = await store.get(KORAIL_BROWSER_COOLDOWN_KEY)
+        if hold is not None and hold.reason == "provider_access_restricted":
+            raise _ProviderCooldown(hold.reason)
 
     @property
     def query_cooldowns(self) -> dict[QueryKey, _QueryCooldown]:
@@ -146,22 +181,19 @@ class KorailBrowserQueryRuntime:
             for query_key in expired_query_keys:
                 self._query_cooldowns.pop(query_key, None)
                 self._query_failure_counts.pop(query_key, None)
-            outage_cooldown = await cooldown_store().get(KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY)
-            if outage_cooldown is not None:
-                raise _ProviderCooldown("source_unavailable")
-            provider_cooldown = await cooldown_store().get(KORAIL_BROWSER_COOLDOWN_KEY)
-            if (
-                provider_cooldown is not None
-                and provider_cooldown.reason == "provider_access_restricted"
-            ):
-                raise _ProviderCooldown(provider_cooldown.reason)
-            # A waiter may have passed the first admission before another request
-            # opened the shared hold while this local state lock was occupied.
-            await self._check_shared_cooldown()
             cached = self._cache.get(key)
+            query_cooldown = self._query_cooldowns.get(key)
+            # Only local answers bypass load's final admission. Avoid an extra
+            # pair of Redis reads on the time budget of every fresh search.
+            if (
+                (cached is not None and cached.expires_at > now)
+                or query_cooldown is not None
+                or key in self._inflight
+            ):
+                await self._check_seat_holds(cooldown_store())
+                await self._check_shared_cooldown()
             if cached is not None and cached.expires_at > now:
                 return cached.result
-            query_cooldown = self._query_cooldowns.get(key)
             if query_cooldown is not None:
                 raise _ProviderCooldown(query_cooldown.reason)
             inflight = self._inflight.get(key)
@@ -293,9 +325,8 @@ class KorailBrowserQueryRuntime:
                 async with asyncio.timeout(remaining):
                     async with self._provider_gate:
                         await self._check_shared_cooldown()
-                        outage = await cooldown_store().get(KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY)
-                        if outage is not None:
-                            raise _ProviderCooldown("source_unavailable")
+                        # A different journey may have been denied while this one queued.
+                        await self._check_seat_holds(cooldown_store())
                         if monotonic() >= deadline:
                             raise TimeoutError
                         async with self._state_lock:
@@ -309,8 +340,17 @@ class KorailBrowserQueryRuntime:
                             if monotonic() >= deadline:
                                 raise TimeoutError
                         except _AdapterFailure as error:
-                            if error.cooldown_scope == "provider" and not error.provider_deferred:
+                            # The transport task owns the verdict. Waiters can join, time
+                            # out or disconnect without replaying or losing the rejection.
+                            if error.provider_deferred:
+                                raise _ProviderCooldown(error.reason) from None
+                            if (
+                                error.cooldown_scope == "provider"
+                                or error.protection
+                                or error.rate_limited
+                            ):
                                 await observe_cooldown(error, key)
+                                raise _ProviderCooldown(error.reason) from None
                             raise
             except TimeoutError:
                 logger.info(
@@ -389,6 +429,13 @@ class KorailBrowserQueryRuntime:
                     ttl_seconds=protection_streak_ttl_seconds(base_seconds),
                 )
                 duration = protection_backoff_seconds(base_seconds, count)
+                logger.info(
+                    "KORAIL 좌석 조회 보호 대기 event=seat_query_protection "
+                    "consecutive_rejections=%d base_seconds=%d cooldown_seconds=%d",
+                    count,
+                    base_seconds,
+                    duration,
+                )
         elif error.rate_limited:
             self._failure_count += 1
             duration = rate_limit_seconds()
@@ -427,7 +474,7 @@ class KorailBrowserQueryRuntime:
         shared_retry = 0
         if self._shared_provider_cooldown is not None:
             try:
-                await self._shared_provider_cooldown.check()
+                await self._shared_provider_cooldown.check("query")
             except ProviderCooldownDeferred as error:
                 shared_retry = error.retry_after_seconds
         outage, cooldown = await asyncio.gather(

@@ -27,7 +27,7 @@ const reasonMeta: Record<SeatObservationReason, SeatObservationReasonMeta> = {
   },
   provider_access_restricted: {
     label: "조회 제한",
-    helper: "운영사가 현재 좌석 조회를 제한해 상태를 가져오지 못했습니다.",
+    helper: "마지막 조회에서 좌석 상태를 확인하지 못했습니다.",
   },
   unsupported_route: {
     label: "구간 미지원",

@@ -633,7 +633,10 @@ describe("NewWaitPage behavior", () => {
     expect(within(resultCard).getByText("조회 제한")).toBeTruthy();
     expect(within(resultCard).getByText("구간 미지원")).toBeTruthy();
     expect(within(resultCard).queryByText("확인 필요")).toBeNull();
-    expect(within(resultCard).getByText("운영사가 현재 좌석 조회를 제한해 상태를 가져오지 못했습니다.")).toBeTruthy();
+    expect(within(resultCard).getByText("마지막 조회에서 좌석 상태를 확인하지 못했습니다.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "SRT에서 직접 확인" }).getAttribute("href"))
+      .toMatch(/^https:\/\/etk\.srail\.kr\//);
+    expect(screen.queryByRole("link", { name: "코레일에서 직접 확인" })).toBeNull();
     expect(within(resultCard).queryByText("예약 가능")).toBeNull();
     expect(within(resultCard).queryByText("매진")).toBeNull();
     expect(within(resultCard).queryByText("예매 불가")).toBeNull();

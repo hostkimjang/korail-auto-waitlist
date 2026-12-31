@@ -1351,11 +1351,13 @@ async def test_seat_status_source_status_exposes_only_safe_cooldown_metadata(app
         "state",
         "cause",
         "retry_after_seconds",
+        "cooldown_scope",
     }
     assert korail["provider"] == "korail"
     assert korail["source"] == "korail_browser"
     assert korail["state"] == "cooldown"
     assert korail["cause"] == "provider_access_restricted"
+    assert korail["cooldown_scope"] == "seat_query"
     assert 0 < korail["retry_after_seconds"] <= 120
     assert srt == {
         "provider": "srt",
@@ -1434,10 +1436,12 @@ async def test_seat_status_includes_login_hold_and_expires_without_provider_io(a
         "state": "cooldown",
         "cause": "provider_access_restricted",
         "retry_after_seconds": 21_600,
+        "cooldown_scope": "shared",
     }
     assert second.json()[0]["retry_after_seconds"] == 21_570
     assert expired.json()[0]["state"] == "ready"
     assert expired.json()[0]["retry_after_seconds"] is None
+    assert "cooldown_scope" not in expired.json()[0]
     assert first.json()[1]["state"] == "ready"
 
 
@@ -1467,6 +1471,9 @@ async def test_seat_status_uses_longest_hold_and_prefers_protection_on_tie(
 
     assert response.json()[0]["cause"] == expected_cause
     assert response.json()[0]["retry_after_seconds"] == expected_seconds
+    assert response.json()[0]["cooldown_scope"] == (
+        "shared" if legacy_seconds <= 21_600 else "seat_query"
+    )
 
 
 @pytest.mark.parametrize("reason", ["provider_unavailable", "cooldown_store_unavailable"])

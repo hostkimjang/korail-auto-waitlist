@@ -140,6 +140,31 @@ def test_page_safety_logs_only_sanitized_counts(
     assert "secret-surface" not in caplog.text
 
 
+def test_page_safety_logs_only_closed_marker_visibility(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING, logger=EVENT_LOGGER.name)
+    for visibility in ("visible", "css_hidden", "unresolved"):
+        snapshot = PydollPageSnapshot(
+            "CODE -8003 secret-body",
+            (),
+            marker_visibility=visibility,
+        )
+        with pytest.raises(BrowserProtectionDetected):
+            assert_pydoll_response_allowed(snapshot, "wait_result", event_logger=EVENT_LOGGER)
+
+    corrupted = PydollPageSnapshot("CODE -8003 secret-body", ())
+    object.__setattr__(corrupted, "marker_visibility", "secret-fixture")
+    with pytest.raises(BrowserProtectionDetected):
+        assert_pydoll_response_allowed(corrupted, "wait_result", event_logger=EVENT_LOGGER)
+
+    assert "marker_visibility=visible" in caplog.text
+    assert "marker_visibility=css_hidden" in caplog.text
+    assert caplog.text.count("marker_visibility=unresolved") == 2
+    assert "secret-fixture" not in caplog.text
+    assert "secret-body" not in caplog.text
+
+
 def test_page_safety_classifies_maintenance_without_logging_page_content(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

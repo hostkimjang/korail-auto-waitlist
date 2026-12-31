@@ -116,6 +116,17 @@ class _Scope:
         return self.elements
 
 
+class _AsyncScope(_Scope):
+    async def query(self, selector: str, *, find_all: bool, raise_exc: bool) -> object:  # type: ignore[override]
+        self.calls.append((selector, find_all, raise_exc))
+
+        async def _stream() -> object:
+            for element in self.elements:
+                yield element
+
+        return _stream()
+
+
 class _Dialog:
     def __init__(self, value: object = 0, *, error: BaseException | None = None) -> None:
         self.value = value
@@ -449,6 +460,21 @@ async def test_candidate_reading_keeps_exact_visible_and_raw_catalog_contracts()
     assert [(item.element, item.hour) for item in raw] == [(hidden, 23)]
     assert scope.calls == [("a.hour", True, False)]
     assert len(port.visible_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_candidate_reading_accepts_async_query_streams() -> None:
+    hidden = _Element("11시")
+    scope = _AsyncScope([hidden, _Element("12시")])
+    port = _Port()
+    raw = await owner.read_hour_candidates(
+        port,
+        ".slideWrap .slick-slide :is(a, span.disabled)",
+        scope=scope,
+        visible_only=False,
+    )
+    assert [item.hour for item in raw] == [11, 12]
+    assert scope.calls == [(".slideWrap .slick-slide :is(a, span.disabled)", True, False)]
 
 
 @pytest.mark.asyncio

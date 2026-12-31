@@ -5,6 +5,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,7 +44,7 @@ from ..watch_management.models import (
     Watch,
     WatchCandidate,
 )
-from .contracts import SeatObservationRequest, SeatObservationResult
+from .contracts import GroupedSeatObservationRequest, SeatObservationRequest, SeatObservationResult
 from .status_policy import ACTIONABLE_SEAT_STATUSES, SEAT_FOUND_STATUSES
 
 OBSERVATION_WATCH_STATUSES = frozenset(
@@ -106,8 +107,22 @@ class ObservationTarget:
             self.passenger_count,
         )
 
-    def observation_request(self) -> SeatObservationRequest:
-        return SeatObservationRequest(
+    @property
+    def search_group(self) -> tuple[object, ...]:
+        return (
+            self.provider,
+            self.origin_node_id,
+            self.destination_node_id,
+            self.origin,
+            self.destination,
+            self.departure_at.astimezone(ZoneInfo("Asia/Seoul")).date(),
+            self.passenger_count,
+        )
+
+    def observation_request(
+        self, departures: tuple[tuple[str, datetime], ...] = ()
+    ) -> SeatObservationRequest:
+        request = SeatObservationRequest(
             provider=self.provider,
             origin=self.origin,
             destination=self.destination,
@@ -118,6 +133,9 @@ class ObservationTarget:
             seat_class=self.seat_class,
             passenger_count=self.passenger_count,
         )
+        if not departures:
+            return request
+        return GroupedSeatObservationRequest(**request.model_dump(), departures=departures)
 
 
 class ApplyWatchTransition(Protocol):
@@ -1081,6 +1099,16 @@ async def process_watch_group_observation(
 
     first_target = next(iter(next(iter(prepared.values()))))
     capabilities = adapter.capabilities()
+    # Share the same search across classes, trains and watches for one journey. A
+    # partial result may only satisfy this batch, never a general timetable.
+    departures: dict[tuple[object, ...], set[tuple[str, datetime]]] = {}
+    if provider == Provider.KORAIL:
+        for targets in prepared.values():
+            for target in targets:
+                departures.setdefault(target.search_group, set()).add(
+                    (target.train_number, target.departure_at)
+                )
+    batches = {key: tuple(sorted(values)) for key, values in departures.items()}
     results: dict[tuple[object, ...], SeatObservationResult] = {}
     circuit_blocked = False
     for targets in prepared.values():
@@ -1097,7 +1125,8 @@ async def process_watch_group_observation(
                 circuit_blocked = True
                 break
             try:
-                observations = await adapter.observe_seats(target.observation_request())
+                batch = batches.get(target.search_group, ()) if batches else ()
+                observations = await adapter.observe_seats(target.observation_request(batch))
                 result = next(
                     (item for item in observations if item.seat_class.value == target.seat_class),
                     None,

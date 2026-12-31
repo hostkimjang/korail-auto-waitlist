@@ -2,22 +2,34 @@ import { useState } from "react";
 
 import { ArrowsClockwise, CheckCircle, WarningCircle } from "@phosphor-icons/react";
 
+import type { RailProvider } from "../../api/providerAccounts";
+import {
+  KORAIL_OFFICIAL_ENTRY_URL,
+  resolveOfficialOpenTarget,
+  SRT_OFFICIAL_ENTRY_URL,
+} from "../../shared/lib/officialAppIntentUrl";
 import type { ServerSeatStatusSummary } from "./serverSeatStatusSummary";
+import { useSeatQueryHolds } from "./useSeatQueryHolds";
 
 interface ServerSeatStatusPanelProps {
   summary: ServerSeatStatusSummary;
-  onRetry: (providers: readonly string[]) => Promise<unknown>;
+  onRetry: (providers: RailProvider[]) => Promise<unknown>;
 }
+
+const providerLabels = { KORAIL: "코레일", SRT: "SRT" };
 
 export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPanelProps) {
   const [retrying, setRetrying] = useState(false);
   const content = panelContent(summary);
-  const retryableProviders = summary.retryableProviders;
-  const retryable = retryableProviders.length > 0
-    && (summary.state === "partial" || summary.state === "error");
+  const holds = useSeatQueryHolds(summary.restrictedProviders);
+  const released = holds.filter((item) => item.ready).map((item) => item.provider);
+  const retryableProviders = [...summary.retryableProviders, ...released];
+  const retryable = retryableProviders.length > 0;
+  const allReleased = summary.state === "restricted" && holds.length > 0
+    && released.length === holds.length;
 
   const retry = async () => {
-    if (retrying) return;
+    if (retrying || !retryable) return;
     setRetrying(true);
     try {
       await onRetry(retryableProviders);
@@ -36,19 +48,36 @@ export function ServerSeatStatusPanel({ summary, onRetry }: ServerSeatStatusPane
             : <WarningCircle weight="fill" />}
       </span>
       <div className="server-seat-status-copy">
-        <strong>{content.title}</strong>
+        <strong>{allReleased ? "좌석 상태를 다시 조회할 수 있습니다" : content.title}</strong>
+        {holds.map(({ provider, message }) => (
+          <span className="seat-query-hold" key={provider}>{providerLabels[provider]} · {message}</span>
+        ))}
         <span>{content.description}</span>
       </div>
-      {retryable && (
-        <button
-          type="button"
-          className="button button-outline compact"
-          disabled={retrying}
-          aria-busy={retrying}
-          onClick={() => void retry()}
-        >
-          {retrying ? "좌석 상태 다시 조회 중" : "서버에서 좌석 상태 다시 조회"}
-        </button>
+      {(retryable || holds.length > 0) && (
+        <div className="server-seat-status-actions">
+          {holds.map(({ provider }) => {
+            const url = provider === "KORAIL" ? KORAIL_OFFICIAL_ENTRY_URL : SRT_OFFICIAL_ENTRY_URL;
+            const target = resolveOfficialOpenTarget(provider, url);
+            return target && (
+              <a key={provider} className="button button-outline compact"
+                href={target.url} target="_blank" rel="noopener noreferrer">
+                {providerLabels[provider]}에서 직접 확인
+              </a>
+            );
+          })}
+          {retryable && (
+            <button
+              type="button"
+              className="button button-outline compact"
+              disabled={retrying}
+              aria-busy={retrying}
+              onClick={() => void retry()}
+            >
+              {retrying ? "좌석 상태 다시 조회 중" : "서버에서 좌석 상태 다시 조회"}
+            </button>
+          )}
+        </div>
       )}
     </section>
   );
@@ -76,7 +105,7 @@ function panelContent(summary: ServerSeatStatusSummary): { title: string; descri
   if (summary.state === "restricted") {
     return {
       title: "공식 좌석 조회가 제한되었습니다",
-      description: "조회 대기 시간에는 서버가 운영사에 대한 재시도 간격을 점차 넓혀 나갑니다. 좌석은 미확인 상태로 유지되며 예매·대기 행동을 제공하지 않습니다.",
+      description: "시간표는 볼 수 있지만 좌석이 확인될 때까지 예매와 대기 등록은 할 수 없습니다.",
     };
   }
   if (summary.state === "elapsed") {

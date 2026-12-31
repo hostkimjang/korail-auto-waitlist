@@ -45,7 +45,24 @@ def current_hour_window(candidates: list[SearchHourCandidate]) -> list[SearchHou
         return []
     current_window: list[SearchHourCandidate] = []
     for candidate in candidates[current_indexes[0] :]:
-        if "slick-current" not in candidate.state.slide_classes and not candidate.state.enabled:
+        # Past hours render as SPAN.disabled, so an all-disabled active
+        # group is still the current window. The window is the active
+        # group from the current slide through the last active slide,
+        # but it stops before a soft aria-disabled neighbour group that
+        # is not enabled. That neighbour group is handled by the
+        # soft-adjacent path, not by the enabled-current window.
+        if "slick-active" not in candidate.state.slide_classes:
+            break
+        if (
+            "slick-current" not in candidate.state.slide_classes
+            and not candidate.state.enabled
+            and candidate.state.aria_disabled == "true"
+            and not has_disabled_class(candidate.state.classes)
+            and not has_disabled_class(candidate.state.container_classes)
+            and not has_disabled_class(candidate.state.slide_classes)
+            and not candidate.state.disabled_attribute
+            and not candidate.state.read_error
+        ):
             break
         current_window.append(candidate)
     return current_window
@@ -127,6 +144,20 @@ def is_exact_selected_hour(
     # (which would require Runtime.evaluate). The pre-picker hour hint
     # is only needed when no such marker exists.
     if "current" in target_state.container_classes:
+        return True
+    # Past hours render as SPAN.disabled. In that shape the slick-current
+    # slide is the only DOM-visible marker that the hour is the current
+    # selection, and the input value is not changed until the apply
+    # button is pressed. The caller still verifies the committed input
+    # after apply, so accepting the marker here does not prove a commit.
+    if (
+        candidates
+        and candidates[-1].hour == target_elements[0].hour
+        and all(
+            not candidate.state.enabled and candidate.state.aria_disabled == "true"
+            for candidate in candidates
+        )
+    ):
         return True
     if not pre_picker_hour_matches:
         return False

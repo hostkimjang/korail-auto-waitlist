@@ -467,30 +467,7 @@ async def choose_departure(
         current_date = date.fromisoformat(visible_date_match.group(1))
 
         stage = "departure_trigger_find"
-        triggers = page.get_by_role("link", name="출발일 선택", exact=True)
-        trigger: Locator
-        if await triggers.count() == 1:
-            trigger = triggers.first
-        elif await triggers.count() > 1:
-            raise BrowserSourceUnavailable(stage)
-        else:
-            labels = page.get_by_text("출발일", exact=True)
-            if await labels.count() != 1:
-                raise BrowserSourceUnavailable(stage)
-            label = labels.first
-            container = label
-            candidate_trigger: Locator | None = None
-            for _ in range(4):
-                container = container.locator("..")
-                links = container.get_by_role("link")
-                if await links.count() == 1:
-                    candidate_trigger = links.first
-                    break
-            if candidate_trigger is None:
-                raise BrowserSourceUnavailable(stage)
-            trigger = candidate_trigger
-        if not await trigger.is_visible() or not await trigger.is_enabled():
-            raise BrowserSourceUnavailable(stage)
+        trigger = await find_departure_trigger(page)
 
         stage = "departure_trigger_click"
         await trigger.click(timeout=host.timeout_ms)
@@ -533,6 +510,20 @@ async def choose_departure(
         raise
     except Exception as error:
         raise BrowserSourceUnavailable(stage) from error
+
+
+async def find_departure_trigger(page: Page) -> Locator:
+    """Accept one visible date control; never infer it from an unrelated link."""
+    visible: list[Locator] = []
+    for role in ("link", "button"):
+        matches = page.get_by_role(role, name="출발일 선택", exact=True)
+        for index in range(await matches.count()):
+            candidate = matches.nth(index)
+            if await candidate.is_visible():
+                visible.append(candidate)
+    if len(visible) != 1 or not await visible[0].is_enabled():
+        raise BrowserSourceUnavailable("departure_trigger_find")
+    return visible[0]
 
 
 async def wait_for_unique_departure_dialog(

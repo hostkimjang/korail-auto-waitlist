@@ -20,13 +20,21 @@ class SeatStatusSourceStatus(ApiModel):
     state: Literal["ready", "cooldown"]
     cause: SeatStatusCooldownCause | None = None
     retry_after_seconds: int | None = Field(default=None, ge=1)
+    cooldown_scope: Literal["seat_query", "shared"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_cooldown_details(self) -> SeatStatusSourceStatus:
         if self.state == "ready":
-            if self.cause is not None or self.retry_after_seconds is not None:
+            if any(
+                value is not None
+                for value in (self.cause, self.retry_after_seconds, self.cooldown_scope)
+            ):
                 raise ValueError("ready seat status source cannot expose cooldown details")
             return self
+        if self.cooldown_scope == "shared" and self.provider != "korail":
+            raise ValueError("only KORAIL has a shared admission hold")
         if self.cause is None or self.retry_after_seconds is None:
             raise ValueError("cooldown seat status source requires cause and retry_after_seconds")
         return self

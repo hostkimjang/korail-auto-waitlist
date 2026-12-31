@@ -30,6 +30,7 @@ from ..browser_page_contracts import FULLSTACK_E2E_PAGE_URL, OFFICIAL_KORAIL_SEA
 from ..browser_protection import (
     GENERIC_PROTECTION_TRIGGERS as GENERIC_PROTECTION_TRIGGERS,
 )
+from ..browser_protection import has_unverified_provider_denial_notice
 from ..browser_protection import is_rate_limit_response as is_rate_limit_response
 from ..browser_protection import (
     protection_trigger_from_http_response as protection_trigger_from_http_response,
@@ -341,6 +342,8 @@ class PlaywrightKorailBrowserClient:
         )
         if unavailable_trigger is not None:
             raise BrowserProviderUnavailable(unavailable_trigger, stage)
+        if has_unverified_provider_denial_notice(body_text):
+            raise BrowserSourceUnavailable(stage)
         trigger = protection_trigger_from_text(body_text)
         if trigger is None:
             return

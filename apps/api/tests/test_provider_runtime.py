@@ -4836,7 +4836,22 @@ async def test_session_manager_shutdown_during_idle_settlement(
     assert await store.budget_owner(*key) == (None if case == "success" else old)
     # Only a new manager may resume recovery. Never replay an uncertain refund.
     recover = case != "refund_unknown"
-    assert sum(await asyncio.gather(tick(), tick())) == int(recover)
+    # Race two cold readers for the same claim. A later READY reader can
+    # legitimately count a local reconciliation as a second tick, as tested
+    # separately in db-ready-before-commit, without making another login.
+    both_cold = asyncio.Barrier(2)
+    read_snapshot = previous.session_snapshot
+
+    async def read_together(current_provider):
+        snapshot = await read_snapshot(current_provider)
+        assert snapshot == _cold_snapshot(provider)
+        await both_cold.wait()
+        return snapshot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(previous, "session_snapshot", read_together)
+        async with asyncio.timeout(5):
+            assert sum(await asyncio.gather(tick(), tick())) == int(recover)
     assert await tick() == 0
     assert refunds == [old]
     assert previous.prewarm_calls == [(provider, 9)] * (1 + int(recover))

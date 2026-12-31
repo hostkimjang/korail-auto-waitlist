@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ServerSeatStatusPanel } from "../src/features/new-wait/ServerSeatStatusPanel";
 import { summarizeServerSeatStatus } from "../src/features/new-wait/serverSeatStatusSummary";
@@ -22,6 +22,7 @@ describe("server seat status summary", () => {
       observedSeatCount: 4,
       unknownSeatCount: 0,
       retryableProviders: [],
+      restrictedProviders: [],
       korailImportContext: null,
     });
   });
@@ -77,6 +78,7 @@ describe("server seat status summary", () => {
       observedSeatCount: 0,
       unknownSeatCount: 2,
       retryableProviders: [],
+      restrictedProviders: ["KORAIL"],
     });
   });
 
@@ -227,6 +229,7 @@ describe("server seat status summary", () => {
     expect(summary).toMatchObject({
       state: "error",
       retryableProviders: ["KORAIL"],
+      restrictedProviders: ["SRT"],
     });
   });
 
@@ -269,6 +272,11 @@ describe("server seat status summary", () => {
 });
 
 describe("ServerSeatStatusPanel", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
   it("shows retry only as a fallback for unresolved server results", async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn().mockResolvedValue(undefined);
@@ -278,6 +286,7 @@ describe("ServerSeatStatusPanel", () => {
         observedSeatCount: 2,
         unknownSeatCount: 2,
         retryableProviders: ["KORAIL"],
+        restrictedProviders: [],
         korailImportContext: null,
       }}
       onRetry={onRetry}
@@ -296,6 +305,7 @@ describe("ServerSeatStatusPanel", () => {
         observedSeatCount: 4,
         unknownSeatCount: 0,
         retryableProviders: [],
+        restrictedProviders: [],
         korailImportContext: null,
       }}
       onRetry={vi.fn()}
@@ -305,21 +315,54 @@ describe("ServerSeatStatusPanel", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("does not expose a retry while provider protection cooldown is active", () => {
-    render(<ServerSeatStatusPanel
-      summary={{
-        state: "restricted",
-        observedSeatCount: 0,
-        unknownSeatCount: 2,
-        retryableProviders: [],
-        korailImportContext: null,
-      }}
-      onRetry={vi.fn()}
-    />);
+  it("shows the shared hold in KST and opens a manual retry only after a fresh ready response", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-28T07:30:45Z"));
+    const fetchStatus = vi.fn()
+      .mockResolvedValueOnce(statusResponse(2, "shared"))
+      .mockResolvedValueOnce(statusResponse(7, "seat_query"))
+      .mockResolvedValueOnce(statusResponse(null));
+    vi.stubGlobal("fetch", fetchStatus);
+    const onRetry = vi.fn().mockResolvedValue(undefined);
+    const panel = render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
 
     expect(screen.getByText("공식 좌석 조회가 제한되었습니다")).toBeTruthy();
-    expect(screen.getByText(/조회 대기 시간에는 서버가 운영사에 대한 재시도 간격을 점차 넓혀 나갑니다/))
+    expect(screen.getByText(/코레일 · 로그인·좌석 조회 공통 대기 · 12월 28일 16:31 종료 예상/))
       .toBeTruthy();
+    const official = screen.getByRole("link", { name: "코레일에서 직접 확인" });
+    expect(official.getAttribute("href")).toBe("https://www.korail.com/ticket/search/general");
+    expect(official.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(screen.queryByRole("button")).toBeNull();
+    panel.rerender(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={onRetry} />);
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText(/코레일 · 좌석 조회 대기/)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(7000));
+    expect(screen.getByText(/서버 대기가 끝났습니다. 좌석은 아직 미확인입니다./)).toBeTruthy();
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+    expect(fetchStatus.mock.calls.every(([url]) => url === "/api/v1/seat-status/status")).toBe(true);
+    await act(async () => screen.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" }).click());
+    expect(onRetry).toHaveBeenCalledExactlyOnceWith(["KORAIL"]);
+    panel.unmount();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it("drops a stale ready response when the affected provider changes and fails closed on errors", async () => {
+    let finish: ((response: Response) => void) | undefined;
+    const fetchStatus = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("unavailable"));
+    vi.stubGlobal("fetch", fetchStatus);
+    const panel = render(<ServerSeatStatusPanel summary={restrictedSummary()} onRetry={vi.fn()} />);
+    panel.rerender(<ServerSeatStatusPanel summary={restrictedSummary("SRT")} onRetry={vi.fn()} />);
+    await act(async () => finish?.(statusResponse(null)));
+    expect(fetchStatus.mock.calls[0]?.[1]?.signal.aborted).toBe(true);
+    expect(screen.getByText(/SRT · 서버 대기 종료 시각을 확인할 수 없습니다/)).toBeTruthy();
+    expect(screen.queryByText(/코레일/)).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
@@ -330,6 +373,7 @@ describe("ServerSeatStatusPanel", () => {
         observedSeatCount: 0,
         unknownSeatCount: 2,
         retryableProviders: [],
+        restrictedProviders: [],
         korailImportContext: null,
       }}
       onRetry={vi.fn()}
@@ -353,6 +397,7 @@ describe("ServerSeatStatusPanel", () => {
         observedSeatCount: 2,
         unknownSeatCount: 2,
         retryableProviders: ["KORAIL"],
+        restrictedProviders: [],
         korailImportContext: null,
       }}
       onRetry={onRetry}
@@ -378,6 +423,22 @@ describe("ServerSeatStatusPanel", () => {
   });
 
 });
+
+function restrictedSummary(provider = "KORAIL") {
+  return summarizeServerSeatStatus(
+    [train(provider, "unknown", "not_observed", {}, "provider_access_restricted")],
+    [provider], { [provider]: { status: "success" } }, [],
+  );
+}
+
+function statusResponse(seconds: number | null, scope?: string): Response {
+  return new Response(JSON.stringify([{
+    provider: "korail", source: "korail_browser",
+    state: seconds === null ? "ready" : "cooldown",
+    cause: seconds === null ? null : "provider_access_restricted",
+    retry_after_seconds: seconds, cooldown_scope: scope,
+  }]));
+}
 
 function train(
   provider: string,

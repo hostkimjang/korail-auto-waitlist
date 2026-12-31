@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..maintenance.admission import create_admitted_task
@@ -22,12 +23,13 @@ from .browser_contracts import (
     BrowserSeatSearchRequest,
     BrowserSeatSearchResult,
     BrowserSourceUnavailable,
+    SearchKey,
 )
 from .browser_service_availability import (
     BrowserProviderUnavailable,
     ProviderUnavailableTrigger,
 )
-from .protection_backoff import protection_backoff_seconds
+from .protection_backoff import protection_backoff_seconds, protection_streak_ttl_seconds
 from .provider_cooldown import ProviderCooldown, ProviderCooldownDeferred
 from .search_progress import (
     IDLE_SEARCH_PROGRESS,
@@ -38,6 +40,8 @@ from .search_progress import (
 
 logger = logging.getLogger("rail_waitlist.korail_browser_automation")
 SEARCH_CLEANUP_GRACE_SECONDS = 5.0
+PREWARM_GATE_WAIT_SECONDS = 5.0
+PREWARM_BUSY_RETRY_SECONDS = 10
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,20 @@ class _Cooldown:
     expires_at: float
     provider_unavailable_trigger: ProviderUnavailableTrigger | None = None
 
+    def rejection(self, now: float) -> BrowserAdapterError:
+        remaining = max(1, math.ceil(self.expires_at - now))
+        if self.reason == "provider_access_restricted":
+            return BrowserProtectionDetected(deferred_seconds=remaining)
+        if self.reason == "rate_limited":
+            return BrowserRateLimited(deferred_seconds=remaining)
+        if self.provider_unavailable_trigger is not None:
+            return BrowserProviderUnavailable(
+                self.provider_unavailable_trigger,
+                "provider_cooldown",
+                retry_after_seconds=remaining,
+            )
+        return BrowserAdapterError(self.reason)
+
 
 @dataclass
 class _InflightSearch:
@@ -60,6 +78,7 @@ class _InflightSearch:
     deadline: float
     waiters: dict[str, str] = field(default_factory=dict)
     query_started: bool = False
+    rejection_delivered: bool = False
     progress: SearchProgress = field(default_factory=lambda: SearchProgress(state="searching"))
     official_queue_entered_at: float | None = None
 
@@ -140,16 +159,50 @@ class KorailBrowserAutomation:
         self._shutdown_drain_timeout_seconds = shutdown_drain_timeout_seconds
         self._shutdown_cancel_timeout_seconds = shutdown_cancel_timeout_seconds
         self._monotonic = monotonic
-        self._cache: dict[tuple[str, str, str, str, str, int], _CacheEntry] = {}
-        self._inflight: dict[tuple[str, str, str, str, str, int], _InflightSearch] = {}
+        self._cache: dict[SearchKey, _CacheEntry] = {}
+        self._inflight: dict[SearchKey, _InflightSearch] = {}
         self._state_lock = asyncio.Lock()
         self._browser_gate = asyncio.Semaphore(1)
         self._cooldown: _Cooldown | None = None
-        self._failure_backoffs: dict[tuple[str, str, str, str, str, int], _Cooldown] = {}
-        self._failure_counts: dict[tuple[str, str, str, str, str, int], int] = {}
+        self._failure_backoffs: dict[SearchKey, _Cooldown] = {}
+        self._failure_counts: dict[SearchKey, int] = {}
         # 조회 단계 보호(거부) 연속 관측 수 — 백오프 램프(t_935016a2)의 유일한 상태.
         # 성공 관측에서 0으로 리셋되며, 거부가 이어질수록 쿨다운을 넓힌다.
         self._consecutive_protection_failures = 0
+        self._protection_streak_until = 0.0
+
+    async def check_prewarm(self) -> None:
+        """A browser verdict can precede its publication to the main API's Redis store."""
+        active = await self._active_provider_cooldown()
+        if active is not None and active.reason in {"provider_access_restricted", "rate_limited"}:
+            remaining = max(1, math.ceil(active.expires_at - self._monotonic()))
+            raise ProviderCooldownDeferred("provider_access_restricted", min(remaining, 86_400))
+
+    async def run_prewarm(self, prewarm: Callable[[], Awaitable[bool]]) -> bool:
+        """Serialize background checks with seat searches, including browser cleanup."""
+        await self.check_prewarm()
+        try:
+            # A long official queue must not use up the login request deadline.
+            # Only acquiring the slot may time out here, never a dispatched login.
+            async with asyncio.timeout(PREWARM_GATE_WAIT_SECONDS):
+                await self._browser_gate.acquire()
+        except TimeoutError:
+            logger.info(
+                "KORAIL event=prewarm_deferred reason=browser_busy retry_after_seconds=%d",
+                PREWARM_BUSY_RETRY_SECONDS,
+            )
+            raise ProviderCooldownDeferred(
+                "provider_unavailable", PREWARM_BUSY_RETRY_SECONDS
+            ) from None
+        try:
+            # A search can see protection before its session finishes closing.
+            # The coordinator publishes that verdict before releasing this slot.
+            if self._provider_cooldown is not None:
+                await self._provider_cooldown.check("login")
+            await self.check_prewarm()
+            return await prewarm()
+        finally:
+            self._browser_gate.release()
 
     async def search(
         self,
@@ -162,7 +215,7 @@ class KorailBrowserAutomation:
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise BrowserSourceUnavailable("caller_deadline")
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("query")
         key = request.cache_key()
         now = self._monotonic()
         request_id = current_request_id() or new_log_id()
@@ -191,20 +244,7 @@ class KorailBrowserAutomation:
                         skipped_call_id,
                         max(0, round(self._cooldown.expires_at - now)),
                     )
-                    if self._cooldown.reason == "provider_access_restricted":
-                        raise BrowserProtectionDetected()
-                    if self._cooldown.reason == "rate_limited":
-                        raise BrowserRateLimited()
-                    if self._cooldown.provider_unavailable_trigger is not None:
-                        raise BrowserProviderUnavailable(
-                            self._cooldown.provider_unavailable_trigger,
-                            "provider_cooldown",
-                            retry_after_seconds=max(
-                                1,
-                                round(self._cooldown.expires_at - now),
-                            ),
-                        )
-                    raise BrowserAdapterError(self._cooldown.reason)
+                    raise self._cooldown.rejection(now)
                 self._cooldown = None
             cached = self._cache.get(key)
             if cached is not None and cached.expires_at > now:
@@ -258,6 +298,17 @@ class KorailBrowserAutomation:
                 raise TimeoutError
             async with asyncio.timeout(remaining):
                 return await asyncio.shield(inflight.task)
+        except (BrowserProtectionDetected, BrowserRateLimited) as error:
+            # API and worker can join the same browser task. Only the first live
+            # waiter publishes a new verdict. No await between the test and set.
+            if error.deferred_seconds is not None:
+                raise
+            if not inflight.rejection_delivered:
+                inflight.rejection_delivered = True
+                raise
+            if self._cooldown is not None:
+                raise self._cooldown.rejection(self._monotonic()) from None
+            raise ProviderCooldownDeferred("provider_access_restricted", 1) from None
         except TimeoutError:
             logger.info(
                 "KORAIL 운영사 조회 caller deadline이 끝났습니다 "
@@ -300,7 +351,7 @@ class KorailBrowserAutomation:
 
     async def _release_waiter(
         self,
-        key: tuple[str, str, str, str, str, int],
+        key: SearchKey,
         inflight: _InflightSearch,
         waiter_token: str,
     ) -> None:
@@ -375,7 +426,7 @@ class KorailBrowserAutomation:
 
     async def _load(
         self,
-        key: tuple[str, str, str, str, str, int],
+        key: SearchKey,
         request: BrowserSeatSearchRequest,
         provider_call_id: str,
         deadline: float,
@@ -392,7 +443,7 @@ class KorailBrowserAutomation:
                 async with asyncio.timeout(remaining):
                     async with self._browser_gate:
                         if self._provider_cooldown is not None:
-                            await self._provider_cooldown.check()
+                            await self._provider_cooldown.check("query")
                         queued_cooldown = await self._active_provider_cooldown()
                         if queued_cooldown is not None:
                             now = self._monotonic()
@@ -409,19 +460,7 @@ class KorailBrowserAutomation:
                                 ),
                                 max(0, round(queued_cooldown.expires_at - now)),
                             )
-                            if queued_cooldown.provider_unavailable_trigger is not None:
-                                raise BrowserProviderUnavailable(
-                                    queued_cooldown.provider_unavailable_trigger,
-                                    "provider_cooldown",
-                                    retry_after_seconds=max(
-                                        1,
-                                        round(queued_cooldown.expires_at - now),
-                                    ),
-                                )
-                            if queued_cooldown.reason == "provider_access_restricted":
-                                raise BrowserProtectionDetected()
-                            if queued_cooldown.reason == "rate_limited":
-                                raise BrowserRateLimited()
+                            raise queued_cooldown.rejection(now)
                         if self._monotonic() >= deadline:
                             raise TimeoutError
                         async with self._state_lock:
@@ -471,7 +510,16 @@ class KorailBrowserAutomation:
                                 # 한 번만 올린다(t_935016a2 램프). 외부 핸들러는 올리지
                                 # 않고 같은 카운터로 대기 초수만 다시 계산한다(이중 증가 금지).
                                 async with self._state_lock:
+                                    now = self._monotonic()
+                                    if now >= self._protection_streak_until:
+                                        self._consecutive_protection_failures = 0
                                     self._consecutive_protection_failures += 1
+                                    self._protection_streak_until = (
+                                        now
+                                        + protection_streak_ttl_seconds(
+                                            self._protection_cooldown_seconds
+                                        )
+                                    )
                                     hold_seconds = protection_backoff_seconds(
                                         self._protection_cooldown_seconds,
                                         self._consecutive_protection_failures,
@@ -495,6 +543,7 @@ class KorailBrowserAutomation:
                 # 성공 관측 = 램프 리셋(t_935016a2): 다음 거부는 base(60초급)부터
                 # 다시 시작해 관측 루프의 빠른 복구 경로를 살린다.
                 self._consecutive_protection_failures = 0
+                self._protection_streak_until = 0.0
                 self._cache[key] = _CacheEntry(
                     expires_at=self._monotonic() + self._cache_ttl_seconds,
                     result=result,
@@ -669,7 +718,7 @@ class KorailBrowserAutomation:
         # 개정). 장애(outage) 홀드만 공유 게이트를 계속 사용한다 — 로그인 실패
         # 페이싱과 쿼터 백오프가 함께 의존하는 유일한 공유 신호이기 때문이다.
         if self._provider_cooldown is not None and provider_unavailable_trigger is not None:
-            await self._provider_cooldown.query_failed(seconds)
+            await self._provider_cooldown.query_failed(seconds, flow="query")
         async with self._state_lock:
             candidate = _Cooldown(
                 reason,
@@ -691,7 +740,7 @@ class KorailBrowserAutomation:
 
     async def _open_failure_backoff(
         self,
-        key: tuple[str, str, str, str, str, int],
+        key: SearchKey,
     ) -> int:
         async with self._state_lock:
             failure_count = self._failure_counts.get(key, 0) + 1

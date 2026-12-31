@@ -19,6 +19,12 @@ PROTECTION_MARKERS: tuple[tuple[ProtectionTrigger, re.Pattern[str]], ...] = (
 )
 GENERIC_PROTECTION_TRIGGERS = frozenset({"marker_abnormal_access", "marker_unauthorized_tool"})
 RATE_LIMIT_RESOURCE_TYPES = frozenset({"document", "fetch", "xhr"})
+# A DOM-only -2000 notice can coexist with stale train rows. The official business
+# response was not captured in that case, so this is an unverified result rather
+# than evidence for a protection cooldown.
+UNVERIFIED_PROVIDER_DENIAL_NOTICE = re.compile(
+    r"(?<![A-Za-z0-9_])code\s*:\s*-\s*2000(?!\d)", re.IGNORECASE
+)
 REPLAY_PROTECTION_MARKERS: tuple[tuple[ProtectionTrigger, re.Pattern[str]], ...] = (
     ("marker_code_1405", re.compile(r"(?<!\d)-?1405(?!\d)", re.IGNORECASE)),
     ("marker_code_8002", re.compile(r"(?<!\d)-?8002(?!\d)", re.IGNORECASE)),
@@ -73,6 +79,12 @@ def protection_trigger_from_text(value: str) -> ProtectionTrigger | None:
         if pattern.search(value):
             return trigger
     return None
+
+
+def has_unverified_provider_denial_notice(value: str) -> bool:
+    """Reject an exact -2000 notice without claiming a confirmed protection verdict."""
+
+    return UNVERIFIED_PROVIDER_DENIAL_NOTICE.search(value) is not None
 
 
 def protection_trigger_from_replay_text(value: str) -> ProtectionTrigger | None:

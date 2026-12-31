@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import rail_waitlist.korail_browser_adapter_service as adapter_service
+import rail_waitlist.korail_sidecar.direct_cdp as direct_cdp
 import rail_waitlist.korail_sidecar.playwright.client as playwright_client_module
 import rail_waitlist.korail_sidecar.pydoll.chromium_lifecycle as pydoll_lifecycle
 from rail_waitlist.korail_browser_adapter_service import (
@@ -1603,6 +1604,58 @@ def test_sidecar_logs_one_sanitized_protection_terminal_without_exposing_it(
     assert caplog.text.count("stage=wait_result trigger=marker_code_8003") == 1
 
 
+@pytest.mark.parametrize(
+    ("failure", "status", "seconds"),
+    [(BrowserProtectionDetected(), 423, 60), (BrowserRateLimited(), 429, 300)],
+)
+def test_local_seat_pause_is_a_deferral_not_a_new_http_rejection(
+    failure: Exception, status: int, seconds: int
+) -> None:
+    now = 100.0
+    client = FakeClient(failure=failure)
+    app = create_adapter_app(
+        KorailBrowserAutomation(client, monotonic=lambda: now),
+        token="t" * 32,
+        readiness_probe=FakeReadinessProbe(),
+    )
+    with TestClient(app) as http:
+        headers = {"Authorization": f"Bearer {'t' * 32}"}
+        data = request().model_dump(mode="json")
+        first = http.post("/v1/seat-snapshot", json=data, headers=headers)
+        now += 7.5
+        deferred = http.post("/v1/seat-snapshot", json=data, headers=headers)
+
+    assert first.status_code == status
+    assert client.calls == 1
+    assert deferred.status_code == 503
+    assert deferred.headers["Retry-After"] == str(seconds - 7)
+    assert deferred.json() == {
+        "detail": {"failure_kind": "provider_cooldown", "reason": "provider_access_restricted"}
+    }
+
+
+@pytest.mark.parametrize("failure", [BrowserProtectionDetected(), BrowserRateLimited()])
+async def test_only_one_waiter_receives_a_new_rejection_across_sidecar_clients(
+    failure: Exception,
+) -> None:
+    client = FakeClient(failure=failure)
+    client.gate.clear()
+    automation = KorailBrowserAutomation(client)
+    same = request()
+    different = same.model_copy(update={"travel_date": date(2026, 8, 4)})
+    callers = [asyncio.create_task(automation.search(query)) for query in (same, same, different)]
+    async with asyncio.timeout(1):
+        while not client.calls:
+            await asyncio.sleep(0)
+    client.gate.set()
+    results = await asyncio.gather(*callers, return_exceptions=True)
+
+    assert client.calls == 1
+    assert sum(error is failure for error in results) == 1
+    assert all(isinstance(error, type(failure)) for error in results)
+    assert all(error.deferred_seconds > 0 for error in results if error is not failure)
+
+
 @pytest.mark.parametrize("trigger", ["maintenance_page", "business_server_error"])
 def test_sidecar_projects_provider_outage_as_compatible_503_with_retry_after(
     trigger: ProviderUnavailableTrigger,
@@ -1737,6 +1790,15 @@ def serve_korail_fixture(
     analytics_status: int,
 ):
     fixture_directory = Path(__file__).parent / "fixtures"
+    if sys.platform == "darwin":
+        # The local Chromium fixture must not ask the user's login keychain to
+        # unlock while the direct-CDP tests run. This changes test launches only.
+        sandbox_args = direct_cdp.chromium_sandbox_arguments
+        monkeypatch.setattr(
+            direct_cdp,
+            "chromium_sandbox_arguments",
+            lambda: (*sandbox_args(), "--use-mock-keychain"),
+        )
 
     class QuietHandler(SimpleHTTPRequestHandler):
         search_clicks = 0
@@ -1770,6 +1832,58 @@ def serve_korail_fixture(
         server.shutdown()
         thread.join(timeout=2)
         server.server_close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("controls", "expected_id"),
+    [
+        ('<a href="#" id="date-link">출발일 선택</a>', "date-link"),
+        ('<button id="date-button">출발일 선택</button>', "date-button"),
+        (
+            '<a href="#" id="old-date" hidden>출발일 선택</a>'
+            '<button id="date-button">출발일 선택</button>',
+            "date-button",
+        ),
+    ],
+)
+async def test_departure_trigger_accepts_unique_visible_link_or_button(
+    controls: str,
+    expected_id: str,
+) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+    async with playwright.async_playwright() as driver:
+        browser = await driver.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(controls)
+            trigger = await search_form.find_departure_trigger(page)
+            assert await trigger.get_attribute("id") == expected_id
+        finally:
+            await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "controls",
+    [
+        '<a href="#">출발일 선택</a><button>출발일 선택</button>',
+        "<button disabled>출발일 선택</button>",
+        "<button>열차 조회</button>",
+    ],
+)
+async def test_departure_trigger_rejects_ambiguous_or_missing_controls(controls: str) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+    async with playwright.async_playwright() as driver:
+        browser = await driver.chromium.launch(headless=True)
+        try:
+            page = await browser.new_page()
+            await page.set_content(controls)
+            with pytest.raises(BrowserSourceUnavailable) as raised:
+                await search_form.find_departure_trigger(page)
+            assert raised.value.stage == "departure_trigger_find"
+        finally:
+            await browser.close()
 
 
 @pytest.mark.asyncio

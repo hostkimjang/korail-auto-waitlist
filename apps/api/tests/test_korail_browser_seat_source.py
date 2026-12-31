@@ -12,6 +12,7 @@ from rail_waitlist.korail_browser_automation import (
     BrowserSeatSearchRequest,
     BrowserSeatSearchResult,
     BrowserTrainSnapshot,
+    KorailBrowserAutomation,
 )
 from rail_waitlist.korail_browser_seat_source import (
     KorailBrowserSeatSource,
@@ -28,6 +29,8 @@ from rail_waitlist.korail_search_bootstrap import (
     KorailStationIdentity,
     build_korail_general_search_url,
 )
+from rail_waitlist.korail_sidecar.provider_cooldown import MemoryProviderCooldown
+from rail_waitlist.observations.contracts import GroupedSeatObservationRequest
 from rail_waitlist.provider_accounts import ProviderCredentials
 from rail_waitlist.provider_login_verification import ProviderLoginVerificationOutcome
 from rail_waitlist.schemas import (
@@ -39,6 +42,7 @@ from rail_waitlist.schemas import (
     TimetableItem,
 )
 from rail_waitlist.seat_status_cooldown import (
+    KORAIL_BROWSER_COOLDOWN_KEY,
     KORAIL_BROWSER_OUTAGE_COOLDOWN_KEY,
     MemoryCooldownStore,
     MemoryProtectionStreakStore,
@@ -608,6 +612,59 @@ async def test_multi_passenger_request_fails_closed_without_browser_call() -> No
     }
 
 
+async def test_watch_waits_out_both_holds_then_reads_one_scoped_result_for_two_classes() -> None:
+    # Advance the adapters' common clock without waiting or connecting to a real provider.
+    elapsed = 0.0
+
+    def clock() -> float:
+        return elapsed
+
+    common = MemoryProviderCooldown(clock=clock, protection_seconds=600)
+    await common.protection_detected(flow="query")
+    assert common.remaining("query") == 21_600
+    seats = MemoryCooldownStore(clock)
+    await seats.set(KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", 6_000)
+    client = FakeTransport()
+    sidecar = KorailBrowserAutomation(client, monotonic=clock, provider_cooldown=common)
+    browser = KorailBrowserSeatSource(
+        enabled=True,
+        adapter_url="http://adapter.invalid",
+        transport=sidecar,
+        cache_ttl_seconds=1,
+        timeout_seconds=35,
+        rate_limit_cooldown_seconds=1800,
+        protection_cooldown_seconds=600,
+        monotonic=clock,
+        now=lambda: datetime(2026, 8, 2, 10, tzinfo=KOREA) + timedelta(seconds=elapsed),
+        cooldown_store=seats,
+        provider_cooldown=common,
+    )
+
+    async def observe(seat_class: str):
+        raw = observation_request(seat_class=seat_class)
+        group = GroupedSeatObservationRequest(
+            **raw.model_dump(), departures=((raw.train_number, raw.departure_at),)
+        )
+        return (await browser.observe(group, origin="서울", destination="부산"))[0]
+
+    # The login flow must not defer the seat observation on its own.
+    await common.protection_detected(flow="login")
+    for elapsed in (0.0, 6_000.0, 21_599.999):
+        assert await browser.observation_deferred_until() is not None
+        assert (await observe("standard")).status.value == "error"
+        assert client.calls == 0
+    elapsed = 21_600.0
+    assert await browser.observation_deferred_until() is None
+    assert client.calls == 0
+    general, first = await asyncio.gather(observe("standard"), observe("first"))
+    assert general.status.value == "standing_plus_seat"
+    assert first.status.value == "sold_out"
+    assert client.calls == 1
+    assert client.requests[0].departure_from == time(15)
+    assert client.requests[0].watch_targets == (("43", time(15, 45)),)
+    assert not client.login_requests and not client.reservation_requests
+
+
 async def test_singleflight_and_ttl_cache_issue_one_sidecar_request() -> None:
     transport = FakeTransport()
     transport.gate.clear()
@@ -620,6 +677,80 @@ async def test_singleflight_and_ttl_cache_issue_one_sidecar_request() -> None:
     await asyncio.gather(first, second)
     await seat_source.overlay([timetable_item()], **overlay_arguments())
 
+    assert transport.calls == 1
+
+
+async def test_one_rejection_is_counted_once_for_all_search_waiters() -> None:
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+    cooldown = MemoryCooldownStore(lambda: 100.0)
+    streak = MemoryProtectionStreakStore()
+    seat_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+
+    results = await asyncio.gather(
+        *(seat_source.overlay([timetable_item()], **overlay_arguments()) for _ in range(4))
+    )
+
+    assert transport.calls == 1
+    assert all(
+        seat.provenance.reason == "provider_access_restricted"
+        for rows in results
+        for seat in rows[0].seat_classes
+    )
+    assert await streak.get() == 1
+    hold = await cooldown.get("korail-browser")
+    assert hold is not None and hold.retry_after_seconds == 300
+
+
+@pytest.mark.parametrize("rate_limited", [False, True])
+async def test_queued_search_rechecks_seat_hold_before_sidecar_io(rate_limited: bool) -> None:
+    transport = FakeTransport(
+        error=_AdapterFailure(
+            "provider_access_restricted", protection=not rate_limited, rate_limited=rate_limited
+        )
+    )
+    transport.gate.clear()
+    cooldown = MemoryCooldownStore(lambda: 100.0)
+    streak = MemoryProtectionStreakStore()
+    seat_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+    first = asyncio.create_task(seat_source.overlay([timetable_item()], **overlay_arguments()))
+    async with asyncio.timeout(1):
+        while not transport.calls:
+            await asyncio.sleep(0)
+    other = {**overlay_arguments(), "origin": "대전"}
+    second = asyncio.create_task(seat_source.overlay([timetable_item()], **other))
+    await asyncio.sleep(0)
+    transport.gate.set()
+    results = await asyncio.gather(first, second)
+
+    assert transport.calls == 1
+    assert all(
+        seat.provenance.reason == "provider_access_restricted"
+        for rows in results
+        for seat in rows[0].seat_classes
+    )
+    assert await streak.get() == (0 if rate_limited else 1)
+    hold = await cooldown.get("korail-browser")
+    assert hold is not None and hold.retry_after_seconds == (1800 if rate_limited else 300)
+
+
+async def test_abandoned_search_still_publishes_a_real_protection_verdict() -> None:
+    transport = FakeTransport(error=_AdapterFailure("provider_access_restricted", protection=True))
+    transport.gate.clear()
+    cooldown = MemoryCooldownStore(lambda: 100.0)
+    streak = MemoryProtectionStreakStore()
+    seat_source = source(transport, cooldown_store=cooldown, protection_streak=streak)
+    waiter = asyncio.create_task(seat_source.overlay([timetable_item()], **overlay_arguments()))
+    async with asyncio.timeout(1):
+        while not transport.calls:
+            await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    transport.gate.set()
+    await seat_source.drain_pending_calls()
+
+    assert await streak.get() == 1
+    await seat_source.overlay([timetable_item()], **overlay_arguments())
     assert transport.calls == 1
 
 

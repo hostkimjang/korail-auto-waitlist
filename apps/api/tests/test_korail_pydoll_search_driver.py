@@ -17,6 +17,7 @@ from rail_waitlist.korail_browser_automation import BrowserSourceUnavailable
 from rail_waitlist.korail_pydoll_browser import _PydollSession
 from rail_waitlist.korail_pydoll_contracts import PydollPageSnapshot, PydollTrainRow
 from rail_waitlist.korail_sidecar.pydoll.page_contracts import PydollReservationListSnapshot
+from rail_waitlist.korail_sidecar.pydoll.page_safety import classify_pydoll_page_block
 from rail_waitlist.korail_sidecar.pydoll.search_notice import OBSERVE_NOTICE_SCRIPT
 from rail_waitlist.korail_sidecar.pydoll.search_snapshot_policy import (
     snapshot_requires_expansion_stop,
@@ -36,6 +37,16 @@ class _ClickControl:
 
     async def click(self) -> None:
         self.clicks += 1
+
+
+class _TextClickControl(_ClickControl):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.label = text
+
+    @property
+    async def text(self) -> str:
+        return self.label
 
 
 @pytest.mark.asyncio
@@ -168,6 +179,32 @@ async def test_confirmed_network_failure_preempts_official_connection_queue(
     reader.assert_awaited_once_with()
     session._search_driver._sleep.assert_not_awaited()
     assert progress == []
+
+
+@pytest.mark.asyncio
+async def test_watch_completion_never_overrides_protection_on_the_last_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 30_000, True)
+    first = PydollTrainRow("KTX 1", "1", "서울 → 대전(06:00 ~ 07:00)", ())
+    last = PydollTrainRow("KTX 2", "2", "서울 → 대전(07:00 ~ 08:00)", ())
+    initial = PydollPageSnapshot("조회 결과", (first,))
+    denied = PydollPageSnapshot("CODE -8003", (first, last))
+    more = _ClickControl()
+    monkeypatch.setattr(session, "_find_exact_visible", AsyncMock(return_value=more))
+    monkeypatch.setattr(session, "_wait_for_result_growth", AsyncMock(return_value=(denied, True)))
+    session._tab = SimpleNamespace(
+        execute_script=AsyncMock(return_value={"result": {"result": {"value": "absent"}}})
+    )
+    attempted = []
+
+    def complete(snapshot: PydollPageSnapshot) -> bool:
+        attempted.append(snapshot.body_text)
+        return last in snapshot.rows
+
+    assert await session.expand_results(initial, 1, complete=complete) == denied
+    assert more.clicks == 1
+    assert attempted == ["조회 결과"]
 
 
 @pytest.mark.asyncio
@@ -308,12 +345,12 @@ async def test_search_driver_resolves_station_helpers_after_construction(
         1_000,
         True,
     )
-    trigger = _ClickControl()
+    trigger = _TextClickControl("출발역 선택")
     target = _ClickControl()
     dialog = SimpleNamespace(text=asyncio.sleep(0, result="기차역 조회"))
-    find_exact = AsyncMock(side_effect=[trigger, target])
-    # First poll sees the station dialog, the readback poll sees it closed.
-    visible_elements = AsyncMock(side_effect=[[dialog], [], []])
+    find_exact = AsyncMock(return_value=target)
+    # Trigger lookup, station dialog, then the readback poll sees it closed.
+    visible_elements = AsyncMock(side_effect=[[trigger], [dialog], [], []])
     monkeypatch.setattr(session, "_find_exact_visible", find_exact)
     monkeypatch.setattr(session, "_visible_elements", visible_elements)
     monkeypatch.setattr(session, "_snapshot", AsyncMock(return_value=PydollPageSnapshot("", ())))
@@ -330,11 +367,35 @@ async def test_search_driver_resolves_station_helpers_after_construction(
 
     assert trigger.clicks == 1
     assert target.clicks == 1
-    assert find_exact.await_args_list[0].args == ("a", "출발역 선택")
-    assert find_exact.await_args_list[1].args == ("a", "대전")
-    assert find_exact.await_args_list[1].kwargs == {"scope": dialog}
-    assert visible_elements.await_args_list[0].args == ("[role='dialog']",)
+    find_exact.assert_awaited_once_with("a", "대전", scope=dialog)
+    assert visible_elements.await_args_list[0].args == ("button, a",)
+    assert visible_elements.await_args_list[1].args == ("[role='dialog']",)
     assert await session.current_station("departure") == "대전"
+
+
+@pytest.mark.asyncio
+async def test_search_driver_rejects_ambiguous_station_and_date_triggers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    station = _TextClickControl("출발역 선택")
+    date_trigger = _ClickControl()
+    visible = AsyncMock(side_effect=[[station, station], [date_trigger, date_trigger]])
+    monkeypatch.setattr(session, "_visible_elements", visible)
+
+    with pytest.raises(BrowserSourceUnavailable) as station_error:
+        await session._search_driver._station_trigger("출발역 선택")
+    with pytest.raises(BrowserSourceUnavailable) as date_error:
+        await session._search_driver._date_trigger()
+
+    assert station_error.value.stage == "station_trigger"
+    assert date_error.value.stage == "departure_date_trigger_ambiguous"
+    assert station.clicks == 0
+    assert date_trigger.clicks == 0
+    assert [call.args for call in visible.await_args_list] == [
+        ("button, a",),
+        ("button[title='출발일'], a[title='출발일']",),
+    ]
 
 
 @pytest.mark.asyncio
@@ -1135,6 +1196,8 @@ def _dom_execute_command(commands: list[dict[str, object]], body_text: str):
         commands.append(command)
         if command["method"] == "DOM.getDocument":
             return {"result": {"root": _dom_tree_with_body(body_text)}}
+        if command["method"] in {"CSS.enable", "CSS.disable"}:
+            return {"result": {}}
         if command["method"] == "Page.getNavigationHistory":
             return {
                 "result": {
@@ -1160,8 +1223,16 @@ async def test_wait_result_dom_poll_detects_8003_without_runtime(
 
     assert "code: -8003" in snapshot.body_text
     assert snapshot.url == "https://www.korail.com/ticket/search/list"
+    assert snapshot.marker_visibility == "unresolved"
+    block = classify_pydoll_page_block(snapshot)
+    assert block is not None and (block.kind, block.trigger) == (
+        "protection",
+        "marker_code_8003",
+    )
     assert [command["method"] for command in commands] == [
         "DOM.getDocument",
+        "CSS.enable",
+        "CSS.disable",
         "Page.getNavigationHistory",
     ]
     assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
@@ -1245,6 +1316,8 @@ async def test_direct_navigation_snapshot_uses_dom_commands_only_and_no_evaluate
         commands.append(command)
         if command["method"] == "DOM.getDocument":
             return {"result": {"root": _dom_tree_with_body("code: -8003")}}
+        if command["method"] in {"CSS.enable", "CSS.disable"}:
+            return {"result": {}}
         return {
             "result": {
                 "currentIndex": 0,
@@ -1262,7 +1335,16 @@ async def test_direct_navigation_snapshot_uses_dom_commands_only_and_no_evaluate
     assert "code: -8003" in snapshot.body_text
     assert snapshot.url == "https://www.korail.com/ticket/search/list"
     assert snapshot.network_responses == ((403, "document"),)
-    assert order == ["refresh", "DOM.getDocument", "Page.getNavigationHistory"]
+    assert snapshot.marker_visibility == "unresolved"
+    block = classify_pydoll_page_block(snapshot)
+    assert block is not None and block.kind == "protection"
+    assert order == [
+        "refresh",
+        "DOM.getDocument",
+        "CSS.enable",
+        "CSS.disable",
+        "Page.getNavigationHistory",
+    ]
     assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
 
 
@@ -1314,6 +1396,8 @@ async def test_direct_navigation_makes_zero_evaluate_calls_before_wait_result(
         commands.append(command)
         if command["method"] == "DOM.getDocument":
             return {"result": {"root": _dom_tree_with_body("code: -8003")}}
+        if command["method"] in {"CSS.enable", "CSS.disable"}:
+            return {"result": {}}
         if command["method"] == "Page.getNavigationHistory":
             return {
                 "result": {
@@ -1361,8 +1445,16 @@ async def test_direct_navigation_makes_zero_evaluate_calls_before_wait_result(
     assert evaluate_calls.await_count == 0
     assert "code: -8003" in snapshot.body_text
     assert snapshot.url == "https://www.korail.com/ticket/search/list"
+    assert snapshot.marker_visibility == "unresolved"
+    block = classify_pydoll_page_block(snapshot)
+    assert block is not None and (block.kind, block.trigger) == (
+        "protection",
+        "marker_code_8003",
+    )
     assert [command["method"] for command in commands] == [
         "DOM.getDocument",
+        "CSS.enable",
+        "CSS.disable",
         "Page.getNavigationHistory",
     ]
 
@@ -1370,9 +1462,9 @@ async def test_direct_navigation_makes_zero_evaluate_calls_before_wait_result(
 def test_pre_post_path_never_enables_runtime_domain() -> None:
     """Pre-POST search modules must not enable the Runtime domain.
 
-    KORAIL's macro scoring keys on ``Runtime.enable`` (t_9eda32ce A/B:
-    Page+Network only succeeded, adding Runtime.enable rejected). The
-    converted seams read via ``DOM.*``/``Page.*``/``Input.*``; the only
+    The provider's server-side detection criteria are not established. The
+    converted seams read via ``DOM.*``/``Page.*``/``Input.*`` and
+    ``Accessibility.*``; the only
     remaining script evaluation on the pre-POST path is the public-notice
     classifier in ``search_notice.py``, which evaluates without enabling
     the domain. Pydoll element query/click internals may still send
@@ -1426,6 +1518,7 @@ def test_pre_post_path_never_enables_runtime_domain() -> None:
         "current_station",
         "current_schedule",
         "current_passenger",
+        "_accessible_input_value",
         "choose_station",
         "choose_schedule",
         "_wait_for_dialog_closed",
@@ -1435,7 +1528,14 @@ def test_pre_post_path_never_enables_runtime_domain() -> None:
         assert "execute_script" not in segment, name
         assert "Runtime." not in segment, name
         assert "_wait_for_value" not in segment, name
-        assert "_wait_for_schedule" not in segment, name
+        if name == "choose_schedule":
+            assert "await self._port._wait_for_schedule(" in segment
+            assert "await self._port._wait_for_schedule_date(" in segment
+        else:
+            assert "_wait_for_schedule" not in segment, name
+    readback = ast.get_source_segment(driver_source, methods["_accessible_input_value"])
+    assert readback is not None
+    assert "Accessibility.getPartialAXTree" in readback
     assert not hasattr(search_driver_module, "_MORE_BUTTON_COVERED_JS")
 
 

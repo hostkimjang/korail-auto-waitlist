@@ -17,6 +17,7 @@ from rail_waitlist.domain import (
     WatchStatus,
 )
 from rail_waitlist.models import ReservationAttempt, SeatObservation, Watch, WatchCandidate
+from rail_waitlist.observations.contracts import GroupedSeatObservationRequest
 from rail_waitlist.observations.group_application import (
     ObservationGroupDependencies,
     ObservationTarget,
@@ -182,6 +183,59 @@ async def persist_due_watch(
         session.add(watch)
         await session.commit()
         return watch.id
+
+
+async def test_korail_group_batches_distinct_trains_by_journey_across_seat_classes(app) -> None:
+    factory = app.state.test_session_factory
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    identifiers = []
+    for index, (number, seat, destination) in enumerate(
+        [
+            ("206", SeatClass.STANDARD, "부산"),
+            ("206", SeatClass.FIRST, "부산"),
+            ("256", SeatClass.FIRST, "부산"),
+            ("999", SeatClass.STANDARD, "대전"),
+        ]
+    ):
+        watch_id = await persist_due_watch(
+            factory,
+            dedupe_key=f"bounded-{index}",
+            now=now,
+            provider=Provider.KORAIL,
+            reservation_policy=ReservationPolicy.NOTIFY_ONLY,
+        )
+        identifiers.append(watch_id)
+        async with factory() as session:
+            watch = await session.get(Watch, watch_id)
+            candidate = await session.scalar(
+                select(WatchCandidate).where(WatchCandidate.watch_id == watch_id)
+            )
+            watch.destination = destination
+            candidate.train_number = number
+            candidate.seat_class = seat
+            await session.commit()
+
+    calls = []
+
+    class Recorder(RecordingObservationAdapter):
+        async def observe_seats(self, request):
+            calls.append(request)
+            return await super().observe_seats(request)
+
+    await process_watch_group_observation(
+        identifiers,
+        datetime.now(UTC),
+        provider=Provider.KORAIL,
+        adapter=Recorder(SeatObservationStatus.SOLD_OUT, provider=Provider.KORAIL),
+        lease_grant=None,
+        dependencies=dependencies(factory, []),
+    )
+    assert len(calls) == 4
+    for request in calls:
+        assert isinstance(request, GroupedSeatObservationRequest)
+        expected = ["206", "256"] if request.destination == "부산" else ["999"]
+        assert [number for number, _ in request.departures] == expected
+        assert "departures" not in request.model_dump()
 
 
 async def test_group_deduplicates_provider_request_and_persists_each_watch(app) -> None:

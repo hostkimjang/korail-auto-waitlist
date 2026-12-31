@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import socket
+import sys
 import subprocess
 import tempfile
 import time
@@ -34,11 +35,10 @@ DEDICATED_PROFILE_SINGLETON_NAMES = (
 # so leftovers of hard-killed process generations are unambiguously reclaimable
 # at the next startup without touching foreign /tmp entries (GitHub issue #3).
 PYDOLL_TEMP_PROFILE_PREFIX = "railwait-korail-browser-"
-# KORAIL's macro scoring rejects the container Chrome's Linux UA/platform
-# fingerprint even when no Runtime command is sent. This exact Mac UA was
-# verified in the isolated container probe (card t_9eda32ce): with it and no
-# Runtime traffic, the timetable result list was received normally. Keep the
-# string byte-identical to the probed value.
+# Timetable searches from the container's Linux Chrome are refused even when no
+# Runtime command is sent. This exact Mac UA was verified for one search in the
+# isolated container probe (card t_9eda32ce) and applies to the read-only search
+# browser alone. Keep the string byte-identical to the probed value.
 KORAIL_CHROMIUM_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
@@ -607,7 +607,11 @@ def configure_chromium_options(
     headless: bool,
     allow_dedicated_profile: bool = True,
 ) -> None:
-    """Apply the shared safe Chromium defaults used by probe and real sessions."""
+    """Apply the shared safe Chromium defaults used by probe and real sessions.
+
+    ``allow_dedicated_profile`` marks the authentication browser in every profile
+    mode. The read-only search browser and the isolated probes pass ``False``.
+    """
     chromium_options = cast(_ChromiumOptions, options)
     chromium_options.headless = headless
     chromium_options.browser_preferences = {
@@ -618,11 +622,13 @@ def configure_chromium_options(
     chromium_options.add_argument("--disable-save-password-bubble")
     # KORAIL scores credential submissions as macro traffic; a CDP-controlled Chrome
     # otherwise reports navigator.webdriver=true on every request. This flag is the
-    # dependency-free suppression. The Mac UA below supersedes the earlier
-    # no-override stance: the container's Linux UA was itself a rejection signal
-    # in the t_9eda32ce probe, and the probed Mac UA is the verified value.
+    # dependency-free suppression.
     chromium_options.add_argument("--disable-blink-features=AutomationControlled")
-    chromium_options.add_argument(f"--user-agent={KORAIL_CHROMIUM_USER_AGENT}")
+    if not allow_dedicated_profile:
+        # The authentication browser keeps Chrome's own identity. All six recorded
+        # logins that carried this override ended in -8003, on two installations,
+        # while the last logins without it succeeded (docs/INCIDENTS.md, 2026-12-29).
+        chromium_options.add_argument(f"--user-agent={KORAIL_CHROMIUM_USER_AGENT}")
     profile = (
         dedicated_browser_profile_directory(headless=headless) if allow_dedicated_profile else None
     )
@@ -633,6 +639,14 @@ def configure_chromium_options(
         chromium_options.add_argument("--restore-last-session")
     for argument in chromium_sandbox_arguments():
         chromium_options.add_argument(argument)
+    if os.name != "nt" and sys.platform.startswith("linux"):
+        # Linux containers have no GPU, so Chrome reports no WebGL context.
+        # KORAIL's search flow then answers the /web_s/ lookup with
+        # macro_err1 and renders -2000. SwiftShader restores a WebGL
+        # context (software rendered) and the same search returned rows
+        # in two container runs. Host Chrome keeps its real GPU path.
+        chromium_options.add_argument("--use-angle=swiftshader")
+        chromium_options.add_argument("--enable-unsafe-swiftshader")
     set_chromium_binary(chromium_options)
 
 
@@ -852,7 +866,14 @@ class PydollChromiumLifecycle:
             callback = self._on_response
             if callback is None:
                 raise BrowserSourceUnavailable("browser_lifecycle")
-            callback_id = await pydoll_tab.on(response_event, callback)
+
+            def on_current_tab_response(event: dict[str, Any]) -> None:
+                # Pydoll can deliver a queued event after remove_callback returns.
+                # A retired tab must never contribute evidence to its successor.
+                if self._tab is pydoll_tab:
+                    callback(event)
+
+            callback_id = await pydoll_tab.on(response_event, on_current_tab_response)
             return callback_id, enabled_by_owner
         except BaseException:
             await finish_owned_cleanup(

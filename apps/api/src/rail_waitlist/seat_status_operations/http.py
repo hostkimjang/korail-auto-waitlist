@@ -34,7 +34,7 @@ async def seat_status_sources(
         _korail_admission_cooldown(request),
     )
     korail_active = max(
-        (item for item in (korail_outage, korail_cooldown, korail_admission) if item is not None),
+        (item for item in (korail_admission, korail_outage, korail_cooldown) if item is not None),
         key=lambda item: (
             item.retry_after_seconds,
             item.reason == "provider_access_restricted",
@@ -46,6 +46,7 @@ async def seat_status_sources(
             "korail",
             "korail_browser",
             korail_active,
+            scope="shared" if korail_active is korail_admission else "seat_query",
         ),
         _seat_status_source_status("srt", "srt_live", srt_cooldown),
     ]
@@ -56,7 +57,7 @@ async def _korail_admission_cooldown(request: Request) -> ProviderCooldown | Non
         return None
     cooldown: AdmissionCooldown = request.app.state.korail_provider_cooldown
     try:
-        await cooldown.check()
+        await cooldown.check("query")
     except ProviderCooldownDeferred as error:
         return ProviderCooldown(
             reason=(
@@ -73,6 +74,8 @@ def _seat_status_source_status(
     provider: Literal["korail", "srt"],
     source: Literal["korail_browser", "srt_live"],
     cooldown: ProviderCooldown | None,
+    *,
+    scope: Literal["seat_query", "shared"] = "seat_query",
 ) -> SeatStatusSourceStatus:
     if cooldown is None:
         return SeatStatusSourceStatus(
@@ -86,4 +89,5 @@ def _seat_status_source_status(
         state="cooldown",
         cause=cooldown.reason,
         retry_after_seconds=cooldown.retry_after_seconds,
+        cooldown_scope=scope,
     )

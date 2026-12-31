@@ -326,6 +326,7 @@ describe("operations summary API contract", () => {
         state: "cooldown",
         cause: "provider_access_restricted",
         retry_after_seconds: 61.1,
+        cooldown_scope: "shared",
       },
       {
         provider: "srt",
@@ -350,6 +351,7 @@ describe("operations summary API contract", () => {
         state: "cooldown",
         cause: "provider_access_restricted",
         retryAfterSeconds: 62,
+        cooldownScope: "shared",
       },
       {
         provider: "srt",
@@ -378,6 +380,18 @@ describe("operations summary API contract", () => {
       cause: null,
       retryAfterSeconds: null,
     });
+  });
+
+  it("does not infer a shared wait or accept a conflicting ready signal", () => {
+    const [korail, srt] = mapSeatStatusSources([
+      { provider: "korail", source: "korail_browser", state: "ready",
+        cause: null, retry_after_seconds: null, cooldown_scope: "shared" },
+      { provider: "srt", source: "srt_live", state: "cooldown",
+        cause: "provider_access_restricted", retry_after_seconds: 30, cooldown_scope: "shared" },
+    ]);
+    expect(korail?.state).toBe("unknown");
+    expect(srt?.state).toBe("cooldown");
+    expect(srt?.cooldownScope).toBeUndefined();
   });
 
   it("uses the authenticated seat-status source endpoint without sending payload data", async () => {

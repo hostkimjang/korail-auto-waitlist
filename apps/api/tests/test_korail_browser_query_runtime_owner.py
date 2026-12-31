@@ -140,17 +140,14 @@ def _source(
     )
 
 
-async def test_shared_login_hold_blocks_main_cache_and_transport_without_query_failure_state() -> (
-    None
-):
+async def test_login_hold_does_not_block_query_cache_or_transport() -> None:
     request = _request()
     transport = ControlledTransport(_result(request))
     hold = MemoryProviderCooldown(clock=lambda: 1000)
     source = _source(transport, provider_cooldown=hold)
     first = await source._search(request)
     await hold.login_failed(500, "http_error")
-    with pytest.raises(owner._ProviderCooldown):
-        await source._search(request)
+    assert await source._search(request) == first
     assert transport.calls == 1
     assert source._query_runtime._cache[request.cache_key()].result is first
     assert source._query_runtime._query_failure_counts == {}
@@ -181,7 +178,7 @@ async def test_cached_query_waiter_rechecks_hold_after_main_state_lock() -> None
     async with source._query_runtime._state_lock:
         task = asyncio.create_task(source._search(request))
         await asyncio.sleep(0)
-        await hold.login_failed(500, "http_error")
+        await hold.query_failed()
     with pytest.raises(owner._ProviderCooldown):
         await task
     assert transport.calls == 1
@@ -470,7 +467,10 @@ async def test_main_singleflight_preserves_creator_request_context() -> None:
     assert transport.request_ids == [first_request_id]
 
 
-async def test_main_query_binds_the_original_absolute_deadline_after_cooldown_reads() -> None:
+@pytest.mark.parametrize("read_delay", [0.0, 0.2, 0.4])
+async def test_main_query_binds_the_original_absolute_deadline_after_cooldown_reads(
+    read_delay: float,
+) -> None:
     class AdvancingClock:
         def __init__(self) -> None:
             self.value = 100.0
@@ -483,7 +483,7 @@ async def test_main_query_binds_the_original_absolute_deadline_after_cooldown_re
             self.clock = clock
 
         async def get(self, _key: str) -> None:
-            self.clock.value += 0.2
+            self.clock.value += read_delay
 
         async def set(self, _key: str, _reason: str, _seconds: int) -> None:
             return
@@ -495,9 +495,16 @@ async def test_main_query_binds_the_original_absolute_deadline_after_cooldown_re
     source._monotonic = clock
     source._cooldown_store = DelayingCooldownStore(clock)
 
-    assert await source._search(data) == _result(data)
-
-    assert transport.deadlines == [pytest.approx(100.8)]
+    # A fresh query binds its deadline before both seat-store reads at the
+    # provider gate: 0.9 s caller budget minus 20% cleanup, independent of I/O.
+    if read_delay == 0.4:
+        with pytest.raises(legacy._AdapterFailure) as expired:
+            await source._search(data)
+        assert expired.value.deadline_exceeded
+        assert transport.calls == 0
+    else:
+        assert await source._search(data) == _result(data)
+        assert transport.deadlines == [pytest.approx(100.72)]
 
 
 async def test_close_uses_public_drain_seam_before_transport_close() -> None:

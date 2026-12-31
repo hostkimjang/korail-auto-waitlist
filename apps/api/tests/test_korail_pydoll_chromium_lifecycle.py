@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -292,20 +293,73 @@ def test_canonical_options_preserve_gui_and_explicit_sandbox_policy(
     # The automation suppression is part of the canonical launch contract: a CDP
     # Chrome must not announce navigator.webdriver to KORAIL's macro scoring.
     assert options.arguments.count("--disable-blink-features=AutomationControlled") == 1
-    # The probed Mac UA is part of the launch contract: the container Linux UA
-    # was a KORAIL rejection signal, and this exact string is the verified value.
-    assert (
-        options.arguments.count(
-            "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
-        )
-        == 1
-    )
     assert not any(argument.startswith("--user-data-dir=") for argument in options.arguments)
     assert browser_facade._configure_chromium_options is configure_chromium_options
+
+def test_linux_launch_enables_software_webgl(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Linux containers have no GPU, so Chrome reports no WebGL context and
+    # KORAIL answers /web_s/ with macro_err1 (-2000). SwiftShader restores
+    # a WebGL context; the flag must be Linux-only so host Chrome keeps
+    # its real GPU path.
+    monkeypatch.setattr(lifecycle_module.sys, "platform", "linux")
+    monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert options.arguments.count("--use-angle=swiftshader") == 1
+    assert options.arguments.count("--enable-unsafe-swiftshader") == 1
+
+
+def test_non_linux_launch_keeps_real_gpu_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lifecycle_module.sys, "platform", "darwin")
+    monkeypatch.setattr(lifecycle_module.os, "name", "posix")
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    options = _Options()
+
+    configure_chromium_options(options, headless=False)
+
+    assert "--use-angle=swiftshader" not in options.arguments
+    assert "--enable-unsafe-swiftshader" not in options.arguments
+
     assert browser_facade._set_chromium_binary is set_chromium_binary
     assert browser_facade._finish_owned_cleanup is finish_owned_cleanup
     assert browser_facade.probe_pydoll_chromium is probe_pydoll_chromium
+
+
+@pytest.mark.parametrize("profile_mode", ["ephemeral", "dedicated_auto"])
+def test_only_the_search_browser_overrides_the_user_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    profile_mode: str,
+) -> None:
+    monkeypatch.setenv("KORAIL_BROWSER_PROFILE_MODE", profile_mode)
+    monkeypatch.setenv("KORAIL_BROWSER_PROFILE_DIR", str(_dedicated_profile(tmp_path)))
+    monkeypatch.delenv("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH", raising=False)
+    launched: dict[str, list[str]] = {}
+    client = browser_facade.PydollKorailBrowserClient(headless=False)
+    # Drive the wiring the adapter uses, not a flag this test sets itself.
+    for role, factory in (
+        ("login", client._auth_actor._session_factory),
+        ("search", client._search_actor._session_factory),
+    ):
+        options = _Options()
+        context = cast(Any, factory(client.page_url, client.timeout_ms, False))
+        context._session._chromium_lifecycle._options_configurer(options, headless=False)
+        launched[role] = [
+            argument for argument in options.arguments if argument.startswith("--user-agent")
+        ]
+
+    # KORAIL refused every recorded login that carried the override (-8003), so the
+    # authentication browser keeps Chrome's own identity. Search keeps the probed value.
+    assert launched == {
+        "login": [],
+        "search": [
+            "--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -939,6 +993,43 @@ async def test_replace_tab_rolls_back_failure_then_commits_before_retiring_old()
         "old:disable",
         "old:close",
     ]
+    await lifecycle.close()
+
+
+@pytest.mark.asyncio
+async def test_late_response_from_retired_tab_is_not_attributed_to_replacement() -> None:
+    class CallbackTab(_Tab):
+        response_callback: Callable[[dict[str, object]], None] | None = None
+
+        async def on(self, event: object, callback: Callable[[dict[str, object]], None]) -> int:
+            callback_id = await super().on(event, callback)
+            self.response_callback = callback
+            return callback_id
+
+    events: list[str] = []
+    received: list[str] = []
+    old = CallbackTab("old", events)
+    browser = _Browser(events, old)
+    lifecycle = PydollChromiumLifecycle(
+        headless=True,
+        on_response=lambda event: received.append(str(event["source"])),
+        runtime_loader=lambda: _runtime(browser),
+        response_event_loader=lambda: "response_received",
+    )
+    await lifecycle.start()
+    assert old.response_callback is not None
+    old.response_callback({"source": "old-before-rotation"})
+
+    replacement = CallbackTab("new", events)
+    browser.next_tab = replacement
+    await lifecycle.replace_tab()
+    assert replacement.response_callback is not None
+    # A response already queued by Pydoll can invoke the captured callback
+    # after remove_callback has retired its owner tab.
+    old.response_callback({"source": "old-after-rotation"})
+    replacement.response_callback({"source": "new-after-rotation"})
+
+    assert received == ["old-before-rotation", "new-after-rotation"]
     await lifecycle.close()
 
 

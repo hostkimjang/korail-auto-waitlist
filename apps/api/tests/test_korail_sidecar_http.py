@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import inspect
 import json
 import logging
@@ -7,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
+import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -15,6 +17,7 @@ from fastapi.testclient import TestClient
 import rail_waitlist.korail_browser_adapter_service as compatibility_service
 from rail_waitlist.korail_sidecar import http as canonical_http
 from rail_waitlist.korail_sidecar.browser_contracts import (
+    BrowserProtectionDetected,
     BrowserSeatSearchRequest,
     BrowserSeatSearchResult,
     BrowserSourceUnavailable,
@@ -113,6 +116,38 @@ def seat_snapshot_payload() -> dict[str, object]:
         departure_to=time(14),
         passenger_count=1,
     ).model_dump(mode="json")
+
+
+def test_seat_snapshot_keeps_watch_targets_internal_and_checks_the_window() -> None:
+    seen = []
+
+    class CaptureTargets(CapturingAutomation):
+        async def search(self, request, *, timeout_seconds=None):
+            seen.append(request.watch_targets)
+            return await super().search(request, timeout_seconds=timeout_seconds)
+
+    app = compatibility_service.create_adapter_app(
+        automation=cast(canonical_http.KorailBrowserAutomation, CaptureTargets()),
+        token=TOKEN,
+        readiness_probe=ready_probe,
+    )
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    payload = seat_snapshot_payload()
+    with TestClient(app) as client:
+        payload["watch_targets"] = [["0026", "12:13:00"], ["26", "12:13:00"]]
+        response = client.post("/v1/seat-snapshot", json=payload, headers=auth)
+        assert response.status_code == 200
+        assert "watch_targets" not in response.json()
+        for invalid in (
+            ["26", "11:59:00"],
+            ["26", "12:13:01"],
+            ["26", "12:13:00+09:00"],
+            ["wrong", "12:13:00"],
+        ):
+            payload["watch_targets"] = [invalid]
+            response = client.post("/v1/seat-snapshot", json=payload, headers=auth)
+            assert response.status_code == 422
+    assert seen == [(("26", time(12, 13)),)]
 
 
 def reserve_once_payload() -> dict[str, object]:
@@ -738,7 +773,7 @@ def test_readiness_checks_hold_storage_without_requiring_provider_admission(
     checks = []
 
     class HealthHold(MemoryProviderCooldown):
-        async def check(self) -> None:
+        async def check(self, flow="login") -> None:
             checks.append(True)
             if reason == "provider_unavailable":
                 raise ProviderCooldownDeferred("provider_unavailable", 300)
@@ -769,7 +804,7 @@ def test_readiness_recovers_when_hold_storage_becomes_available(
     store_available = False
 
     class RecoveringHold(MemoryProviderCooldown):
-        async def check(self) -> None:
+        async def check(self, flow="login") -> None:
             if not store_available:
                 raise ProviderCooldownDeferred("cooldown_store_unavailable", 60)
 
@@ -805,6 +840,91 @@ class LoginAckReservationClient:
     async def prewarm_credentials(self, credential: object) -> bool:
         self.prewarmed.append(credential)
         return True
+
+
+async def test_protection_during_browser_cleanup_stops_overlapping_background_login() -> None:
+    closing = asyncio.Event()
+    checking_login = asyncio.Event()
+
+    class ClosingBrowser:
+        async def search(self, request: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+            closing.set()
+            # The browser has seen the marker and is cleaning up. The coordinator
+            # does not have the verdict yet when the API sends the background check.
+            await checking_login.wait()
+            raise BrowserProtectionDetected("marker_macro_err1", "expand_results")
+
+    class Coordinator(canonical_http.KorailBrowserAutomation):
+        async def check_prewarm(self) -> None:
+            checking_login.set()
+            await super().check_prewarm()
+
+    login = LoginAckReservationClient()
+    automation = Coordinator(ClosingBrowser(), monotonic=lambda: 100.0)
+    app = compatibility_service.create_adapter_app(
+        automation=automation,
+        token=TOKEN,
+        readiness_probe=ready_probe,
+        reservation_client=login,
+    )
+    async with (
+        asyncio.timeout(3),
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        ) as client,
+    ):
+        while not app.state.readiness.ready:
+            await asyncio.sleep(0)
+        async with asyncio.TaskGroup() as group:
+            query = group.create_task(
+                client.post("/v1/seat-snapshot", json=seat_snapshot_payload())
+            )
+            await closing.wait()
+            check = await client.post("/v1/prewarm-login", json=login_verify_payload())
+        assert query.result().status_code == 423
+        assert login.prewarmed == []
+        assert check.json()["cooldown_reason"] == "provider_access_restricted"
+        assert check.headers["Retry-After"] == "60"
+        assert automation._consecutive_protection_failures == 1
+
+
+def test_sidecar_defers_prewarm_before_redis_publication_and_resumes_after_expiry() -> None:
+    class RestrictedClient:
+        async def search(self, request: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+            raise BrowserProtectionDetected("marker_code_8003", "wait_result")
+
+    now = 100.0
+    reservation_client = LoginAckReservationClient()
+    app = compatibility_service.create_adapter_app(
+        automation=canonical_http.KorailBrowserAutomation(
+            RestrictedClient(), monotonic=lambda: now
+        ),
+        token=TOKEN,
+        readiness_probe=ready_probe,
+        reservation_client=reservation_client,
+    )
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as client:
+        rejected = client.post("/v1/seat-snapshot", json=seat_snapshot_payload(), headers=auth)
+        assert rejected.status_code == 423
+        now += 10.5
+        deferred = client.post("/v1/prewarm-login", json=login_verify_payload(), headers=auth)
+        assert deferred.status_code == 200
+        assert deferred.headers["Retry-After"] == "50"
+        assert deferred.json() == {
+            "outcome": "failed",
+            "failure_kind": "provider_cooldown",
+            "cooldown_reason": "provider_access_restricted",
+            "retry_after_seconds": 50,
+        }
+        assert reservation_client.prewarmed == []
+        now = 160.0
+        resumed = client.post("/v1/prewarm-login", json=login_verify_payload(), headers=auth)
+        assert resumed.json()["outcome"] == "authenticated"
+        assert len(reservation_client.prewarmed) == 1
 
 
 def test_login_handlers_bind_echo_and_log_the_sidecar_request_id(

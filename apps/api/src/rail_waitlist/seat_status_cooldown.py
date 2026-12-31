@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +44,7 @@ class MemoryCooldownStore:
         if record is None:
             return None
         expires_at, reason = record
-        remaining = int(expires_at - self._monotonic())
+        remaining = math.ceil(expires_at - self._monotonic())
         if remaining <= 0:
             self._records.pop(provider, None)
             return None
@@ -73,16 +74,16 @@ class RedisCooldownStore:
         try:
             async with self._redis.pipeline(transaction=False) as pipeline:
                 pipeline.get(self._key(provider))
-                pipeline.ttl(self._key(provider))
-                raw_reason, ttl = await pipeline.execute()
-            if raw_reason is None or int(ttl) <= 0:
+                pipeline.pttl(self._key(provider))
+                raw_reason, ttl_ms = await pipeline.execute()
+            if raw_reason is None or int(ttl_ms) < 0:
                 return None
             reason = str(raw_reason)
             if reason not in {"provider_access_restricted", "source_unavailable"}:
                 return None
             return ProviderCooldown(
                 reason=reason,
-                retry_after_seconds=int(ttl),
+                retry_after_seconds=max(1, (int(ttl_ms) + 999) // 1000),
             )
         except RedisError:
             return await self._fallback.get(provider)

@@ -282,6 +282,11 @@ KORAIL Chromium과 SRT 연동 모듈은 `experimental-rail` 프로필에서 실�
 4. 한 운영사가 실패해도 다른 운영사의 정상 결과는 유지합니다.
 5. 좌석 상태를 뒷받침할 근거가 없으면 시간표만 표시하고 좌석 관련 작업은 제공하지 않습니다.
 
+새 대기 화면은 `provider_access_restricted`가 남은 운영사에 한해 서버의 대기 상태를 확인합니다.
+화면을 유지하는 동안 60초 또는 더 이른 대기 종료 시점에 상태만 다시 읽습니다. 대기 종료는 수동
+조회 허용의 근거이며 좌석 관측이나 예약 가능 판정의 근거가 아닙니다. 공식 사이트 링크에는 여정이나
+회원 정보가 들어가지 않습니다.
+
 KORAIL 검색의 공개 공지는 `korail_sidecar/pydoll/search_notice.py`가 구조와 닫기 행동을 소유합니다.
 v1.2.3부터 공지 제목·본문·이미지 대체 텍스트에 의존하지 않고 공식 HTTPS 검색 폼
 `/ticket/search/general`과 결과 목록 `/ticket/search/list`의
@@ -760,6 +765,19 @@ HTTP 200으로 반환된 조회 보호 오류는 `pydoll/search_response_protect
 문자열이나 HTML의 자유 텍스트는 이 근거가 아닙니다. 본문·주소·requestId는 메모리에서만 처리하고
 탭 교체·검색 초기화·예약·내역 조회·종료 경계에서 폐기합니다. 기존 typed 보호 오류와 공통 보호 대기를
 사용하고 다른 경로로 재조회하지 않습니다.
+검색 결과 대기가 끝날 때 `pydoll/search_response_diagnostic.py`는 같은 검색 세대의
+공식 2xx XHR·Fetch 응답 후보 수, JSON 본문 판독 완료·판독 불가·미완료 수와 `/web_s/`
+부분집합, 보호 양성 여부, 후보 64건 포화 여부, 반환 시점의 DOM 행 수를 닫힌 값으로
+한 번 기록합니다. 검색 세대가 바뀌면 이전 대기의 수치를 새 검색에 붙이지 않고
+`stale_generation`만 기록합니다. 이 진단은 검색 판정에 사용되지 않으며 `completed_json`은
+정상 업무 성공이나 좌석 확인을 의미하지 않습니다. 후보 필터 밖 응답과 동적 JS 실행,
+서버 내부 판정은 이 기록으로 확인할 수 없습니다.
+탭 교체 후 지연 전달된 이전 탭의 `Network.responseReceived` 콜백은 lifecycle이 현재
+탭 객체와 소유권을 대조해 버립니다. 이 검사는 새 탭의 응답이 이전 시도에 섞이지 않도록
+관측 경계를 보완하며 공식 요청·결과 판정은 바꾸지 않습니다.
+공식 업무 응답으로 연결되지 않은 DOM `CODE : -2000`은 Pydoll·Playwright 조회에서
+`source_unavailable`로 닫아 잔존 열차 행을 사용하지 않습니다. 이 문구만으로 보호 판정이나
+새 쿨다운을 확정하지 않습니다.
 Playwright·Pydoll·sidecar·projection·query runtime consumer는 이 leaf owner들을 직접 사용합니다. Pydoll
 page-safety도 이 leaf를 직접 참조하므로 top-level automation으로 역의존하지 않습니다. 보호 문구는 모든
 browser 경로에서 같은 sanitized trigger로 닫고,
@@ -808,6 +826,23 @@ main query runtime이 만든 남은 deadline은 내부 `X-Rail-Timeout-Ms`로 si
 `source_unavailable` 대기로 닫고, 여러 대기의 남은 시간이 같으면 보호 사유를 우선합니다. 상태 조회는
 공식 로그인·검색을 실행하거나 대기 종료 시각을 갱신하지 않습니다. `ready`는 활성 대기가 없다는 뜻이며
 현재 인증이나 좌석 조회 성공을 보장하지 않습니다.
+
+응답의 `cooldown_scope`는 유효한 대기가 있을 때만 반환합니다. `seat_query`는 좌석 전용 대기,
+`shared`는 KORAIL 공통 대기입니다. 남은 시간은 초 단위로 올림하며 여러 대기가 겹치면 가장 긴
+대기 하나를 선택합니다. 시간과 사유까지 같으면 공통 대기를 표시합니다. 범위로 최초 거절 단계나
+계정 상태를 추정하지 않습니다.
+
+KORAIL API와 작업자는 실제 조회 직전에 공통 대기와 좌석 대기를 다시 확인합니다.
+같은 조회에 합류한 요청 수와 무관하게 조회를 수행한 작업이 실제 거절을 한 번만 기록합니다.
+어댑터가 공유한 요청에서 첫 유효 응답은 보호 423 또는 호출 제한 429입니다. 나머지 합류 요청과
+대기 중 생략한 요청은 `503 provider_cooldown`과 `Retry-After`를 돌려주며 새 거절로 세지 않습니다.
+API에서 자동 로그인 준비를 시작하기 전에도 가장 긴 대기를 확인하고, 어댑터에서 아직 Redis에
+기록되지 않은 로컬 대기를 한 번 더 확인합니다.
+
+KORAIL 어댑터의 `run_prewarm`과 좌석 검색은 같은 브라우저 실행 슬롯을 사용합니다. 검색은
+보호 판정을 기록한 후 슬롯을 반납합니다. 자동 로그인 확인은 슬롯을 얻은 후 공통 대기와
+로컬 대기를 다시 확인합니다. 5초 제한은 슬롯을 얻는 단계에만 적용하며 이미 시작한 인증의
+시간 제한과 구분합니다. 취소되거나 확인 중 예외가 발생해도 획득한 슬롯은 반납합니다.
 
 v1.2.11의 `korail_sidecar/provider_cooldown.py`는 위 검색 전용 정책과 인증·예약 호출 사이의 공통
 진입 판정을 소유합니다. production은 Redis를 사용하며, 명시적으로 주입하는 `MemoryProviderCooldown`은
@@ -891,8 +926,10 @@ Playwright direct-CDP client 조립점은 `korail_sidecar/playwright/client.py`�
 loopback CDP browser lifecycle, 허용된 공식/test URL과 HTTP·표면 보호 판정을 소유합니다. 역·날짜·시간 form
 navigation, submit 전 exact identity 확인과 취소 중에도 완료하는 CDP mouse release/detach는
 `korail_sidecar/playwright/search_form.py`에 위임합니다. form owner는 host protocol로 기존 client 메서드를 다시
-호출해 class/instance monkeypatch와 단계별 오류 이름을 보존하며 client를 역참조하지 않습니다. 결과 row·좌석
-column의 fail-closed snapshot 변환은
+호출해 class/instance monkeypatch와 단계별 오류 이름을 보존하며 client를 역참조하지 않습니다. 검색 날짜
+컨트롤은 정확한 `출발일 선택` 이름의 보이는 링크 또는 버튼이 하나일 때만 클릭하고, 복수·부재·비활성
+상태에서는 제출 전에 실패합니다. 다른 조상 링크로 추정해 클릭하지 않습니다. 결과 row·좌석 column의
+fail-closed snapshot 변환은
 `korail_sidecar/playwright/result_reader.py`에 위임합니다. reader는 host protocol로 현재 인원·출발 입력과 좌석
 helper만 받아 client를 역참조하지 않으며, client의 기존 `_read_result`·`_seat_boxes`·`_read_seat_status` 메서드는
 직접 호출과 monkeypatch 호환을 위한 얇은 wrapper로 유지합니다. form의 기존 private 메서드 17개도 같은 이유로
@@ -1187,6 +1224,17 @@ owner를 직접 import해 기존 private 함수 4개의 exact alias와 session �
 `korail_pydoll_search_driver.py`는 기존 공개 29개·private 0개의 wildcard·pickle global을 같은 객체로 보존하는
 definition-free compatibility facade입니다.
 
+KORAIL 대기 관측은 같은 작업 묶음 안에서 출발역·도착역(역 이름과 식별자), 한국 출발일, 인원 수가
+일치하는 대상을 모읍니다. `GroupedSeatObservationRequest.departures`는 작업자 안에서만 쓰고, 브라우저
+어댑터에는 정규화한 열차 번호와 한국 출발 시각의 쌍을 `watch_targets`로 보냅니다. 이 목록은 철도사로
+전송하지 않습니다. 대상의 가장 이른 출발 시간대부터 찾되 당일 선택 가능한 시간보다 앞당기지 않습니다.
+숫자형 번호와 분 단위 시간으로 범위를 한정할 수 없는 경우 기존 검색 방식을 유지합니다.
+
+API와 어댑터 모두 이 목록을 캐시와 진행 중인 검색의 키에 포함합니다. 대기 관측은 전체 시간표용
+재사용 계획을 읽거나 만들지 않습니다. 보호 신호를 먼저 확인하고, 같은 구간의 모든 대상에서 열차
+번호·출발 시각과 두 좌석 등급을 읽었을 때만 더보기를 일찍 끝냅니다. 날짜·시간·인원 검증을 통과한
+대상만 반환하며, 목록 끝까지 없는 편의 좌석을 추정하지 않습니다. 시간표 검색은 전체 목록을 확인합니다.
+
 이 driver는 더보기 뒤 목록이 늘어나기를 기다릴 때 KORAIL의 `서비스 연결대기` 안내를 따로 인식합니다.
 보호조치가 아니라 기다리면 풀리는 줄서기이므로 안내가 한 번 보이면 최대 480초까지 기다리되 전체 조회
 deadline을 넘기지 않습니다. 일반 결과 성장 대기는 20초입니다. `더보기`가 사라져 목록 끝을 확인하기 전에
@@ -1243,8 +1291,12 @@ window가 두 번 연속 관찰된 뒤 animation 결과까지 일치할 때만 �
 날짜·시간 picker의 적용 또는 시간 후보 click 뒤 공식 화면이 실제 선택을 반영했는지 확인하는 commit readback은
 `korail_sidecar/pydoll/search_schedule_commit.py`가 소유합니다. 전체 일정은 `(서비스 날짜, 출발 시)`가 모두
 일치할 때, 날짜-only 적용은 서비스 날짜가 일치할 때만 완료하며 일시적인 source read 오류만 bounded polling
-안에서 다시 읽습니다. 시간 후보는 한 번 click한 뒤 같은 element의 live container에 정확한 `current` marker가
-생긴 경우만 승인합니다. 일반 오류와 `CancelledError`는 전파하고, 일정 readback timeout은 고정
+안에서 다시 읽습니다. 시간 후보는 대상 중심의 DOM hit를 확인하고 native pointer move 한 번 뒤
+한 번 click한 다음 같은 element의 live container에 정확한 `current` marker가 생긴 경우만 승인합니다.
+공식 사이트에서 pointer move만으로 선택이 안정화되지는 않아 marker가 없으면 계속 실패합니다.
+실제 Chrome의 역·날짜·시각 확인은 요청값 캐시가 아니라 유일한 DOM input에 연결된 접근성 트리의
+현재 값을 읽어 수행합니다. 접근성 값이 없거나 다르면 제출 전 실패합니다. 일반 오류와
+`CancelledError`는 전파하고, 일정 readback timeout은 고정
 `departure_schedule_readback`, 시간 marker timeout은 `False`로 닫습니다. browser의 기존 세 메서드는 같은
 module·qualname의 wrapper로 남아 현재 clock·sleep·timeout getter·source 오류 타입과 `port=self`를 호출 시점에
 주입합니다. 날짜·시간 picker orchestration과 적용 click 순서, `#startDate` parsing은 계속 search driver가

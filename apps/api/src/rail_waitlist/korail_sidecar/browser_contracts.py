@@ -45,6 +45,10 @@ class AdapterModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+WatchTargets = tuple[tuple[str, clock_time], ...]
+SearchKey = tuple[str, str, str, str, str, int] | tuple[str, str, str, str, str, int, WatchTargets]
+
+
 class BrowserSeatSearchRequest(AdapterModel):
     origin: str = Field(min_length=1, max_length=40)
     destination: str = Field(min_length=1, max_length=40)
@@ -52,6 +56,19 @@ class BrowserSeatSearchRequest(AdapterModel):
     departure_from: clock_time
     departure_to: clock_time
     passenger_count: int = Field(default=1, ge=1, le=9)
+    watch_targets: WatchTargets = Field(default=(), max_length=300, exclude_if=lambda v: not v)
+
+    @field_validator("watch_targets")
+    @classmethod
+    def validate_watch_targets(cls, values: WatchTargets) -> WatchTargets:
+        targets: set[tuple[str, clock_time]] = set()
+        for number, departure in values:
+            if not number.isascii() or not number.isdigit() or len(number) > 40:
+                raise ValueError("invalid watch train number")
+            if departure.tzinfo is not None or departure.second or departure.microsecond:
+                raise ValueError("watch times must be KST clock minutes")
+            targets.add((number.lstrip("0") or "0", departure))
+        return tuple(sorted(targets, key=lambda item: (item[1], item[0])))
 
     @field_validator("origin", "destination")
     @classmethod
@@ -67,10 +84,15 @@ class BrowserSeatSearchRequest(AdapterModel):
             raise ValueError("origin and destination must differ")
         if self.departure_from >= self.departure_to:
             raise ValueError("departure_from must be earlier than departure_to")
+        if any(
+            not self.departure_from <= departure <= self.departure_to
+            for _, departure in self.watch_targets
+        ):
+            raise ValueError("watch target outside search window")
         return self
 
-    def cache_key(self) -> tuple[str, str, str, str, str, int]:
-        return (
+    def cache_key(self) -> SearchKey:
+        key = (
             self.origin,
             self.destination,
             self.travel_date.isoformat(),
@@ -78,6 +100,7 @@ class BrowserSeatSearchRequest(AdapterModel):
             self.departure_to.isoformat(),
             self.passenger_count,
         )
+        return (*key, self.watch_targets) if self.watch_targets else key
 
 
 class BrowserTrainSnapshot(AdapterModel):
@@ -145,14 +168,18 @@ class BrowserProtectionDetected(BrowserAdapterError):
         self,
         trigger: ProtectionTrigger = "marker_abnormal_access",
         stage: str = "unspecified",
+        *,
+        deferred_seconds: int | None = None,
     ) -> None:
         self.trigger = trigger
         self.stage = stage
+        self.deferred_seconds = deferred_seconds
         super().__init__("provider_access_restricted")
 
 
 class BrowserRateLimited(BrowserAdapterError):
-    def __init__(self) -> None:
+    def __init__(self, *, deferred_seconds: int | None = None) -> None:
+        self.deferred_seconds = deferred_seconds
         super().__init__("rate_limited")
 
 

@@ -1,3 +1,5 @@
+import type { RailProvider } from "../../api/providerAccounts";
+
 export type ServerSeatStatusState =
   | "loading"
   | "complete"
@@ -11,7 +13,8 @@ export interface ServerSeatStatusSummary {
   state: ServerSeatStatusState;
   observedSeatCount: number;
   unknownSeatCount: number;
-  retryableProviders: string[];
+  retryableProviders: RailProvider[];
+  restrictedProviders: RailProvider[];
   korailImportContext: KorailImportContext | null;
 }
 
@@ -81,6 +84,7 @@ export function summarizeServerSeatStatus(
       observedSeatCount: 0,
       unknownSeatCount: 0,
       retryableProviders: [],
+      restrictedProviders: [],
       korailImportContext: null,
     };
   }
@@ -120,15 +124,14 @@ export function summarizeServerSeatStatus(
     return failedProviders.has(provider)
       || (providersWithUnknownSeats.has(provider) && !hasOnlyElapsedUnknownSeats);
   });
-  if (failedProviders.size > 0) {
-    return {
-      state: "error",
-      observedSeatCount,
-      unknownSeatCount,
-      retryableProviders,
-      korailImportContext,
-    };
-  }
+  const counts = {
+    observedSeatCount,
+    unknownSeatCount,
+    retryableProviders,
+    restrictedProviders: providers.filter((provider) => restrictedProviders.has(provider)),
+    korailImportContext,
+  };
+  if (failedProviders.size > 0) return { ...counts, state: "error" };
   if (
     providersWithUnknownSeats.size > 0
     && [...providersWithUnknownSeats].every((provider) => (
@@ -136,13 +139,7 @@ export function summarizeServerSeatStatus(
       && !elapsedProviders.has(provider)
     ))
   ) {
-    return {
-      state: "restricted",
-      observedSeatCount,
-      unknownSeatCount,
-      retryableProviders,
-      korailImportContext,
-    };
+    return { ...counts, state: "restricted" };
   }
   if (
     observedSeatCount === 0
@@ -153,35 +150,21 @@ export function summarizeServerSeatStatus(
       && !providersWithOtherUnknownReasons.has(provider)
     ))
   ) {
-    return {
-      state: "elapsed",
-      observedSeatCount,
-      unknownSeatCount,
-      retryableProviders: [],
-      korailImportContext,
-    };
+    return { ...counts, state: "elapsed", retryableProviders: [] };
   }
   if (unknownSeatCount > 0) {
-    return {
-      state: "partial",
-      observedSeatCount,
-      unknownSeatCount,
-      retryableProviders,
-      korailImportContext,
-    };
+    return { ...counts, state: "partial" };
   }
   return {
     state: trains.length > 0 ? "complete" : "empty",
-    observedSeatCount,
-    unknownSeatCount,
+    ...counts,
     retryableProviders: [],
-    korailImportContext,
   };
 }
 
-function normalizedProviders(value: unknown): string[] {
+function normalizedProviders(value: unknown): RailProvider[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.flatMap((item) => {
+  return [...new Set(value.flatMap((item): RailProvider[] => {
     if (typeof item !== "string") return [];
     const provider = item.trim().toUpperCase();
     return provider === "KORAIL" || provider === "SRT" ? [provider] : [];

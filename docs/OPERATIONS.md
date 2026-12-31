@@ -984,14 +984,15 @@ Compose overlay 추가로 새 이미지를 배포하면 실행 중인 컨테이�
 | `expected_images` | 실행 중 컨테이너의 `docker inspect` `.Config.Image` 문자열과 서비스별 정확히 일치 | `apps/cli/internal/install/status.go`의 `statusState`: 문자열 일치와 project label 일치일 때만 healthy |
 | `compose_file` | `<설치 폴더>/releases/<기록된 릴리스>/compose.release.yml` 형태의 절대경로 | 설치 기록 계약 검증이 다른 경로를 거부(`state.go`의 `ReadState`) |
 | `bundle_hashes` | `releases/<릴리스>/` 디렉터리 파일의 실제 sha256으로 전부 갱신 | 불일치하면 업데이트 계획이 `현재 릴리스 파일의 검증 지문이 일치하지 않습니다`로 정지(`update.go`의 `makePlanMode`) |
-| Compose 렌더 파일 | secret(시크릿 파일 절대경로·`.env` 값)을 베이크하면 파일 권한 `600`, 값은 로그·커밋에 남기지 않음 | 비밀값 경계(AGENTS.md) |
+| Compose 파일 | 환경 변수와 시크릿 파일 참조를 보존하고 실제 값을 넣지 않음. 구성 검사는 `docker compose config --quiet`로만 실행 | 비밀값 경계(AGENTS.md) |
 
 #### 절차
 
 1. `releases/<새 버전>/` 디렉터리를 만듭니다. 직전 릴리스 디렉터리에서 `infra/`와
-   `.env.example`을 복사하고, 실행 중 스택의 Compose 파일 조합(릴리스 파일 + overlay)을
-   `docker compose config`로 렌더한 결과를 `compose.release.yml`로 씁니다. 렌더는 `.env`와
-   시크릿 경로를 풀어서 베이크하므로 값이 들어 있으면 `chmod 600` 합니다.
+   `.env.example`을 복사합니다. 기존 Compose 원본에 실제 사용 중인 이미지와 필요한 overlay 설정을
+   병합해 `compose.release.yml`로 저장합니다. 환경 변수는 참조로 남기고 상대 경로가 새 디렉터리에서도
+   같은 자원을 가리키는지 확인합니다. 로컬 빌드는 파일에 출처를 명시합니다. 현재 프로젝트명, 프로필,
+   설치 경로, 환경 파일을 지정해 `docker compose config --quiet`로 검증합니다.
 2. `.railwait/install.json`을 갱신합니다. `release`를 새 버전으로, `compose_file`을 위 형식,
    `expected_images`를 실행 중 컨테이너의 `Config.Image` 문자열로, `database_revision`을 사전
    조건에서 실측한 실행 값으로 바꿉니다. id·project·port·profiles 등 나머지 필드는 바꾸지 않습니다.
@@ -1011,13 +1012,10 @@ complete · healthy: true`를 14개 서비스 전체에서 출력했고(이 문�
   남습니다. `railwait manager upgrade --path <설치 폴더>`로 새 버전 CLI를 교체하기 전까지는
   `railwait --version` 출력만 이전 버전입니다. 교체는 관리 서비스 배포 변경이므로 사용자
   승인 뒤에 별도로 실행합니다.
-- 재등록한 `compose.release.yml`에는 `.env`와 시크릿 값이 베이크돼 있습니다. `.env` 값을
-  바꾸면 그 파일과 `bundle_hashes` 해시를 `docker compose config` 렌더로 다시 갱신해야
-  합니다.
-- 실행 중인 컨테이너는 기동 때의 compose 파일 조합(이전 릴리스 파일 + overlay)을 그대로
-  쓰고 있습니다. `compose.release.yml`을 같은 결과로 렌더해 등록했으므로 이후 CLI·관리
-  서비스가 컨테이너를 재생성하면 재등록 파일로 같은 구성이 유지됩니다. 수동 기동을 다시
-  해야 한다면 이전 overlay 조합이 아니라 재등록된 파일로 시작합니다.
+- 과거에 `.env` 값이 직접 들어간 설치 파일은 환경 파일 변경을 따라가지 않습니다. 내용을 출력하지
+  말고 새 등록 파일에 원래의 참조를 복원한 뒤 구성과 파일 해시를 검증합니다.
+- 다음 수동 기동에는 재등록된 파일을 사용합니다. 이미 합쳐 둔 overlay를 다시 추가하지 않습니다.
+  재등록은 해당 호스트의 실행 버전만 맞춥니다. 서명 릴리스 게시와 관리 CLI 교체는 별개입니다.
 
 ## 선택 프로필
 
@@ -1759,6 +1757,24 @@ API가 아니라 워커의 만료 워치 처리(`process_due_watches`)임이 확
 오른다. 회귀 고정: 시트 소스 캐릭터라이제이션(`test_korail_browser_seat_source.py`)의
 베이스 복원 절단과 워치 유예 지터 테스트(`test_observation_restriction_loop.py`).
 
+실제 거절 횟수는 어댑터의 `event=provider_query_completed` 중 `outcome=provider_access_restricted`로
+확인합니다. 같은 조회에 합류한 API 요청, `provider_query_skipped`, `provider_cooldown` 응답은 추가
+거절에 포함하지 않습니다. `event=seat_query_protection`에는 공유 연속 거절 수와 기준·적용 대기 초가
+남습니다. 어댑터를 재시작하면 로컬 카운터가 먼저 초기화될 수 있으므로 실제 다음 확인 시각은
+Redis 대기와 작업자의 `observation_group_deferred`를 함께 보세요. 어댑터 카운터도 마지막 거절 후
+최대 좌석 대기의 두 배를 지나면 새로 시작합니다. 활성 대기 자체를 단축하지 않습니다.
+
+`GET /api/v1/seat-status/status`의 `cooldown_scope`와 `retry_after_seconds`는 가장 늦게 끝나는 대기를
+나타냅니다. `shared`이면 로그인과 조회의 공통 대기, `seat_query`이면 좌석 전용 대기입니다.
+표시 시각은 분 단위로 올린 예상치입니다. `ready`, 서비스 health, 세션 재사용 성공, TAGO 시간표 수신
+각각으로는 좌석 조회 복구를 판정할 수 없습니다. 새 공식 조회의 `provider_query_completed outcome=success`와
+실제 좌석 근거를 확인하세요. 대기 해제를 확인하려고 Redis 키를 지우거나 로그인을 강제로 시작하지 않습니다.
+
+1.5.29부터 `event=prewarm_deferred reason=browser_busy`는 자동 로그인 확인이 5초 안에
+브라우저 실행 순서를 얻지 못한 경우입니다. 어댑터는 로그인 확인을 시작하지 않고 10초 뒤부터
+재시도할 수 있음을 알립니다. 실제 재시점은 작업자 주기와 기존 보호 대기에 따릅니다. 이 기록을
+운영사의 새 로그인 거절로 집계하지 않습니다.
+
 조회 단계
 제한은 공유 로그인 대기(`provider-admission`)와 보호 승격 계단을
 열지 않는다(12-19 개정, t_3d9c9b56 — '인증·조회·예약의 공통 대기' 단락의 개정 경계 참조). 두
@@ -1769,6 +1785,12 @@ sidecar의 이 구조화 로그는 서비스별 파일과 Docker stdout/stderr�
 예정`에 머문 원인이 이 경로였습니다. 미래 날짜는 하루 전체를 조회하는데 그날 KTX 계열이 107편(TAGO 기준)이라
 결과 모델의 100편 상한에서 결과 전체가 거부됐습니다. 1.2.20에서 상한을 300편으로 올렸습니다. 실제 조회 크기는
 replay 20페이지와 `더보기` 19회 상한이 이미 묶습니다.
+
+1.5.28부터 코레일 자동 대기는 대기 열차의 가장 이른 출발 시간대부터 확인합니다. 어댑터 로그의
+`event=watch_targets_observed actions=<n> rows=<n>`은 같은 구간에서 필요한 열차를 모두 찾은 시점입니다.
+`actions=0`이면 첫 화면에서 모두 확인했습니다. `rows`에는 대상 외 열차도 포함됩니다. 이 기록 뒤에도
+출발일·시간·인원 검사가 있으므로 `provider_query_completed`의 성공과 대상별 좌석 관측을 함께 확인합니다.
+대상 전용 결과를 새 대기 시간표로 사용하지 않습니다. 관측 간격 설정과 로그인·조회 보호 대기는 유지됩니다.
 
 KORAIL 결과 목록은 `더보기`를 눌러 한 번에 열 줄씩 늘어납니다. 접속 대기 안내가 떠 있는 동안에는
 클릭이 먹지 않거나 응답이 늦어지므로, 안내가 한 번 보이면 최대 480초까지 기다리되 전체 조회 deadline을
@@ -2296,15 +2318,41 @@ login_err_codes=('macro_err1',) screenshot=...`을 남깁니다. 세션 재사�
   기동 계약 플래그(`--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--no-first-run`,
   `--no-default-browser-check` 등)는 허용 목록에 있어 그대로 표시되므로 `-8002` 조사 시 플래그 유무를 이 로그로
   바로 확인할 수 있습니다. 인자 로그는 프로세스 생성 근거이지 브라우저 준비, 플래그 효과 또는 로그인 성공의 근거는 아닙니다.
-- 크롬 기동에는 Macintosh Chrome 158 User-Agent(`--user-agent=...`)도 고정합니다. 컨테이너의 Linux 지문은 코레일
-  조회 제한(`macro_err1`)의 거부 사유 중 하나로 판별됐고, 이 UA는 판별에 사용한 값과 동일하게 유지합니다. 열차 조회
+- 1.5.30부터 `--user-agent=[REDACTED]`는 열차 조회용 Chrome에만 붙습니다. 로그인용 Chrome은 실제 리눅스
+  Chrome으로 표시합니다. 두 Chrome 모두 1.5.24~1.5.29에는 이 인자가 있었고 1.5.23 이하에는 없었습니다.
+  예매 단계는 로그인용 Chrome에서 열차를 다시 조회하므로 `-2000` 안내로 중단될 수 있습니다.
+- 현재 브라우저 설정에도 12월 28일까지 조회 거절(`macro_err1`)이 이어졌습니다. 호스트 Chrome에서의
+  수동 조회 성공만으로 운영사가 어느 조건을 검사하는지 확정할 수 없습니다.
+  [12월 28일 조사 기록](INCIDENTS.md#2026년-12월-28일--시간표가-보이지만-korail-좌석-조회가-계속-제한됨)을 참조하세요. 열차 조회
   폼 상호작용(역·날짜·인원 설정과 조회 클릭)은 조회 POST 이전 구간에 `Runtime.enable`을 보내지 않고 폼 값 읽기·
   pre-POST 스냅샷·시간 캐러셀 상태 읽기는 `DOM`/`Input` 도메인으로 수행합니다. 다만 DOM 읽기 실패 시에는 script
   폴백으로 강등됩니다(`pre_submit_snapshot`→`_port._snapshot`, `read_control_state`→`execute_script`) — 폴백에서도
-  `Runtime.enable`은 미발송이지만 `Runtime.evaluate`가 재유입될 수 있습니다. 판별 근거는 `Runtime.enable` 감지뿐이라
+  `Runtime.enable`은 미발송이지만 `Runtime.evaluate`가 재유입될 수 있습니다.
   공지 분류기(`search_notice`)의 `Runtime.evaluate`와 pydoll 요소 조회·클릭 내부의 `Runtime.evaluate`/`callFunctionOn`은
-  잔존합니다(도메인 enable 없음). 폼 값 확인은 다이얼로그 닫힘과 적용한 값의 드라이버 측 기록으로 대체합니다. 결과 수신은
-  기존 네트워크 응답 캡처를 유지합니다.
+  잔존합니다(도메인 enable 없음). 현재 수정 작업 트리에서는 실제 Chrome의 역·날짜·시각 입력을 유일한 DOM 요소에
+  연결된 접근성 트리 값으로 확인하며, 날짜 적용 뒤에도 요청값 캐시만으로 일치 판정을 내리지 않습니다. 승객 표시는
+  가시 컨트롤이 유일할 때만 인정합니다. 실제 코레일 화면의 접근성 구조와 UI 시각 클릭의 안정성은 아직 미검증이고,
+  관리형 1.5.30 이미지에는 이 수정이 반영되지 않았습니다. 결과 수신은 기존 네트워크 응답 캡처를 유지합니다.
+- 작업 트리의 조회 보호 로그에는 `marker_visibility=visible|css_hidden|unresolved`가 추가됩니다. 이는 마커를 본 뒤
+  최대 0.5초 동안 계산 스타일과 레이아웃을 읽은 진단값이며 보호 판정·쿨다운을 바꾸지 않습니다.
+  `visible`도 실제 화면의 모든 가림 상태를 증명하지 않고, 판독 실패·시간 초과는 `unresolved`입니다.
+  이 필드는 운영 1.5.30 이미지에 아직 없습니다.
+- 작업 트리의 Pydoll·Playwright 조회 판독은 정확한 `CODE : -2000` 안내와 과거 열차 행이 함께
+  있어도 그 행을 좌석 성공으로 반환하지 않고 `source_unavailable`로 종료합니다. 이 화면 문구만으로
+  공식 업무 보호 응답을 확정할 수 없어 새 보호 쿨다운으로 승격하지 않습니다. 스타일시트에 숨은
+  문구가 남을 수 있으므로 실제 표시 여부와 업무 응답의 일치성은 별도 확인이 필요합니다.
+- 작업 트리의 Pydoll 결과 대기 종료 로그 `event=search_response_diagnostic`은 한 대기마다 한 번
+  비민감 카운터와 `rows`를 기록합니다. `observed/completed_json/unreadable/pending`과 `web_s_` 부분집합은
+  공식 2xx XHR·Fetch 응답 후보의 **결과 대기 종료 시점** 수치이며 `completed_json`은 업무 성공이
+  아닌 JSON 파싱 완료입니다. `macro_protection=True`만 기존 최상위 업무 보호 양성이고,
+  `saturated=True`이면 64건 상한 때문에 `web_s_observed=0`도 실제 요청 부재를 뜻하지 않습니다.
+  후보 필터 밖의 응답도 수치에 없으며 JS 다운로드·실행이나 서버 판정식은 확인할 수 없습니다.
+  검색 세대가 바뀐 대기는 `result=stale_generation`만 기록합니다. 원문 URL·본문·헤더·쿠키·토큰은
+  로그에 남지 않고, 이 진단은 보호 판정·쿨다운·재시도 정책을 바꾸지 않습니다. 운영 1.5.30 이미지에는
+  아직 반영되지 않았습니다.
+- 작업 트리의 탭 교체 경로는 이전 탭에서 늦게 도착한 네트워크 콜백을 현재 탭 증거로
+  받아들이지 않습니다. 가짜 탭 회귀에서 교체 후 이전 콜백이 새 조회에 섞이던 상태를
+  재현·수정했습니다. 실제 공식 조회의 복구 여부는 이 로컬 관측 경계 수정으로 증명되지 않습니다.
 - `macro_err1`·`marker_code_8002` 등 기존 보호 판정이 발생하면 같은 공식 로그인 탭을 닫기 전에 현재 화면을 한 번 캡처합니다.
   비밀번호 표시 전환과 무관하게 아이디·비밀번호를 포함한 입력칸, 편집·임베드 요소는 가립니다. 입력값은 읽지 않으며,
   캡처 전후 마스킹을 확인할 수 없거나 탭이 응답하지 않으면 저장하지 않습니다. 추가 이동이나 로그인 제출은 없습니다.
@@ -2376,7 +2424,7 @@ t_3d9c9b56 — 조회 성공과 제한이 교대로 재발해도 계정 동결·
 더 긴 설정이나 기존 대기는 줄이지 않습니다.
 cache를 반환하기 전과 잠금·browser gate를 획득한 뒤, 세션 확인 실패 후 재인증하기 전에도 다시
 판정합니다. 계정 변경·조회 성공은 대기를 삭제하지 않습니다. 새로운 공식 인증 성공은 로그인
-실패 횟수만 초기화하고 남아 있는 대기는 유지합니다. 저장 record의 TTL은 실제 갱신 뒤 1일입니다.
+실패 횟수와 보호 승격 단계를 초기화하고 남아 있는 대기는 유지합니다. 저장 record의 TTL은 실제 갱신 뒤 1일입니다.
 
 로그인·예약 내부 DTO의 생략 결과는 `failure_kind=provider_cooldown`, 닫힌 `cooldown_reason`과
 1~86400초의 `retry_after_seconds`로 실제 제출 실패와 구분합니다. 읽기 요청은 HTTP 503의 닫힌

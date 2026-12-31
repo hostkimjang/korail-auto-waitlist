@@ -422,7 +422,14 @@ def test_provider_failure_owner_move_does_not_change_openapi() -> None:
             {"type": "null"},
         ]
     }
-    assert len(encoded) == 96081
+    # 1.5.27 adds the optional effective hold scope. Ready responses omit this field.
+    source = schema["components"]["schemas"]["SeatStatusSourceStatus"]
+    assert "cooldown_scope" not in source["required"]
+    assert source["properties"]["cooldown_scope"] == {
+        "anyOf": [{"type": "string", "enum": ["seat_query", "shared"]}, {"type": "null"}],
+        "title": "Cooldown Scope",
+    }
+    assert len(encoded) == 96200
     assert hashlib.sha256(encoded).hexdigest() == (
-        "7747ed23e1e5e79dcafe829e56ef9953a8b3390c0b16d9369910ab8084515ea5"
+        "99288bc01ce72a791ffc6e6f30491a8d7d148d469e6bcd9bc36a18987152a84a"
     )

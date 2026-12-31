@@ -233,15 +233,27 @@ print(json.dumps({
 
 def test_window_and_signature_preserve_exact_control_state() -> None:
     current = [
-        _candidate(hour, _State(slide_classes=("slick-slide", "slick-current")))
+        _candidate(
+            hour,
+            _State(
+                slide_classes=(
+                    ("slick-slide", "slick-active", "slick-current")
+                    if hour == 0
+                    else ("slick-slide", "slick-active")
+                )
+            ),
+        )
         for hour in range(5)
     ]
-    enabled_tail = _candidate(5, _State(slide_classes=("slick-slide",)))
-    disabled_tail = _candidate(6, _State(enabled=False, slide_classes=("slick-slide",)))
-    candidates = [*current, enabled_tail, disabled_tail]
+    enabled_tail = _candidate(5, _State(slide_classes=("slick-slide", "slick-active")))
+    inactive_tail = _candidate(6, _State(slide_classes=("slick-slide",)))
+    candidates = [*current, enabled_tail, inactive_tail]
 
+    # The window runs from the current slide through the last active slide.
+    # A tail slide without slick-active ends the window.
     assert policy.current_hour_window(candidates) == [*current, enabled_tail]
-    assert policy.current_hour_window([current[0], enabled_tail, current[1]]) == []
+    # A lone current slide with no active followers is its own window.
+    assert policy.current_hour_window([current[0]]) == [current[0]]
 
     state = _State(
         enabled=False,
@@ -314,6 +326,88 @@ def test_soft_hour_classification_is_exact_and_fail_closed() -> None:
     for candidate in (disabled, detached):
         assert policy.is_soft_aria_hour(candidate) is False
         assert policy.is_soft_dom_hour(candidate) is False
+
+
+def test_span_disabled_past_hour_is_not_a_soft_dom_hour() -> None:
+    # Measured on both host and container: past hours render as
+    # SPAN.disabled with aria-disabled=true and no tabindex. The disabled
+    # class makes the hour hard-disabled, so the soft-DOM path must not
+    # treat it as a selectable catalog entry.
+    span_past = _candidate(
+        11,
+        _State(
+            enabled=False,
+            aria_disabled="true",
+            classes=("disabled",),
+            slide_classes=("slick-slide", "slick-active", "slick-current"),
+        ),
+    )
+    assert policy.is_soft_dom_hour(span_past) is False
+    assert policy.is_soft_aria_hour(span_past) is False
+
+
+def test_slick_current_disabled_first_slide_counts_as_selected() -> None:
+    # After paging back, the target past hour is the first slide of an
+    # all-disabled active group. Its slick-current slide class is the
+    # DOM-visible selection marker for that past date. The caller still
+    # verifies the committed input after apply.
+    group = [
+        _candidate(
+            hour,
+            _State(
+                enabled=False,
+                aria_disabled="true",
+                classes=("disabled",),
+                slide_classes=(
+                    "slick-slide", "slick-active", "slick-current"
+                )
+                if hour == 7
+                else ("slick-slide", "slick-active"),
+            ),
+        )
+        for hour in range(7, 12)
+    ]
+    assert (
+        policy.is_exact_selected_hour(
+            group,
+            [group[-1]],
+            target_date_is_selected=True,
+            pre_picker_hour_matches=False,
+        )
+        is True
+    )
+    # A middle slide of an all-disabled window is not the selection
+    # marker; only the last slide is the selection position.
+    assert (
+        policy.is_exact_selected_hour(
+            group,
+            [group[1]],
+            target_date_is_selected=True,
+            pre_picker_hour_matches=False,
+        )
+        is False
+    )
+def test_all_disabled_active_group_is_still_the_current_window() -> None:
+    # After paging back, the official picker renders the whole active group
+    # as SPAN.disabled. The window must still be that group so the driver
+    # can report the target as present-but-disabled instead of empty.
+    group = [
+        _candidate(
+            hour,
+            _State(
+                enabled=False,
+                aria_disabled="true",
+                classes=("disabled",),
+                slide_classes=(
+                    "slick-slide", "slick-active", "slick-current"
+                )
+                if hour == 11
+                else ("slick-slide", "slick-active"),
+            ),
+        )
+        for hour in range(11, 16)
+    ]
+    assert policy.current_hour_window(group) == group
 
 
 def test_catalog_adjacent_and_selected_policies_keep_fail_closed_boundaries() -> None:

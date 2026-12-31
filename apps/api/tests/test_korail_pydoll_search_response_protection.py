@@ -20,6 +20,7 @@ from rail_waitlist.korail_sidecar.pydoll.search_response_protection import (
 
 SEARCH_URL = "https://www.korail.com/ticket/search/general"
 BUSINESS_URL = "https://www.korail.com/classes/com.korail.mobile.seatMovie.ScheduleView"
+WEB_S_URL = "https://www.korail.com/web_s/fixture"
 MACRO_JSON = json.dumps({"errCode": "macro_err1", "errMsg": "fixture"})
 NORMAL_JSON = json.dumps({"strResult": "SUCC", "trn_infos": {"trn_info": []}})
 # Ordinary static configuration mentions NetFunnel and even the macro marker in free
@@ -204,6 +205,8 @@ def test_candidates_are_capped_per_search_and_ignored_until_armed() -> None:
     assert (
         observer.pending_count == PydollSearchResponseProtectionObserver.MAX_CANDIDATES_PER_SEARCH
     )
+    assert observer.diagnostic.saturated is True
+    assert observer.diagnostic.web_s_observed == 0
 
 
 async def _drain_until_settled(
@@ -237,6 +240,39 @@ async def test_business_macro_after_more_than_sixteen_bootstrap_responses_is_det
         200,
         SEARCH_RESPONSE_MACRO_PROTECTION,
     )
+
+
+@pytest.mark.asyncio
+async def test_web_s_macro_behind_bootstrap_responses_is_read_on_first_snapshot() -> None:
+    bootstrap = [f"bootstrap-{index}" for index in range(12)]
+    observer = armed_observer(
+        *(response_event(request_id) for request_id in bootstrap),
+        response_event("web-s", url=WEB_S_URL),
+    )
+    replies = {request_id: [body_reply(NORMAL_JSON)] for request_id in bootstrap}
+    replies["web-s"] = [body_reply(MACRO_JSON)]
+    cdp = FakeCdp(replies)
+
+    assert await observer.drain(cdp) == (200, SEARCH_RESPONSE_MACRO_PROTECTION)
+    assert cdp.calls == ["web-s"]
+    assert observer.pending_count == 0
+
+
+@pytest.mark.asyncio
+async def test_unfinished_web_s_reads_leave_budget_for_other_official_bodies() -> None:
+    web_s_ids = [f"web-s-{index}" for index in range(4)]
+    observer = armed_observer(
+        *(response_event(request_id, url=WEB_S_URL) for request_id in web_s_ids),
+        response_event("other"),
+    )
+    replies: dict[str, list[object]] = {
+        request_id: [RuntimeError("not finished")] for request_id in web_s_ids
+    }
+    replies["other"] = [body_reply(MACRO_JSON)]
+    cdp = FakeCdp(replies)
+
+    assert await observer.drain(cdp) == (200, SEARCH_RESPONSE_MACRO_PROTECTION)
+    assert cdp.calls == ["web-s-0", "web-s-1", "other"]
 
 
 @pytest.mark.asyncio
@@ -294,7 +330,7 @@ async def test_stalled_body_read_is_bounded_and_requeued(
 
 @pytest.mark.asyncio
 async def test_new_search_during_body_read_discards_the_stale_verdict() -> None:
-    observer = armed_observer(response_event())
+    observer = armed_observer(response_event(url=WEB_S_URL))
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -311,6 +347,47 @@ async def test_new_search_during_body_read_discards_the_stale_verdict() -> None:
     assert await read is None
     assert observer.pending_count == 0
     assert await observer.drain(slow_cdp) is None
+    assert observer.diagnostic.observed == 0
+    assert observer.diagnostic.web_s_observed == 0
+    assert observer.diagnostic.macro_protection is False
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_keeps_late_macro_priority_after_other_completed_json() -> None:
+    observer = armed_observer(response_event("first", url=WEB_S_URL))
+    cdp = FakeCdp({"first": [body_reply(NORMAL_JSON)], "second": [body_reply(MACRO_JSON)]})
+
+    assert await observer.drain(cdp) is None
+    assert observer.diagnostic.web_s_observed == 1
+    assert observer.diagnostic.web_s_completed_json == 1
+    assert observer.diagnostic.macro_protection is False
+
+    observer.observe(response_event("second", url=WEB_S_URL))
+    assert await observer.drain(cdp) == (200, SEARCH_RESPONSE_MACRO_PROTECTION)
+    assert observer.diagnostic.web_s_observed == 2
+    assert observer.diagnostic.web_s_completed_json == 2
+    assert observer.diagnostic.macro_protection is True
+
+
+@pytest.mark.asyncio
+async def test_diagnostic_distinguishes_pending_and_unreadable_then_rearms() -> None:
+    observer = armed_observer(response_event("stalled", url=WEB_S_URL))
+    stalled = FakeCdp({"stalled": [RuntimeError("body not ready")]})
+
+    assert await observer.drain(stalled) is None
+    assert observer.diagnostic.web_s_pending == 1
+    assert observer.diagnostic.web_s_unreadable == 0
+    for _ in range(observer.MAX_READ_ATTEMPTS - 1):
+        assert await observer.drain(stalled) is None
+    assert observer.diagnostic.web_s_pending == 0
+    assert observer.diagnostic.web_s_unreadable == 1
+
+    observer.arm()
+    observer.observe(response_event("invalid", url=WEB_S_URL))
+    assert await observer.drain(FakeCdp({"invalid": [body_reply("not json")]})) is None
+    assert observer.diagnostic.web_s_observed == 1
+    assert observer.diagnostic.web_s_unreadable == 1
+    assert observer.diagnostic.web_s_completed_json == 0
 
 
 class FakeSearchTab:
@@ -378,12 +455,15 @@ def search_session(replies: dict[str, list[object]]) -> tuple[_PydollSession, Fa
 
 
 @pytest.mark.asyncio
-async def test_empty_schedule_with_macro_json_stops_wait_immediately_as_protection() -> None:
+async def test_empty_schedule_with_macro_json_stops_wait_immediately_as_protection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     session, tab = search_session({"req-1": [body_reply(MACRO_JSON)]})
     session._mark_search_submitted()
     session._on_response_received(response_event())
 
-    snapshot = await asyncio.wait_for(session.wait_for_result(), timeout=1)
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        snapshot = await asyncio.wait_for(session.wait_for_result(), timeout=1)
 
     assert snapshot.rows == ()
     assert snapshot.network_responses == ((200, SEARCH_RESPONSE_MACRO_PROTECTION),)
@@ -391,12 +471,80 @@ async def test_empty_schedule_with_macro_json_stops_wait_immediately_as_protecti
     # evidence was still drained before the DOM read.
     assert tab.execute_script_calls == 0
     assert tab.dom_calls == ["DOM.getDocument", "Page.getNavigationHistory"]
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if "event=search_response_diagnostic" in record.getMessage()
+    ]
+    assert len(diagnostics) == 1
+    assert "result=returned rows=0 observed=1 completed_json=1" in diagnostics[0]
+    assert "macro_protection=True" in diagnostics[0]
+    assert "saturated=False" in diagnostics[0]
+    assert "req-1" not in diagnostics[0]
     with pytest.raises(BrowserProtectionDetected) as raised:
         assert_pydoll_response_allowed(
             snapshot, "wait_result", event_logger=logging.getLogger("fixture")
         )
     assert raised.value.trigger == "marker_macro_err1"
     assert raised.value.stage == "wait_result"
+
+
+@pytest.mark.asyncio
+async def test_wait_result_failure_emits_one_closed_diagnostic(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, _ = search_session({})
+
+    async def fail_wait(*, entry_path: str) -> PydollPageSnapshot:
+        raise RuntimeError("sensitive fixture text")
+
+    session._search_driver.wait_for_result = fail_wait
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        with pytest.raises(RuntimeError, match="sensitive fixture text"):
+            await session.wait_for_result()
+
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if "event=search_response_diagnostic" in record.getMessage()
+    ]
+    assert len(diagnostics) == 1
+    assert "result=not_returned rows=-1 observed=0" in diagnostics[0]
+    assert "sensitive fixture text" not in diagnostics[0]
+
+
+@pytest.mark.asyncio
+async def test_wait_result_logs_stale_generation_without_new_search_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, _ = search_session({})
+    session._mark_search_submitted()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_wait(*, entry_path: str) -> PydollPageSnapshot:
+        entered.set()
+        await release.wait()
+        return PydollPageSnapshot("old result", ())
+
+    session._search_driver.wait_for_result = delayed_wait
+    with caplog.at_level(logging.INFO, logger="rail_waitlist.korail_pydoll_browser"):
+        waiting = asyncio.create_task(session.wait_for_result())
+        await entered.wait()
+        session._mark_search_submitted()
+        session._on_response_received(response_event("new-window", url=WEB_S_URL))
+        release.set()
+        assert (await waiting).body_text == "old result"
+
+    diagnostics = [
+        record.getMessage()
+        for record in caplog.records
+        if "event=search_response_diagnostic" in record.getMessage()
+    ]
+    assert len(diagnostics) == 1
+    assert diagnostics[0].endswith("result=stale_generation")
+    assert "new-window" not in diagnostics[0]
+    assert "observed=" not in diagnostics[0]
 
 
 @pytest.mark.asyncio

@@ -432,7 +432,7 @@ def create_adapter_app(
         cooldown = cast(ProviderCooldown | None, app.state.provider_cooldown)
         if cooldown is not None:
             try:
-                await cooldown.check()
+                await cooldown.check("login")
             except ProviderCooldownDeferred as error:
                 # A valid provider hold is healthy storage. Missing credentials,
                 # denied ACL commands or an unavailable store must not look ready.
@@ -544,15 +544,23 @@ def create_adapter_app(
                     {"failure_kind": "provider_cooldown", "reason": error.reason},
                     headers={**response_headers, "Retry-After": str(error.retry_after_seconds)},
                 ) from None
-            except BrowserRateLimited as error:
+            except (BrowserProtectionDetected, BrowserRateLimited) as error:
+                if error.deferred_seconds is not None:
+                    # A suppressed or joined call must not count as another
+                    # rejection in the API/worker's persistent protection ladder.
+                    raise HTTPException(
+                        503,
+                        {
+                            "failure_kind": "provider_cooldown",
+                            "reason": "provider_access_restricted",
+                        },
+                        headers={
+                            **response_headers,
+                            "Retry-After": str(min(error.deferred_seconds, 86_400)),
+                        },
+                    ) from None
                 raise HTTPException(
-                    429,
-                    {"reason": error.reason},
-                    headers=response_headers,
-                ) from None
-            except BrowserProtectionDetected as error:
-                raise HTTPException(
-                    423,
+                    429 if isinstance(error, BrowserRateLimited) else 423,
                     {"reason": error.reason},
                     headers=response_headers,
                 ) from None
@@ -1069,7 +1077,8 @@ def create_adapter_app(
         request_id: str,
     ) -> KorailLoginVerifyResult:
         try:
-            authenticated = await prewarm(credential)
+            automation_owner = cast(KorailBrowserAutomation, app.state.automation)
+            authenticated = await automation_owner.run_prewarm(lambda: prewarm(credential))
         except ProviderCooldownDeferred as error:
             response.headers["Retry-After"] = str(error.retry_after_seconds)
             return KorailLoginVerifyResult(

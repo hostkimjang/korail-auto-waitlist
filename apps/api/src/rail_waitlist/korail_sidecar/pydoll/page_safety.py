@@ -9,12 +9,14 @@ from typing import Literal
 from ..browser_contracts import (
     BrowserProtectionDetected,
     BrowserRateLimited,
+    BrowserSourceUnavailable,
     ProtectionTrigger,
 )
 from ..browser_protection import (
     GENERIC_PROTECTION_TRIGGERS as BROWSER_GENERIC_PROTECTION_TRIGGERS,
 )
 from ..browser_protection import (
+    has_unverified_provider_denial_notice,
     is_rate_limit_response,
     protection_trigger_from_http_response,
     protection_trigger_from_text,
@@ -99,6 +101,13 @@ def assert_pydoll_response_allowed(
 
     block = classify_pydoll_page_block(snapshot)
     if block is None:
+        if has_unverified_provider_denial_notice(snapshot.body_text):
+            event_logger.warning(
+                "KORAIL Pydoll unverified provider notice stage=%s rows=%d",
+                stage,
+                len(snapshot.rows),
+            )
+            raise BrowserSourceUnavailable(stage)
         return
     if block.kind == "rate_limited":
         raise BrowserRateLimited()
@@ -126,13 +135,18 @@ def _log_protection_snapshot(
     )
     event_logger.warning(
         "KORAIL Pydoll protection evidence stage=%s trigger=%s rows=%d "
-        "visible_surfaces=%d marker_surfaces=%d network=%s",
+        "visible_surfaces=%d marker_surfaces=%d network=%s marker_visibility=%s",
         stage,
         trigger,
         len(snapshot.rows),
         len(snapshot.protection_texts),
         marker_surface_count,
         snapshot.network_responses,
+        (
+            snapshot.marker_visibility
+            if snapshot.marker_visibility in {"visible", "css_hidden", "unresolved"}
+            else "unresolved"
+        ),
     )
 
 

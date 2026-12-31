@@ -47,6 +47,16 @@ def script_result(
     return {"result": {"result": {"value": state}}}
 
 
+class _StationTrigger:
+    def __init__(self, label: str, click: AsyncMock):
+        self._label = label
+        self.click = click
+
+    @property
+    async def text(self):
+        return self._label
+
+
 async def test_reservation_notice_preparation_observes_live_modal_and_refreshes_rows(monkeypatch):
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
     initial = PydollPageSnapshot("조회 결과", ())
@@ -87,7 +97,9 @@ async def test_late_notice_closes_before_station_control_dispatch(
     ready = PydollPageSnapshot("열차 조회", ())
     events = []
     close = SimpleNamespace(click=AsyncMock(side_effect=lambda: events.append("notice_close")))
-    trigger = SimpleNamespace(click=AsyncMock(side_effect=lambda: events.append("station_open")))
+    trigger = _StationTrigger(
+        trigger_label, AsyncMock(side_effect=lambda: events.append("station_open"))
+    )
     target = SimpleNamespace(click=AsyncMock(side_effect=lambda: events.append("station_select")))
     dialog = SimpleNamespace(text=asyncio.sleep(0, result="기차역 조회"))
     session._tab = SimpleNamespace(
@@ -100,10 +112,17 @@ async def test_late_notice_closes_before_station_control_dispatch(
         )
     )
     snapshots = AsyncMock(return_value=ready)
-    controls = AsyncMock(
-        side_effect=lambda selector: [dialog] if selector == "[role='dialog']" else [close]
-    )
-    finder = AsyncMock(side_effect=[trigger, target])
+
+    def visible_control(selector):
+        if selector == "[role='dialog']":
+            return [dialog]
+        if selector == "button, a":
+            return [trigger]
+        assert selector == CLOSE_SELECTOR
+        return [close]
+
+    controls = AsyncMock(side_effect=visible_control)
+    finder = AsyncMock(return_value=target)
     readback = AsyncMock()
     monkeypatch.setattr(session, "_snapshot", snapshots)
     monkeypatch.setattr(session, "_visible_elements", controls)
@@ -118,11 +137,12 @@ async def test_late_notice_closes_before_station_control_dispatch(
     target.click.assert_awaited_once()
     assert [call.args[0] for call in controls.await_args_list] == [
         CLOSE_SELECTOR,
+        "button, a",
         "[role='dialog']",
         "[role='dialog']",
     ]
     assert snapshots.await_count == 3
-    assert finder.await_args_list[0].args == ("a", trigger_label)
+    finder.assert_awaited_once_with("a", station, scope=dialog)
     # Selection is confirmed by dialog closure, not a value readback.
     readback.assert_not_awaited()
     assert await session.current_station(kind) == station
@@ -263,7 +283,7 @@ def station_notice_race(monkeypatch, *, outcome="retry", network=None):
         # the selection by dialog closure instead of a value readback.
         state["surface"] = "none"
 
-    trigger = SimpleNamespace(click=AsyncMock(side_effect=click_trigger))
+    trigger = _StationTrigger("출발역 선택", AsyncMock(side_effect=click_trigger))
     close = SimpleNamespace(click=AsyncMock(side_effect=close_notice))
     target = SimpleNamespace(click=AsyncMock(side_effect=select_target))
 
@@ -271,14 +291,13 @@ def station_notice_race(monkeypatch, *, outcome="retry", network=None):
         assert scope is None
         if selector == CLOSE_SELECTOR:
             return [close]
+        if selector == "button, a":
+            return [trigger]
         assert selector == "[role='dialog']"
         return [dialog] if state["surface"] == "station" else []
 
     async def find(selector, text, *, scope=None):
         assert selector == "a"
-        if scope is None:
-            assert text == "출발역 선택"
-            return trigger
         assert scope is dialog and text == "대전"
         return target
 

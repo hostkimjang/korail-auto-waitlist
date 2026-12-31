@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import os
+import shutil
+from pathlib import Path
+from urllib.parse import quote
+
 import pytest
 
 from rail_waitlist.korail_sidecar.pydoll.dom_snapshot import pre_submit_snapshot
+from rail_waitlist.korail_sidecar.pydoll.page_safety import classify_pydoll_page_block
 
 
 def _tree() -> dict[str, object]:
@@ -121,6 +128,10 @@ async def test_pre_submit_snapshot_reads_dom_tree_without_runtime() -> None:
     assert snapshot.rows[0].route_text == "서울 → 부산"
     assert snapshot.rows[0].seats[0].text == "일반실 2석"
     assert snapshot.network_responses == ((403, "document"),)
+    assert [command["method"] for command in commands] == [
+        "DOM.getDocument",
+        "Page.getNavigationHistory",
+    ]
     assert not any(str(command["method"]).startswith("Runtime.") for command in commands)
 
 
@@ -255,3 +266,204 @@ async def test_pre_submit_snapshot_rejects_invalid_document_root() -> None:
 
     with pytest.raises(ValueError):
         await pre_submit_snapshot(execute_command)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failing_method", ("CSS.enable", "CSS.getComputedStyleForNode", "CSS.disable")
+)
+async def test_marker_style_probe_failure_keeps_the_protection_verdict(
+    failing_method: str,
+) -> None:
+    commands: list[str] = []
+    root = {
+        "nodeType": 9,
+        "nodeName": "#document",
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "BODY",
+                "nodeId": 1,
+                "children": [
+                    {
+                        "nodeType": 1,
+                        "nodeName": "DIV",
+                        "nodeId": 2,
+                        "children": [{"nodeType": 3, "nodeValue": "CODE : -8003 secret-fixture"}],
+                    }
+                ],
+            }
+        ],
+    }
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        method = str(command["method"])
+        commands.append(method)
+        if method == "DOM.getDocument":
+            return {"result": {"root": root}}
+        if method == failing_method:
+            raise RuntimeError("fixture style read failed")
+        if method == "CSS.enable":
+            return {"result": {}}
+        if method == "CSS.getComputedStyleForNode":
+            return {
+                "result": {
+                    "computedStyle": [
+                        {"name": "display", "value": "block"},
+                        {"name": "visibility", "value": "visible"},
+                        {"name": "opacity", "value": "1"},
+                    ]
+                }
+            }
+        if method == "DOM.getBoxModel":
+            return {"result": {"model": {"content": [0, 0, 50, 0, 50, 20, 0, 20]}}}
+        if method in {"CSS.disable", "Page.getNavigationHistory"}:
+            return {"result": {}}
+        raise AssertionError(method)
+
+    snapshot = await pre_submit_snapshot(execute_command)
+    block = classify_pydoll_page_block(snapshot)
+
+    assert snapshot.marker_visibility == "unresolved"
+    assert block is not None and (block.kind, block.trigger) == (
+        "protection",
+        "marker_code_8003",
+    )
+    assert commands.count("CSS.enable") == 1
+    assert commands.count("CSS.disable") == 1
+    assert not any(method.startswith("Runtime.") for method in commands)
+
+
+@pytest.mark.asyncio
+async def test_split_marker_keeps_visibility_unresolved_without_style_probe() -> None:
+    commands: list[str] = []
+    root = {
+        "nodeType": 9,
+        "nodeName": "#document",
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "BODY",
+                "nodeId": 1,
+                "children": [
+                    {
+                        "nodeType": 1,
+                        "nodeName": "DIV",
+                        "nodeId": 2,
+                        "children": [{"nodeType": 3, "nodeValue": "CODE : -8003"}],
+                    },
+                    {"nodeType": 3, "nodeValue": "CODE"},
+                    {"nodeType": 3, "nodeValue": ": -8003"},
+                ],
+            }
+        ],
+    }
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        method = str(command["method"])
+        commands.append(method)
+        if method == "DOM.getDocument":
+            return {"result": {"root": root}}
+        if method == "Page.getNavigationHistory":
+            return {"result": {"currentIndex": -1, "entries": []}}
+        raise AssertionError(method)
+
+    snapshot = await pre_submit_snapshot(execute_command)
+    block = classify_pydoll_page_block(snapshot)
+
+    assert snapshot.marker_visibility == "unresolved"
+    assert block is not None and (block.kind, block.trigger) == (
+        "protection",
+        "marker_code_8003",
+    )
+    assert commands == ["DOM.getDocument", "Page.getNavigationHistory"]
+
+
+@pytest.mark.asyncio
+async def test_marker_style_probe_timeout_attempts_css_cleanup() -> None:
+    commands: list[str] = []
+    root = {
+        "nodeType": 9,
+        "nodeName": "#document",
+        "children": [
+            {
+                "nodeType": 1,
+                "nodeName": "BODY",
+                "nodeId": 1,
+                "children": [{"nodeType": 3, "nodeValue": "CODE : -8003"}],
+            }
+        ],
+    }
+
+    async def execute_command(command: dict[str, object]) -> dict[str, object]:
+        method = str(command["method"])
+        commands.append(method)
+        if method == "DOM.getDocument":
+            return {"result": {"root": root}}
+        if method == "CSS.enable":
+            await asyncio.sleep(3600)
+        if method in {"CSS.disable", "Page.getNavigationHistory"}:
+            return {"result": {}}
+        raise AssertionError(method)
+
+    snapshot = await asyncio.wait_for(pre_submit_snapshot(execute_command), timeout=2)
+    block = classify_pydoll_page_block(snapshot)
+
+    assert snapshot.marker_visibility == "unresolved"
+    assert block is not None and (block.kind, block.trigger) == (
+        "protection",
+        "marker_code_8003",
+    )
+    assert commands == [
+        "DOM.getDocument",
+        "CSS.enable",
+        "CSS.disable",
+        "Page.getNavigationHistory",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_real_chrome_distinguishes_css_hidden_marker_without_changing_verdict() -> None:
+    pytest.importorskip("pydoll.browser")
+    from pydoll.browser import Chrome
+    from pydoll.browser.options import ChromiumOptions
+
+    binary = os.environ.get("KORAIL_BROWSER_CHROMIUM_EXECUTABLE_PATH") or shutil.which(
+        "google-chrome"
+    )
+    if binary is None:
+        mac_chrome = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if not mac_chrome.is_file():
+            pytest.skip("Chrome binary is unavailable")
+        binary = str(mac_chrome)
+    options = ChromiumOptions()
+    options.binary_location = binary
+    options.headless = True
+    options.add_argument("--disable-background-networking")
+    async with Chrome(options=options) as browser:
+        tab = await browser.start()
+        scenarios = (
+            ("<style>#notice{display:none}</style>", "", "css_hidden"),
+            ("<style>#outer{opacity:0}</style>", '<div id="outer">', "css_hidden"),
+            (
+                "<style>#outer{visibility:hidden}#notice{visibility:visible}</style>",
+                '<div id="outer">',
+                "visible",
+            ),
+            ("", "", "visible"),
+        )
+        for style, prefix, expected in scenarios:
+            suffix = "</div>" if prefix else ""
+            page = (
+                f"<!doctype html><title>fixture</title>{style}{prefix}"
+                f'<div id="notice">CODE : -8003</div>{suffix}'
+            )
+            await tab.go_to("data:text/html;charset=utf-8," + quote(page), timeout=20)
+            snapshot = await pre_submit_snapshot(tab._execute_command)
+            block = classify_pydoll_page_block(snapshot)
+
+            assert snapshot.marker_visibility == expected
+            assert block is not None and (block.kind, block.trigger) == (
+                "protection",
+                "marker_code_8003",
+            )

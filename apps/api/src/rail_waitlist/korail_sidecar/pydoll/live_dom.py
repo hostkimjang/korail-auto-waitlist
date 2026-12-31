@@ -105,8 +105,9 @@ async def read_control_state(element: Any) -> PydollControlState:
 
         Production Pydoll elements carry ``_object_id`` and ``_execute_command``;
         test doubles without them fall back to the scripted read below. The DOM
-        path never sends a ``Runtime.*`` command and never enables the Runtime
-        domain, which is the signal KORAIL scores before the search POST.
+        path never sends a ``Runtime.*`` command or enables that domain before
+        submission. This preserves our command sequence; the provider's
+        server-side detection criteria are not established.
         """
 
         execute_command = getattr(element, "_execute_command", None)

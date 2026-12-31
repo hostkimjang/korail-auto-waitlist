@@ -4,7 +4,9 @@ import asyncio
 import logging
 import re
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from html import unescape
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -293,7 +295,12 @@ class FixtureSession:
         self,
         snapshot: PydollPageSnapshot,
         max_actions: int,
+        *,
+        complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot:
+        if complete and complete(snapshot):
+            self.events.append("watch_complete")
+            return snapshot
         self.events.append(f"expand:{max_actions}")
         if self.expanded_snapshot is None:
             return snapshot
@@ -483,6 +490,70 @@ class CaptureFixtureSession(FixtureSession):
         assert (origin, destination, captured_date) == ("서울", "부산", date(2026, 8, 3))
         self.capture_exported += 1
         return SimpleNamespace(captured_request_count=1)
+
+
+@pytest.mark.asyncio
+async def test_watch_query_checks_both_seats_and_does_not_install_partial_search() -> None:
+    session = CaptureFixtureSession(_fixture_snapshot())
+    client = PydollKorailBrowserClient(
+        page_url="http://127.0.0.1:8011/korail_browser_page.html",
+        timeout_seconds=3,
+        allow_test_loopback=True,
+        session_factory=FixtureSessionFactory(session),
+        station_identity_resolver=StaticStationResolver(),  # type: ignore[arg-type]
+    )
+    request = search_request().model_copy(update={"watch_targets": (("43", time(15, 45)),)})
+    result = await client.search(request)
+    assert [item.train_number for item in result.trains] == ["43"]
+    assert session.events.count("watch_complete") == 1
+    assert session.capture_started == session.capture_exported == 0
+    assert not any(event.startswith("expand:") for event in session.events)
+
+
+def test_watch_exact_kst_train_and_class_evidence_on_december_28() -> None:
+    request = BrowserSeatSearchRequest(
+        origin="대전",
+        destination="서울",
+        travel_date=date(2026, 12, 28),
+        departure_from=time(11),
+        departure_to=time(23, 59),
+        watch_targets=(("0206", time(11, 22)), ("256", time(11, 22))),
+    )
+    first = PydollTrainRow(
+        kind_text="KTX-산천 206",
+        train_number="206",
+        route_text="대전(11:22) → 서울(12:25) 소요시간: 1시간 3분",
+        seats=(
+            PydollSeatBox("입석 + 좌석", frozenset()),
+            PydollSeatBox("매진", frozenset({"sold_out"})),
+        ),
+    )
+    second = replace(first, kind_text="KTX-산천256", train_number="256")
+    delay = replace(
+        first, route_text=first.route_text + " 4분 지연 예상", full_text="4분 지연 예상"
+    )
+    other_time = replace(second, route_text="대전(12:22) → 서울(13:25)")
+    actor = pydoll_module.PydollReadOnlySearchActor
+    wrong_number = replace(second, kind_text="KTX-산천1256")
+    other_kind = replace(second, kind_text="ITX256")
+    partial = PydollPageSnapshot(
+        body_text="", rows=(first, delay, other_time, other_kind, wrong_number)
+    )
+    assert not actor._watch_targets_complete(partial, request)
+    observed = replace(partial, rows=(*partial.rows, second))
+    assert actor._watch_targets_complete(observed, request)
+    result = actor.read_result(observed, request)
+    assert [train.train_number for train in result.trains] == ["206", "256"]
+    assert result.trains[0].expected_delay_minutes == 4
+    assert all(t.standard == "standing_plus_seat" and t.first == "sold_out" for t in result.trains)
+    assert all(t.departure_at.date() == request.travel_date for t in result.trains)
+    for invalid in (
+        replace(delay, seats=first.seats[::-1]),
+        replace(delay, seats=first.seats[:1]),
+        replace(delay, route_text="부산(11:22) → 서울(12:25)"),
+    ):
+        with pytest.raises(BrowserSourceUnavailable):
+            actor.read_result(replace(observed, rows=(first, invalid, second)), request)
 
 
 class AnyRouteCaptureFixtureSession(FixtureSession):
@@ -1294,6 +1365,42 @@ async def test_enabled_control_uses_live_dom_state_instead_of_cached_attributes(
 
 
 @pytest.mark.asyncio
+async def test_schedule_readback_rejects_missing_accessibility_value_without_cached_fallback() -> (
+    None
+):
+    session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
+    commands: list[str] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        method = str(command["method"])
+        commands.append(method)
+        if method == "DOM.getDocument":
+            return {"result": {"root": {"nodeId": 1}}}
+        if method == "DOM.querySelectorAll":
+            return {"result": {"nodeIds": [2]}}
+        if method == "DOM.describeNode":
+            return {"result": {"node": {"nodeName": "INPUT", "backendNodeId": 3}}}
+        assert method == "Accessibility.getPartialAXTree"
+        return {"result": {"nodes": []}}
+
+    session._tab = SimpleNamespace(_execute_command=execute)
+    session._search_driver._applied_schedule = (date(2026, 8, 3), 12)
+    session._search_driver._evaluate_value = AsyncMock(return_value="2026-08-03(월) 12:00")
+
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await session.current_schedule()
+
+    assert raised.value.stage == "departure_current_date"
+    assert commands == [
+        "DOM.getDocument",
+        "DOM.querySelectorAll",
+        "DOM.describeNode",
+        "Accessibility.getPartialAXTree",
+    ]
+    session._search_driver._evaluate_value.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_unknown_aria_disabled_value_is_not_actionable() -> None:
     session = _PydollSession("https://www.korail.com/ticket/search/general", 1_000, True)
     control = DynamicControl(
@@ -1742,14 +1849,10 @@ async def test_pydoll_real_browser_keeps_selected_same_day_when_picker_omits_day
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_accepts_dialog_closed_apply_without_runtime_readback(
+async def test_pydoll_real_browser_rejects_property_only_date_mismatch_before_submit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Runtime-free contract: a picker apply is confirmed by dialog
-    # closure, not by reading the input property (which would require
-    # Runtime.evaluate before the POST). A property-only mismatch
-    # written by the page after apply is therefore not detectable; the
-    # search proceeds on the dialog-closed confirmation.
+    # The visible picker can close even when it writes a different service date.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -1759,18 +1862,155 @@ async def test_pydoll_real_browser_accepts_dialog_closed_apply_without_runtime_r
             timeout_seconds=2,
             allow_test_loopback=True,
         )
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 7, 31),
+                    departure_from=time(12),
+                    departure_to=time(18),
+                    passenger_count=1,
+                )
+            )
+
+    assert raised.value.stage == "departure_schedule_readback"
+
+
+@pytest.mark.asyncio
+async def test_pydoll_real_browser_reads_live_station_and_schedule_after_picker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        async with _PydollSession(
+            f"{base_url}/korail_browser_page.html?today=2026-08-02&scenario=all_hour_dom_click",
+            15_000,
+            True,
+        ) as session:
+            await session.open()
+            await session.choose_station("departure", "서울")
+            await session.choose_schedule(date(2026, 8, 3), 12)
+            await session._tab.execute_script(
+                "document.querySelector(\"input[name='txtGoStart']\").value = '대전';"
+                "document.querySelector('#startDate').value = '2026-08-04(화) 13:00';",
+                return_by_value=True,
+            )
+
+            assert await session.current_station("departure") == "대전"
+            assert await session.current_schedule() == (date(2026, 8, 4), 13)
+
+
+@pytest.mark.asyncio
+async def test_pydoll_real_browser_reads_unique_visible_passenger_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html"
+                "?today=2026-08-02&scenario=all_hour_dom_click&passenger=button"
+            ),
+            timeout_seconds=15,
+            allow_test_loopback=True,
+        )
         result = await client.search(
             BrowserSeatSearchRequest(
                 origin="서울",
                 destination="부산",
-                travel_date=date(2026, 7, 31),
+                travel_date=date(2026, 8, 3),
                 departure_from=time(12),
                 departure_to=time(18),
                 passenger_count=1,
             )
         )
 
-    assert result.trains
+    assert [train.train_number for train in result.trains] == ["9001"]
+
+
+@pytest.mark.asyncio
+async def test_pydoll_real_browser_rejects_ambiguous_visible_passenger_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html"
+                "?today=2026-08-02&scenario=all_hour_dom_click&passenger=ambiguous"
+            ),
+            timeout_seconds=15,
+            allow_test_loopback=True,
+        )
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 8, 3),
+                    departure_from=time(12),
+                    departure_to=time(18),
+                    passenger_count=1,
+                )
+            )
+
+    assert raised.value.stage == "passenger_readback"
+
+
+@pytest.mark.asyncio
+async def test_pydoll_real_browser_fails_closed_when_result_page_removes_search_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html"
+                "?today=2026-08-02&scenario=all_hour_dom_click&result_form=removed"
+            ),
+            timeout_seconds=15,
+            allow_test_loopback=True,
+        )
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 8, 3),
+                    departure_from=time(12),
+                    departure_to=time(18),
+                    passenger_count=1,
+                )
+            )
+
+    # The pre-submit AX check succeeded; the result page no longer exposes the
+    # controls, so the actor must not substitute the requested-value cache.
+    assert raised.value.stage == "departure_current_date"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", [False, True])
+async def test_pydoll_real_watch_expands_only_until_all_exact_trains_are_found(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, later: bool
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    targets = (("43", time(15, 45)),)
+    if later:
+        targets += (("49", time(17)),)
+    request = search_request().model_copy(update={"watch_targets": targets})
+    with serve_pydoll_fixture(monkeypatch) as base_url, caplog.at_level(logging.INFO):
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html?today=2026-07-30&scenario=more_results"
+            ),
+            timeout_seconds=15,
+            allow_test_loopback=True,
+        )
+        result = await client.search(request)
+
+    assert [t.train_number for t in result.trains] == [number for number, _ in targets]
+    assert f"event=watch_targets_observed actions={int(later)} " in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1875,6 +2115,64 @@ async def test_pydoll_real_browser_selects_exact_hour_from_full_dom_catalog(
 
 
 @pytest.mark.asyncio
+async def test_pydoll_real_browser_reads_span_disabled_past_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Past hours render as SPAN.disabled on the official picker. The hour
+    # window read must still see the active group so the driver can page
+    # forward instead of failing on an empty window.
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html?today=2026-08-02&scenario=span_disabled_past_hours"
+            ),
+            timeout_seconds=15,
+            allow_test_loopback=True,
+        )
+        result = await client.search(
+            BrowserSeatSearchRequest(
+                origin="서울",
+                destination="부산",
+                travel_date=date(2026, 8, 3),
+                departure_from=time(12),
+                departure_to=time(18),
+                passenger_count=1,
+            )
+        )
+
+    assert [train.train_number for train in result.trains] == ["9001"]
+
+
+@pytest.mark.asyncio
+async def test_pydoll_real_browser_moves_pointer_before_full_dom_hour_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("pydoll.browser")
+    with serve_pydoll_fixture(monkeypatch) as base_url:
+        client = PydollKorailBrowserClient(
+            page_url=(
+                f"{base_url}/korail_browser_page.html"
+                "?today=2026-08-02&scenario=all_hour_dom_hover_required"
+            ),
+            timeout_seconds=3,
+            allow_test_loopback=True,
+        )
+        result = await client.search(
+            BrowserSeatSearchRequest(
+                origin="서울",
+                destination="부산",
+                travel_date=date(2026, 8, 3),
+                departure_from=time(12),
+                departure_to=time(18),
+                passenger_count=1,
+            )
+        )
+
+    assert [train.train_number for train in result.trains] == ["9001"]
+
+
+@pytest.mark.asyncio
 async def test_pydoll_real_browser_rejects_ignored_full_dom_hour_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1904,12 +2202,10 @@ async def test_pydoll_real_browser_rejects_ignored_full_dom_hour_click(
 
 
 @pytest.mark.asyncio
-async def test_pydoll_real_browser_accepts_dialog_closed_apply_for_minute_mismatch(
+async def test_pydoll_real_browser_rejects_property_only_minute_mismatch_before_submit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Runtime-free contract: the minute-precision value the page writes
-    # into the input property after apply is not readable through the
-    # DOM domain, so confirmation rests on dialog closure alone.
+    # A selected hour is insufficient when the page applies a different minute.
     pytest.importorskip("pydoll.browser")
     with serve_pydoll_fixture(monkeypatch) as base_url:
         client = PydollKorailBrowserClient(
@@ -1920,18 +2216,19 @@ async def test_pydoll_real_browser_accepts_dialog_closed_apply_for_minute_mismat
             timeout_seconds=2,
             allow_test_loopback=True,
         )
-        result = await client.search(
-            BrowserSeatSearchRequest(
-                origin="서울",
-                destination="부산",
-                travel_date=date(2026, 8, 3),
-                departure_from=time(12),
-                departure_to=time(18),
-                passenger_count=1,
+        with pytest.raises(BrowserSourceUnavailable) as raised:
+            await client.search(
+                BrowserSeatSearchRequest(
+                    origin="서울",
+                    destination="부산",
+                    travel_date=date(2026, 8, 3),
+                    departure_from=time(12),
+                    departure_to=time(18),
+                    passenger_count=1,
+                )
             )
-        )
 
-    assert result.trains
+    assert raised.value.stage == "departure_schedule_readback"
 
 
 @pytest.mark.asyncio

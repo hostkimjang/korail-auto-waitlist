@@ -13,9 +13,14 @@ the script snapshot: ``hidden`` attributes and inline ``display`` /
 
 from __future__ import annotations
 
+import asyncio
+import math
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any
+from itertools import islice
+from re import Pattern
+from typing import Any, Literal
 
+from ..browser_protection import PROTECTION_MARKERS, protection_trigger_from_text
 from .page_contracts import PydollPageSnapshot, PydollSeatBox, PydollTrainRow
 
 __all__ = ("pre_submit_snapshot",)
@@ -23,6 +28,12 @@ __all__ = ("pre_submit_snapshot",)
 ExecuteCommand = Callable[[dict[str, Any]], Awaitable[Mapping[str, Any]]]
 
 _SKIPPED_TAGS = frozenset({"SCRIPT", "STYLE"})
+_MAX_MARKER_NODES = 2
+_MAX_MARKER_ANCESTORS = 16
+_MAX_MARKER_WALK_NODES = 4096
+_MAX_MARKER_WALK_DEPTH = 64
+_MARKER_STYLE_TIMEOUT_SECONDS = 0.5
+type MarkerVisibility = Literal["visible", "css_hidden", "unresolved"]
 
 
 def _attributes(node: Mapping[str, Any]) -> dict[str, str]:
@@ -80,6 +91,159 @@ def _collect_text(node: Mapping[str, Any], parts: list[str]) -> None:
         for child in children:
             if isinstance(child, Mapping):
                 _collect_text(child, parts)
+
+
+def _marker_element_paths(
+    body: Mapping[str, Any], pattern: Pattern[str]
+) -> list[tuple[Mapping[str, Any], ...]] | None:
+    """Find markers wholly inside text nodes; split/ambiguous markup stays unresolved."""
+
+    paths: list[tuple[Mapping[str, Any], ...]] = []
+    visited = 0
+    truncated = False
+
+    def visit(
+        node: Mapping[str, Any], ancestors: tuple[Mapping[str, Any], ...], depth: int
+    ) -> None:
+        nonlocal visited, truncated
+        if truncated:
+            return
+        visited += 1
+        if visited > _MAX_MARKER_WALK_NODES or depth > _MAX_MARKER_WALK_DEPTH:
+            truncated = True
+            return
+        if node.get("nodeType") == 3:
+            value = node.get("nodeValue")
+            if isinstance(value, str):
+                for _match in pattern.finditer(value):
+                    paths.append(ancestors)
+                    if len(paths) > _MAX_MARKER_NODES:
+                        truncated = True
+                        break
+            return
+        if node.get("nodeType") == 1:
+            if str(node.get("nodeName", "")).upper() in _SKIPPED_TAGS or _is_hidden(node):
+                return
+            ancestors = (node, *ancestors)
+        children = node.get("children")
+        if isinstance(children, list):
+            for child in children:
+                if isinstance(child, Mapping):
+                    visit(child, ancestors, depth + 1)
+
+    visit(body, (), 0)
+    return None if truncated else paths
+
+
+async def _style_result(execute_command: ExecuteCommand, node_id: int) -> dict[str, str]:
+    response = await execute_command(
+        {"method": "CSS.getComputedStyleForNode", "params": {"nodeId": node_id}}
+    )
+    result = response.get("result")
+    styles = result.get("computedStyle") if isinstance(result, Mapping) else None
+    if not isinstance(styles, list):
+        raise TypeError("missing computed style")
+    return {
+        item["name"]: item["value"]
+        for item in styles
+        if isinstance(item, Mapping)
+        and isinstance(item.get("name"), str)
+        and isinstance(item.get("value"), str)
+        and item["name"] in {"display", "visibility", "opacity"}
+    }
+
+
+async def _path_visibility(
+    execute_command: ExecuteCommand, path: tuple[Mapping[str, Any], ...]
+) -> MarkerVisibility:
+    if not path or len(path) > _MAX_MARKER_ANCESTORS:
+        return "unresolved"
+    unresolved = False
+    for depth, node in enumerate(path):
+        node_id = node.get("nodeId")
+        if type(node_id) is not int or node_id <= 0:
+            return "unresolved"
+        style = await _style_result(execute_command, node_id)
+        display = style.get("display", "").lower()
+        opacity_value = style.get("opacity", "")
+        try:
+            opacity = float(opacity_value)
+        except ValueError:
+            opacity = math.nan
+        if display == "none" or opacity == 0:
+            return "css_hidden"
+        if not display or not math.isfinite(opacity):
+            unresolved = True
+        if depth == 0:
+            visibility = style.get("visibility", "").lower()
+            if visibility in {"hidden", "collapse"}:
+                return "css_hidden"
+            if visibility != "visible":
+                unresolved = True
+    if unresolved:
+        return "unresolved"
+    leaf_id = path[0].get("nodeId")
+    response = await execute_command({"method": "DOM.getBoxModel", "params": {"nodeId": leaf_id}})
+    result = response.get("result")
+    model = result.get("model") if isinstance(result, Mapping) else None
+    quad = model.get("content") if isinstance(model, Mapping) else None
+    if not isinstance(quad, list) or len(quad) != 8:
+        return "unresolved"
+    try:
+        values = [float(value) for value in quad]
+    except (TypeError, ValueError):
+        return "unresolved"
+    if not all(math.isfinite(value) for value in values):
+        return "unresolved"
+    if max(values[::2]) <= min(values[::2]) or max(values[1::2]) <= min(values[1::2]):
+        return "unresolved"
+    return "visible"
+
+
+async def _marker_visibility(
+    execute_command: ExecuteCommand, body: Mapping[str, Any], body_text: str
+) -> MarkerVisibility:
+    trigger = protection_trigger_from_text(body_text)
+    if trigger is None:
+        return "unresolved"
+    pattern = next((pattern for name, pattern in PROTECTION_MARKERS if name == trigger), None)
+    if pattern is None:
+        return "unresolved"
+    try:
+        paths = _marker_element_paths(body, pattern)
+    except Exception:  # noqa: BLE001 -- malformed diagnostic trees do not change the verdict.
+        return "unresolved"
+    marker_count = len(tuple(islice(pattern.finditer(body_text), _MAX_MARKER_NODES + 1)))
+    if not paths or len(paths) != marker_count:
+        return "unresolved"
+    outcome: MarkerVisibility = "unresolved"
+    css_enable_attempted = False
+    try:
+        async with asyncio.timeout(_MARKER_STYLE_TIMEOUT_SECONDS):
+            css_enable_attempted = True
+            response = await execute_command({"method": "CSS.enable", "params": {}})
+            if isinstance(response.get("result"), Mapping):
+                outcomes: list[MarkerVisibility] = []
+                for path in paths:
+                    path_outcome = await _path_visibility(execute_command, path)
+                    outcomes.append(path_outcome)
+                    if path_outcome == "visible":
+                        break
+                if "visible" in outcomes:
+                    outcome = "visible"
+                elif all(item == "css_hidden" for item in outcomes):
+                    outcome = "css_hidden"
+    except Exception:  # noqa: BLE001 -- diagnostics never affect the original verdict.
+        outcome = "unresolved"
+    finally:
+        if css_enable_attempted:
+            try:
+                await asyncio.wait_for(
+                    execute_command({"method": "CSS.disable", "params": {}}), timeout=0.1
+                )
+            except Exception:  # noqa: BLE001 -- the original verdict is unchanged.
+                outcome = "unresolved"
+    return outcome
 
 
 def _find_first(node: Mapping[str, Any], node_name: str) -> Mapping[str, Any] | None:
@@ -183,8 +347,9 @@ def _parse_train_rows(root: Mapping[str, Any]) -> tuple[PydollTrainRow, ...]:
     rows: list[PydollTrainRow] = []
     for row in _find_visible_descendants(
         root,
-        lambda node: str(node.get("nodeName", "")).upper() == "LI"
-        and "tckList" in _class_tokens(node),
+        lambda node: (
+            str(node.get("nodeName", "")).upper() == "LI" and "tckList" in _class_tokens(node)
+        ),
     ):
         inner = (
             _find_visible_descendant(row, lambda node: "tck_inner" in _class_tokens(node)) or row
@@ -266,14 +431,21 @@ async def pre_submit_snapshot(
     parts: list[str] = []
     if body is not None:
         _collect_text(body, parts)
+    body_text = "\n".join(parts)
+    marker_visibility = (
+        await _marker_visibility(execute_command, body, body_text)
+        if body is not None and protection_trigger_from_text(body_text) is not None
+        else "unresolved"
+    )
     title_node = _find_first(root, "TITLE")
     title_parts: list[str] = []
     if title_node is not None:
         _collect_text(title_node, title_parts)
     return PydollPageSnapshot(
-        body_text="\n".join(parts),
+        body_text=body_text,
         rows=_parse_train_rows(root),
         url=await _current_url(execute_command),
         title=" ".join(title_parts),
         network_responses=network_responses,
+        marker_visibility=marker_visibility,
     )

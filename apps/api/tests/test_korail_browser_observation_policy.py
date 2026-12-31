@@ -14,7 +14,10 @@ from rail_waitlist.korail_sidecar.browser_contracts import (
     BrowserSeatSearchResult,
     BrowserTrainSnapshot,
 )
-from rail_waitlist.observations.contracts import SeatObservationRequest
+from rail_waitlist.observations.contracts import (
+    GroupedSeatObservationRequest,
+    SeatObservationRequest,
+)
 from rail_waitlist.provider_adapters import korail_browser_observation_policy as policy
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +28,39 @@ OWNER_MODULE = "rail_waitlist.provider_adapters.korail_browser_observation_polic
 OWNER_DEFINITIONS = {"build_observation_search_request", "project_observation_result"}
 EXPECTED_ALL = ("build_observation_search_request", "project_observation_result")
 KOREA = ZoneInfo("Asia/Seoul")
+
+
+def test_watch_batch_starts_at_earliest_requested_hour_and_shares_only_its_own_query() -> None:
+    rows = (
+        ("026", datetime(2026, 12, 30, 2, 13, tzinfo=UTC)),
+        ("206", datetime(2026, 12, 30, 11, 22, tzinfo=KOREA)),
+    )
+    searches = []
+    for number, departure in rows:
+        row = _request(train_number=number, departure_at=departure)
+        request = GroupedSeatObservationRequest(**row.model_dump(), departures=rows)
+        assert request.model_dump() == row.model_dump()
+        search = policy.build_observation_search_request(
+            request,
+            enabled=True,
+            origin="대전",
+            destination="서울",
+            select_departure_from=lambda _start, _end: time(0),
+        )
+        assert search is not None
+        assert search.departure_from == time(11)
+        assert search.travel_date == date(2026, 12, 30)
+        assert search.watch_targets == (("26", time(11, 13)), ("206", time(11, 22)))
+        assert BrowserSeatSearchRequest.model_validate_json(search.model_dump_json()) == search
+        timetable = search.model_copy(update={"watch_targets": ()})
+        assert "watch_targets" not in timetable.model_dump(mode="json")
+        assert search.cache_key() != timetable.cache_key()
+        assert (
+            search.cache_key()
+            != search.model_copy(update={"watch_targets": search.watch_targets[:1]}).cache_key()
+        )
+        searches.append(search)
+    assert searches[0].cache_key() == searches[1].cache_key()
 
 
 def _request(

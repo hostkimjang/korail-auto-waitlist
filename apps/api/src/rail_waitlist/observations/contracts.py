@@ -63,6 +63,12 @@ class SeatObservationRequest(ProviderContractModel):
         return self
 
 
+class GroupedSeatObservationRequest(SeatObservationRequest):
+    """Local watch batch. Never include sibling targets in a provider request body."""
+
+    departures: tuple[tuple[str, datetime], ...] = Field(min_length=1, exclude=True)
+
+
 class SeatObservationResult(ProviderContractModel):
     seat_class: SeatClass
     status: SeatObservationStatus

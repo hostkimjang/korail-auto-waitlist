@@ -10,8 +10,12 @@ from redis.exceptions import NoPermissionError
 
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     KEY,
+    LEGACY_KEY,
+    LEGACY_PROTECTION_ESCALATION_KEY,
     LOGIN_SUBMISSION_KEY,
     PROTECTION_ESCALATION_KEY,
+    QUERY_KEY,
+    QUERY_PROTECTION_ESCALATION_KEY,
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
     RedisProviderCooldown,
@@ -53,7 +57,7 @@ async def test_observed_login_sequence_only_grows_on_http_5xx_and_success_keeps_
     await hold.query_failed()
     await hold.authentication_succeeded()
     with pytest.raises(ProviderCooldownDeferred) as caught:
-        await hold.check()
+        await hold.check("query")
     assert caught.value.retry_after_seconds == 300
     now[0] += 300
     await hold.login_failed(503, "http_error")
@@ -119,6 +123,8 @@ class _RedisFixture:
 
     def __init__(self) -> None:
         self.now = 1_700_000_000
+        self._admissions: dict[str, dict[str, object]] = {}
+        self._escalations: dict[str, int] = {}
         self.deadline = 0
         self.reason = "provider_unavailable"
         self.count = 0
@@ -135,6 +141,8 @@ class _RedisFixture:
         assert command in {"EVAL", "DEL"}
         if command == "DEL":
             self.deleted_keys.update(str(argument) for argument in arguments)
+            self._admissions.clear()
+            self._escalations.clear()
             self.deadline = 0
             self.reason = "provider_unavailable"
             self.count = 0
@@ -154,18 +162,24 @@ class _RedisFixture:
             if self.submitted_at_ms is None:
                 return -1
             return max(0, int(self.now * 1000) - self.submitted_at_ms)
-        if key == PROTECTION_ESCALATION_KEY:
+        if key in {
+            PROTECTION_ESCALATION_KEY,
+            QUERY_PROTECTION_ESCALATION_KEY,
+            LEGACY_PROTECTION_ESCALATION_KEY,
+        }:
             assert len(rest) == 0 and "step" in script
             self.escalation_operations.append(operation)
             if self.failed:
                 raise ConnectionError("fixture transport unavailable")
             if operation == "bump":
-                self.protection_step = min(3, self.protection_step + 1)
+                self._escalations[key] = min(3, self._escalations.get(key, 0) + 1)
+                self.protection_step = self._escalations[key]
                 return self.protection_step
             assert operation == "reset"
+            self._escalations[key] = 0
             self.protection_step = 0
             return 0
-        assert key == KEY and len(rest) == 3
+        assert key in {KEY, QUERY_KEY, LEGACY_KEY} and len(rest) == 3
         seconds, minimum_count, reason = int(rest[0]), int(rest[1]), rest[2]
         assert "redis.call('TIME')" in script and "candidate > deadline" in script
         assert "redis.call('PEXPIRE', KEYS[1], 86400000)" in script
@@ -174,24 +188,32 @@ class _RedisFixture:
             raise ConnectionError("fixture transport unavailable")
         if self.row is not None:
             return self.row
+        state = self._admissions.setdefault(
+            key, {"deadline": 0, "reason": "provider_unavailable", "count": 0}
+        )
         if operation == "login":
-            self.count = min(3, max(self.count + 1, minimum_count))
-            seconds = (300, 600, 900)[self.count - 1]
+            state["count"] = min(3, max(int(state["count"]) + 1, minimum_count))
+            seconds = (300, 600, 900)[int(state["count"]) - 1]
         elif operation == "authenticated":
-            self.count = 0
+            state["count"] = 0
         elif operation == "merge":
-            self.count = max(self.count, minimum_count)
+            state["count"] = max(int(state["count"]), minimum_count)
         if operation in {"login", "query", "protection", "merge"}:
             candidate = self.now + seconds
-            if candidate > self.deadline:
-                self.deadline = candidate
-                self.reason = (
+            if candidate > int(state["deadline"]):
+                state["deadline"] = candidate
+                state["reason"] = (
                     "provider_access_restricted"
                     if operation == "protection"
                     else "provider_unavailable"
                 )
                 if operation == "merge":
-                    self.reason = reason
+                    state["reason"] = reason
+        self.deadline, self.reason, self.count = (
+            int(state["deadline"]),
+            str(state["reason"]),
+            int(state["count"]),
+        )
         return [self.reason, max(0, self.deadline - self.now), self.count]
 
     async def aclose(self):
@@ -208,7 +230,10 @@ async def test_new_redis_owner_reads_persisted_hold_and_login_sequence() -> None
     with pytest.raises(ProviderCooldownDeferred) as caught:
         await RedisProviderCooldown(redis).check()
     assert caught.value.retry_after_seconds == 600
-    assert redis.operations == ["login", "read", "login", "read"]
+    # Each read now also probes the legacy shared key (transition window).
+    # The first read probes the legacy shared key; the second read already
+    # sees the login hold and skips the legacy probe.
+    assert redis.operations == ["login", "read", "read", "login", "read"]
 
 
 async def test_redis_protection_hold_persists_the_escalated_interval() -> None:
@@ -384,7 +409,15 @@ async def test_redis_reset_account_gates_clears_all_three_gate_keys() -> None:
     await RedisProviderCooldown(redis).check()
     await RedisProviderCooldown(redis).admit_login_submission()
     assert redis.protection_step == 0
-    assert redis.deleted_keys == {KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY}
+    assert redis.deleted_keys == {
+        KEY,
+        QUERY_KEY,
+        LEGACY_KEY,
+        LOGIN_SUBMISSION_KEY,
+        PROTECTION_ESCALATION_KEY,
+        QUERY_PROTECTION_ESCALATION_KEY,
+        LEGACY_PROTECTION_ESCALATION_KEY,
+    }
 
 
 @pytest.mark.parametrize("seconds", [-1, 7201, True, 1800.0])
@@ -602,7 +635,15 @@ async def test_provider_gates_round_trip_under_the_deployed_acl_rule() -> None:
     assert redis.protection_step == 0
     await hold.protection_detected()
     await hold.reset_account_gates()
-    assert redis.deleted_keys == {KEY, LOGIN_SUBMISSION_KEY, PROTECTION_ESCALATION_KEY}
+    assert redis.deleted_keys == {
+        KEY,
+        QUERY_KEY,
+        LEGACY_KEY,
+        LOGIN_SUBMISSION_KEY,
+        PROTECTION_ESCALATION_KEY,
+        QUERY_PROTECTION_ESCALATION_KEY,
+        LEGACY_PROTECTION_ESCALATION_KEY,
+    }
 
 
 async def test_escalation_acl_denial_falls_back_to_the_local_ladder_and_is_logged(

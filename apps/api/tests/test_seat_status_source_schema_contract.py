@@ -31,6 +31,7 @@ def test_seat_status_source_has_one_canonical_schema_object() -> None:
         "state",
         "cause",
         "retry_after_seconds",
+        "cooldown_scope",
     ]
 
 
@@ -61,6 +62,7 @@ def test_seat_status_source_json_and_openapi_contract_are_preserved() -> None:
         {"type": "null"},
     ]
     assert properties["retry_after_seconds"]["default"] is None
+    assert properties["cooldown_scope"]["anyOf"][0]["enum"] == ["seat_query", "shared"]
 
     openapi = app.openapi()
     component = openapi["components"]["schemas"]["SeatStatusSourceStatus"]
@@ -113,6 +115,20 @@ def test_seat_status_source_preserves_ready_and_cooldown_wire_values(cause: str)
         {"provider": "mock", "source": "srt_live", "state": "ready"},
         {"provider": "srt", "source": "unknown", "state": "ready"},
         {"provider": "srt", "source": "srt_live", "state": "unknown"},
+        {
+            "provider": "korail",
+            "source": "korail_browser",
+            "state": "ready",
+            "cooldown_scope": "shared",
+        },
+        {
+            "provider": "srt",
+            "source": "srt_live",
+            "state": "cooldown",
+            "cause": "source_unavailable",
+            "retry_after_seconds": 1,
+            "cooldown_scope": "shared",
+        },
         {
             "provider": "srt",
             "source": "srt_live",

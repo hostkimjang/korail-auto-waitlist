@@ -179,6 +179,7 @@ def test_owner_has_exact_import_boundary_and_one_production_consumer() -> None:
         ("__future__", 0, "annotations", None),
         ("browser_contracts", 2, "BrowserProtectionDetected", None),
         ("browser_contracts", 2, "BrowserRateLimited", None),
+        ("browser_contracts", 2, "BrowserSourceUnavailable", None),
         ("browser_contracts", 2, "ProtectionTrigger", None),
         (
             "browser_protection",
@@ -187,6 +188,7 @@ def test_owner_has_exact_import_boundary_and_one_production_consumer() -> None:
             "BROWSER_GENERIC_PROTECTION_TRIGGERS",
         ),
         ("browser_protection", 2, "is_rate_limit_response", None),
+        ("browser_protection", 2, "has_unverified_provider_denial_notice", None),
         ("browser_protection", 2, "protection_trigger_from_http_response", None),
         ("browser_protection", 2, "protection_trigger_from_text", None),
         ("browser_service_availability", 2, "BrowserProviderUnavailable", None),

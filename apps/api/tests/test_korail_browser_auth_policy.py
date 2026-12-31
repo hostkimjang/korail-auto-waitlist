@@ -18,6 +18,7 @@ from rail_waitlist.provider_account_management.login_verification import (
     ProviderLoginVerificationOutcome,
 )
 from rail_waitlist.provider_adapters import korail_browser_auth_policy as policy
+from rail_waitlist.seat_status_cooldown import KORAIL_BROWSER_COOLDOWN_KEY, MemoryCooldownStore
 
 API_ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = API_ROOT / "src" / "rail_waitlist"
@@ -305,6 +306,53 @@ async def test_main_login_skips_transport_under_shared_query_hold(method) -> Non
     assert result.failure_kind == "provider_cooldown"
     assert result.retry_after_seconds == 300
     assert result.cooldown_reason == "provider_unavailable"
+    assert transport.calls == []
+
+
+async def test_automatic_login_respects_seat_pause_without_escalating_account() -> None:
+    now = 1000.0
+    transport = _LoginTransport()
+    admission = MemoryProviderCooldown(clock=lambda: now)
+    source = _source(transport, provider_cooldown=admission)
+    seat_hold = MemoryCooldownStore(lambda: now)
+    source._cooldown_store = seat_hold
+    await seat_hold.set(KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", 6000)
+    now += 2180
+
+    deferred = await source.prewarm_login(_credentials())
+
+    assert deferred.failure_kind == "provider_cooldown"
+    assert deferred.cooldown_reason == "provider_access_restricted"
+    assert deferred.retry_after_seconds == 3820
+    assert transport.calls == []
+    assert admission.remaining() == 0
+    assert admission._protection_step == 0
+    # Query protection is not a credential verdict or a common account hold.
+    assert (await source.verify_login(_credentials())).authenticated
+    now += 3820
+    assert (await source.prewarm_login(_credentials())).authenticated
+    assert [op for op, _ in transport.calls] == ["verify_login", "prewarm_login"]
+
+
+@pytest.mark.parametrize(
+    ("seat_seconds", "expected"), [(600, 21_600), (23_000, 23_000), (90_000, 86_400)]
+)
+async def test_automatic_login_honors_longest_hold_with_bounded_deferral(
+    seat_seconds: int, expected: int
+) -> None:
+    transport = _LoginTransport()
+    admission = MemoryProviderCooldown(clock=lambda: 100.0)
+    await admission.protection_detected()
+    source = _source(transport, provider_cooldown=admission)
+    source._cooldown_store = MemoryCooldownStore(lambda: 100.0)
+    await source._cooldown_store.set(
+        KORAIL_BROWSER_COOLDOWN_KEY, "provider_access_restricted", seat_seconds
+    )
+
+    deferred = await source.prewarm_login(_credentials())
+    assert deferred.failure_kind == "provider_cooldown"
+    assert deferred.retry_after_seconds == expected
+    assert admission.remaining() == 21_600
     assert transport.calls == []
 
 

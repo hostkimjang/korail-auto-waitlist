@@ -434,11 +434,7 @@ export function NewWaitPage({
               {!demo && (
                 <ServerSeatStatusPanel
                   summary={serverSeatStatusSummary}
-                  onRetry={(providerValues) => retrySeatStatusProviders(providerValues.flatMap(
-                    (provider): RailProvider[] => (
-                      provider === "KORAIL" || provider === "SRT" ? [provider] : []
-                    ),
-                  ))}
+                  onRetry={retrySeatStatusProviders}
                 />
               )}
             </div>

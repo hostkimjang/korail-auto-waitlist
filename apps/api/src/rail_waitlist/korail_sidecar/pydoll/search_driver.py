@@ -305,11 +305,9 @@ class PydollSearchDomDriver:
         self._protection_surface_selector = protection_surface_selector
         self._notice_report_sink = notice_report_sink
         self._refresh_network_responses = refresh_network_responses
-        # Applied-state cache: the DOM domain cannot read live JS input
-        # properties (``input.value`` set by picker JS never reaches the
-        # ``value`` attribute), so after a confirmed dialog application
-        # the driver records what it just applied instead of polling a
-        # stale attribute. Confirmations use dialog closure.
+        # Unit-test ports without a browser retain the prior applied-state
+        # fallback. Real Chrome reads the current input value from the
+        # accessibility tree; a requested value must never prove itself.
         self._applied_stations: dict[str, str] = {}
         self._applied_schedule: tuple[date, int] | None = None
 
@@ -342,6 +340,33 @@ class PydollSearchDomDriver:
     async def _pre_submit_snapshot_or_port(self) -> PydollPageSnapshot:
         return await self.pre_submit_snapshot()
 
+    async def _station_trigger(self, label: str) -> Any:
+        # The official form changed these controls from links to buttons. Keep
+        # the older link shape, but never choose among duplicate visible labels.
+        matches = [
+            control
+            for control in await self._port._visible_elements("button, a")
+            if " ".join(str(await control.text).split()) == label
+        ]
+        if len(matches) != 1:
+            raise BrowserSourceUnavailable("station_trigger")
+        return matches[0]
+
+    async def _date_trigger(self) -> Any:
+        # Match the official button and the earlier link by the same stable
+        # title. The control may mount after the initial form is ready.
+        deadline = self._monotonic() + self._timeout_seconds
+        while self._monotonic() < deadline:
+            matches = await self._port._visible_elements(
+                "button[title='출발일'], a[title='출발일']"
+            )
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                raise BrowserSourceUnavailable("departure_date_trigger_ambiguous")
+            await self._sleep(0.1)
+        raise BrowserSourceUnavailable("departure_date_trigger")
+
     async def choose_station(self, kind: str, station: str) -> None:
         # The public announcement can arrive after open() returned. Observe its
         # existing shape at this control boundary before dispatching a station click.
@@ -350,7 +375,7 @@ class PydollSearchDomDriver:
         snapshot = await self.dismiss_search_notice(snapshot, observe_current=True, pre_submit=True)
         _assert_pydoll_response_allowed(snapshot, "choose_station", event_logger=logger)
         station_triggers = {"departure": "출발역 선택", "arrival": "도착역 선택"}
-        trigger = await self._port._find_exact_visible("a", station_triggers[kind])
+        trigger = await self._station_trigger(station_triggers[kind])
         await trigger.click()
         dialog = await self._wait_for_station_dialog(station_triggers[kind])
         try:
@@ -374,11 +399,8 @@ class PydollSearchDomDriver:
     async def _wait_for_dialog_closed(self, marker: str, *, failure_stage: str) -> None:
         """Wait until no visible dialog carries ``marker`` in its text.
 
-        Dialog closure is the DOM-visible confirmation that a picker
-        application took effect. Reading the resulting input property
-        instead would require script evaluation, which the search path
-        avoids before the POST; the DOM domain only exposes the stale
-        ``value`` attribute for JS-set inputs.
+        Closure only confirms that the picker completed. The live input value
+        is checked separately through the accessibility tree before submit.
         """
         deadline = self._monotonic() + self._timeout_seconds
         while self._monotonic() < deadline:
@@ -471,7 +493,7 @@ class PydollSearchDomDriver:
                 if retried_after_notice:
                     raise BrowserSourceUnavailable("station_notice_action_limit")
                 retried_after_notice = True
-                trigger = await self._port._find_exact_visible("a", trigger_label)
+                trigger = await self._station_trigger(trigger_label)
                 await trigger.click()
             await self._sleep(0.1)
         raise BrowserSourceUnavailable("dialog")
@@ -480,7 +502,7 @@ class PydollSearchDomDriver:
         applied_date, applied_hour = await self._port.current_schedule()
         target_date_was_selected = applied_date == travel_date
         pre_picker_hour_matches = applied_hour == departure_hour
-        trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
+        trigger = await self._date_trigger()
         await trigger.click()
         dialog = await self._port._wait_for_dialog("날짜 선택")
         target_month = f"{travel_date.year}. {travel_date.month:02d}."
@@ -529,7 +551,11 @@ class PydollSearchDomDriver:
                     str(travel_date.day),
                     scope=target_slide,
                     failure_stage="departure_date_disabled",
-                    accepted_labels=(f"{travel_date.day}출발일", f"{travel_date.day} 출발일"),
+                    accepted_labels=(
+                        f"{travel_date.day}출발일",
+                        f"{travel_date.day} 출발일",
+                        f"{travel_date.day}오늘",
+                    ),
                 )
             except BrowserSourceUnavailable as error:
                 if error.stage != "departure_date_disabled":
@@ -550,6 +576,7 @@ class PydollSearchDomDriver:
                     str(travel_date.day),
                     f"{travel_date.day}출발일",
                     f"{travel_date.day} 출발일",
+                    f"{travel_date.day}오늘",
                 }
                 has_day_link = False
                 for link in day_links:
@@ -569,30 +596,26 @@ class PydollSearchDomDriver:
                 await self._wait_for_dialog_closed(
                     "날짜 선택", failure_stage="departure_schedule_readback"
                 )
-                # The date-only apply does not change the hour; do not assume
-                # the previous hour still matches (it cannot be read without
-                # script evaluation), so the hour phase always re-selects.
+                if self._has_live_cdp():
+                    await self._port._wait_for_schedule_date(travel_date)
+                # The date-only apply does not guarantee the previous hour;
+                # the hour phase always re-selects it.
                 pre_picker_hour_matches = False
-                trigger = await self._query("a[title='출발일']", timeout=self._timeout_seconds)
+                trigger = await self._date_trigger()
                 await trigger.click()
                 dialog = await self._port._wait_for_dialog("날짜 선택")
                 target_date_was_selected = True
 
         seen_signatures: set[tuple[object, ...]] = set()
         await self._port._wait_for_visible_elements(
-            ".slideWrap .slick-slide.slick-active a",
+            ".slideWrap .slick-slide.slick-active :is(a, span.disabled)",
             scope=dialog,
             failure_stage="departure_hour_controls",
         )
         for _ in range(24):
             candidates = await self._port._read_hour_candidates(
-                ".slideWrap .slick-slide.slick-active a",
+                ".slideWrap .slick-slide.slick-active :is(a, span.disabled)",
                 scope=dialog,
-            )
-            all_candidates = await self._port._read_hour_candidates(
-                ".slideWrap .slick-slide a",
-                scope=dialog,
-                visible_only=False,
             )
             current_window = self._port._current_hour_window(candidates)
             signature = self._port._hour_window_signature(current_window)
@@ -603,20 +626,11 @@ class PydollSearchDomDriver:
             active_targets = [
                 candidate for candidate in candidates if candidate.hour == departure_hour
             ]
-            all_targets = [
-                candidate for candidate in all_candidates if candidate.hour == departure_hour
-            ]
             current_targets = [
                 candidate for candidate in current_window if candidate.hour == departure_hour
             ]
             # React Slick retains the complete hour catalog outside the clipped
             # viewport. Validate it, but click only after the target is active.
-            if (
-                not active_targets
-                and self._port._is_exact_hour_catalog(all_candidates)
-                and (len(all_targets) != 1 or not self._port._is_soft_dom_hour(all_targets[0]))
-            ):
-                raise BrowserSourceUnavailable("departure_hour_disabled")
             if (
                 len(active_targets) == 1
                 and self._port._is_soft_adjacent_hour(
@@ -643,15 +657,13 @@ class PydollSearchDomDriver:
                 )
                 if already_selected:
                     break
-                if current_targets:
-                    raise BrowserSourceUnavailable("departure_hour_disabled")
                 current_hours = tuple(candidate.hour for candidate in current_window)
                 if departure_hour < min(current_hours):
                     direction = ".slick-prev"
                 elif departure_hour > max(current_hours):
                     direction = ".slick-next"
                 else:
-                    raise BrowserSourceUnavailable("departure_hour_navigate")
+                    raise BrowserSourceUnavailable("departure_hour_disabled")
                 arrow = await self._port._find_hour_navigation_control(direction, scope=dialog)
                 if arrow is not None:
                     await arrow.click()
@@ -692,23 +704,127 @@ class PydollSearchDomDriver:
         await apply_button.click()
         await self._wait_for_dialog_closed("날짜 선택", failure_stage="departure_schedule_readback")
         self._applied_schedule = (travel_date, departure_hour)
+        if self._has_live_cdp():
+            await self._port._wait_for_schedule(travel_date, departure_hour)
+
+    def _has_live_cdp(self) -> bool:
+        tab = getattr(self._port, "_tab", None)
+        return self._execute_command is not None and callable(
+            getattr(tab, "_execute_command", None)
+        )
+
+    async def _accessible_input_value(self, selector: str, stage: str) -> str:
+        """Read one live input value without evaluating page JavaScript.
+
+        The DOM domain exposes the initial ``value`` attribute, which can be
+        stale after picker JavaScript assigns ``input.value``. Chrome's AX
+        textbox value reflects the current property. Require the AX node to
+        identify the same unique DOM input, or fail closed.
+        """
+
+        execute_command = self._execute_command
+        if execute_command is None:
+            raise BrowserSourceUnavailable(stage)
+
+        async def send(method: str, params: dict[str, object]) -> Mapping[str, object]:
+            response = await execute_command({"method": method, "params": params})
+            if not isinstance(response, Mapping) or "error" in response:
+                raise ValueError("invalid CDP response")
+            result = response.get("result")
+            if not isinstance(result, Mapping):
+                raise ValueError("missing CDP result")
+            return result
+
+        try:
+            document = await send("DOM.getDocument", {"depth": 0, "pierce": True})
+            root = document.get("root")
+            if not isinstance(root, Mapping):
+                raise ValueError("missing DOM root")
+            root_id = root.get("nodeId")
+            if type(root_id) is not int or root_id <= 0:
+                raise ValueError("invalid DOM root")
+            selected = await send("DOM.querySelectorAll", {"nodeId": root_id, "selector": selector})
+            node_ids = selected.get("nodeIds")
+            if not isinstance(node_ids, list) or len(node_ids) != 1:
+                raise ValueError("input selector is not unique")
+            node_id = node_ids[0]
+            if type(node_id) is not int or node_id <= 0:
+                raise ValueError("invalid input node")
+            described = await send("DOM.describeNode", {"nodeId": node_id})
+            node = described.get("node")
+            if not isinstance(node, Mapping) or node.get("nodeName") != "INPUT":
+                raise ValueError("control is not an input")
+            backend_id = node.get("backendNodeId")
+            if type(backend_id) is not int or backend_id <= 0:
+                raise ValueError("invalid input backend ID")
+            tree = await send(
+                "Accessibility.getPartialAXTree", {"nodeId": node_id, "fetchRelatives": False}
+            )
+            ax_nodes = tree.get("nodes")
+            if not isinstance(ax_nodes, list):
+                raise ValueError("missing AX nodes")
+            matching = [
+                item
+                for item in ax_nodes
+                if isinstance(item, Mapping)
+                and item.get("backendDOMNodeId") == backend_id
+                and item.get("ignored") is False
+                and isinstance(item.get("role"), Mapping)
+                and item["role"].get("value") == "textbox"
+            ]
+            if len(matching) != 1:
+                raise ValueError("AX input is not unique")
+            value = matching[0].get("value")
+            if not isinstance(value, Mapping) or value.get("type") != "string":
+                raise ValueError("AX input has no string value")
+            text = value.get("value")
+            if not isinstance(text, str) or len(text) > 120:
+                raise ValueError("invalid AX input value")
+            return text
+        except Exception:
+            raise BrowserSourceUnavailable(stage) from None
 
     async def current_station(self, kind: str) -> str:
+        station_names = {"departure": "txtGoStart", "arrival": "txtGoEnd"}
+        selector = f"input[name='{station_names[kind]}']"
+        if self._has_live_cdp():
+            return (await self._accessible_input_value(selector, "station_readback")).strip()
         if kind in self._applied_stations:
             return self._applied_stations[kind]
-        station_names = {"departure": "txtGoStart", "arrival": "txtGoEnd"}
-        return str(await self._evaluate_value(f"input[name='{station_names[kind]}']")).strip()
+        return str(await self._evaluate_value(selector)).strip()
 
     async def current_schedule(self) -> tuple[date, int]:
-        if self._applied_schedule is not None:
+        if self._has_live_cdp():
+            value = (
+                await self._accessible_input_value("#startDate", "departure_current_date")
+            ).strip()
+        elif self._applied_schedule is not None:
             return self._applied_schedule
-        value = str(await self._evaluate_value("#startDate")).strip()
+        else:
+            value = str(await self._evaluate_value("#startDate")).strip()
         match = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\([^)]*\)\s+(\d{2}):00", value)
         if match is None:
             raise BrowserSourceUnavailable("departure_current_date")
-        return date.fromisoformat(match.group(1)), int(match.group(2))
+        try:
+            service_date = date.fromisoformat(match.group(1))
+            hour = int(match.group(2))
+            if hour > 23:
+                raise ValueError("invalid hour")
+        except ValueError:
+            raise BrowserSourceUnavailable("departure_current_date") from None
+        return service_date, hour
 
     async def current_passenger(self) -> str:
+        if self._has_live_cdp():
+            controls = await self._port._visible_elements("a.data.btn_pop, button.data.btn_pop")
+            if len(controls) == 1:
+                return " ".join(str(await controls[0].text).split())
+            if len(controls) > 1:
+                raise BrowserSourceUnavailable("passenger_readback")
+            value = await self._accessible_input_value(
+                "#passenger, #labelple", "passenger_readback"
+            )
+            return " ".join(value.split())
         value = await self._evaluate_text("a.data.btn_pop")
         if not value:
             value = str(await self._evaluate_value("#passenger, #labelple"))
@@ -916,6 +1032,8 @@ class PydollSearchDomDriver:
         self,
         snapshot: PydollPageSnapshot,
         max_actions: int,
+        *,
+        complete: Callable[[PydollPageSnapshot], bool] | None = None,
     ) -> PydollPageSnapshot:
         if max_actions > 0:
             snapshot = await self.dismiss_search_notice(snapshot, observe_current=True)
@@ -924,9 +1042,30 @@ class PydollSearchDomDriver:
             deduplicate_snapshot=self._deduplicate_snapshot,
             row_identity=self._train_row_identity,
         )
-        for action in range(max(0, max_actions)):
+        for action in range(max(0, max_actions) + 1):
             if self._snapshot_requires_expansion_stop(state.accumulated):
                 break
+            if (
+                complete is not None
+                and not _OFFICIAL_CONNECTION_WAIT.search(state.accumulated.body_text)
+                and complete(state.accumulated)
+            ):
+                logger.info(
+                    "KORAIL event=watch_targets_observed actions=%d rows=%d",
+                    action,
+                    len(state.accumulated.rows),
+                )
+                return state.accumulated
+            if action >= max_actions:
+                if max_actions <= 0:
+                    break
+                logger.warning(
+                    "KORAIL 결과 확장 횟수 상한에 도달했습니다 "
+                    "event=result_expansion_stopped reason=action_limit actions=%d rows=%d",
+                    max_actions,
+                    len(state.accumulated.rows),
+                )
+                raise BrowserSourceUnavailable("expand_results_incomplete")
             try:
                 more = await self._port._find_exact_visible("a", "더보기")
             except LookupError:
@@ -987,15 +1126,6 @@ class PydollSearchDomDriver:
                 if transition.stop_reason != "blocked":
                     raise BrowserSourceUnavailable("expand_results_incomplete")
                 break
-        else:
-            if max_actions > 0:
-                logger.warning(
-                    "KORAIL 결과 확장 횟수 상한에 도달했습니다 "
-                    "event=result_expansion_stopped reason=action_limit actions=%d rows=%d",
-                    max_actions,
-                    len(state.accumulated.rows),
-                )
-                raise BrowserSourceUnavailable("expand_results_incomplete")
         return state.accumulated
 
     async def _more_button_click_is_covered(self, more: Any) -> bool:

@@ -309,6 +309,13 @@ async function installLocalApi(page: Page): Promise<void> {
       await json(route, timetable(provider, url.searchParams));
       return;
     }
+    if (path.endsWith("/seat-status/status")) {
+      await json(route, [{
+        provider: "korail", source: "korail_browser", state: "cooldown",
+        cause: "provider_access_restricted", cooldown_scope: "shared", retry_after_seconds: 21_600,
+      }]);
+      return;
+    }
     if (path.endsWith("/seat-status/refresh") && request.method() === "POST") {
       state.refreshRequests += 1;
       const payload: unknown = request.postDataJSON();
@@ -482,12 +489,24 @@ test("KORAIL 공식 조회 제한 결과는 두 좌석을 미확인으로 유지
   const restricted = page.getByRole("article", { name: "KTX 001" });
   await expect(restricted.getByText("조회 제한", { exact: true })).toHaveCount(2);
   await expect(restricted.getByText(
-    "운영사가 현재 좌석 조회를 제한해 상태를 가져오지 못했습니다.",
+    "마지막 조회에서 좌석 상태를 확인하지 못했습니다.",
   )).toHaveCount(2);
   await expect(restricted.getByRole("button")).toHaveCount(0);
   await expect(page.getByText("공식 좌석 조회가 제한되었습니다", { exact: true })).toBeVisible();
   await expect(page.getByText(
-    "조회 대기 시간에는 서버가 운영사에 대한 재시도 간격을 점차 넓혀 나갑니다. 좌석은 미확인 상태로 유지되며 예매·대기 행동을 제공하지 않습니다.",
+    "시간표는 볼 수 있지만 좌석이 확인될 때까지 예매와 대기 등록은 할 수 없습니다.",
   )).toBeVisible();
+  await expect(page.getByText(/코레일 · 로그인·좌석 조회 공통 대기 · .* 종료 예상 \(한국 시간\)/)).toBeVisible();
+  const directLink = page.getByRole("link", { name: "코레일에서 직접 확인" });
+  await expect(directLink).toHaveAttribute("href", "https://www.korail.com/ticket/search/general");
+  await expect(directLink).toHaveAttribute("rel", "noopener noreferrer");
+  await directLink.focus();
+  await expect(directLink).toBeFocused();
+  for (const width of [320, 640]) {
+    await page.setViewportSize({ width, height: 720 });
+    expect((await directLink.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  expect(localApiState(page).refreshRequests).toBe(1);
   await expect(page.getByRole("button", { name: "서버에서 좌석 상태 다시 조회" })).toHaveCount(0);
 });

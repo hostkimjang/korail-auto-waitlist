@@ -203,7 +203,7 @@ class KorailBrowserSeatSource:
             return self._project_login_verification_failure("failed")
         try:
             if self._provider_cooldown is not None:
-                await self._provider_cooldown.check()
+                await self._provider_cooldown.check("login")
             request = self._build_login_verify_request(credentials)
             result = await self._transport.verify_login(request)
         except _client_owner.ProviderCooldownDeferred as error:
@@ -230,8 +230,7 @@ class KorailBrowserSeatSource:
         if not self.enabled:
             return self._project_login_verification_failure("failed")
         try:
-            if self._provider_cooldown is not None:
-                await self._provider_cooldown.check()
+            await self._query_runtime.check_prewarm(self._cooldown_store)
             request = self._build_login_verify_request(credentials)
         except _client_owner.ProviderCooldownDeferred as error:
             return self._project_login_verification_result(
@@ -269,7 +268,7 @@ class KorailBrowserSeatSource:
         target: ReservationConfirmationTarget,
     ) -> ReservationConfirmationResult:
         if self.enabled and self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         return await _confirmation_runtime.confirm_korail_sidecar_reservation(
             enabled=self.enabled,
             target=target,
@@ -353,7 +352,7 @@ class KorailBrowserSeatSource:
         if internal_request is None:
             return self._project_reservation_failure(observed_at)
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         try:
             result = await self._transport.reserve(internal_request)
         except _AdapterFailure as error:
@@ -385,7 +384,7 @@ class KorailBrowserSeatSource:
         if internal_request is None:
             return self._project_reservation_failure(observed_at)
         if self._provider_cooldown is not None:
-            await self._provider_cooldown.check()
+            await self._provider_cooldown.check("login")
         try:
             result = await self._transport.reserve_with_progress(internal_request, on_progress)
         except _AdapterFailure as error:
@@ -599,34 +598,23 @@ class KorailBrowserSeatSource:
 
     async def _load(
         self,
-        key: tuple[str, str, str, str, str, int],
+        key: _query_runtime_owner.QueryKey,
         request: BrowserSeatSearchRequest,
     ) -> BrowserSeatSearchResult:
-        try:
-            return await self._query_runtime.load(
-                key,
-                request,
-                provider_search=lambda: self._transport.search(request),
-                observe_cooldown=lambda error, failed_key: self._open_cooldown(
-                    error,
-                    failed_key,
-                ),
-                cooldown_store=lambda: self._cooldown_store,
-                monotonic=lambda: self._monotonic(),
-                cache_ttl_seconds=lambda: self.cache_ttl_seconds,
-            )
-        except _AdapterFailure as error:
-            if error.cooldown_scope == "provider":
-                # ``load`` writes the shared hold while still inside the provider gate.
-                # Surface the already-open hold directly so outer overlay/observe
-                # handlers do not add a query backoff or refresh the provider TTL.
-                raise _ProviderCooldown(error.reason) from None
-            raise
+        return await self._query_runtime.load(
+            key,
+            request,
+            provider_search=lambda: self._transport.search(request),
+            observe_cooldown=lambda error, failed_key: self._open_cooldown(error, failed_key),
+            cooldown_store=lambda: self._cooldown_store,
+            monotonic=lambda: self._monotonic(),
+            cache_ttl_seconds=lambda: self.cache_ttl_seconds,
+        )
 
     async def _open_cooldown(
         self,
         error: _AdapterFailure,
-        key: tuple[str, str, str, str, str, int],
+        key: _query_runtime_owner.QueryKey,
     ) -> None:
         await self._query_runtime.open_cooldown(
             error,

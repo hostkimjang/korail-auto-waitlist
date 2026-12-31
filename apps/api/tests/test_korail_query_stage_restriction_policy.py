@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
@@ -43,6 +44,7 @@ from rail_waitlist.korail_pydoll_contracts import (
     PydollSeatBox,
     PydollTrainRow,
 )
+from rail_waitlist.korail_sidecar import search_coordinator
 from rail_waitlist.korail_sidecar.provider_cooldown import (
     MemoryProviderCooldown,
     ProviderCooldownDeferred,
@@ -107,16 +109,16 @@ async def assert_no_shared_hold(hold: MemoryProviderCooldown) -> None:
     """조회 단계 제한이 공유 로그인 홀드를 열지 않았는지 검증한다."""
 
     try:
-        await hold.check()
+        await hold.check("login")
     except ProviderCooldownDeferred as error:
         pytest.fail(
             "조회 단계 제한이 로그인 홀드를 열었다: "
             f"{error.reason} retry_after={error.retry_after_seconds}s"
         )
-    assert hold.remaining() == 0
-    # 계정 로그인 실패 누적과 보호 에스컬레이션 사다리도 움직이면 안 된다.
+    assert hold.remaining("login") == 0
+    # 계정 로그인 실패 누적과 로그인 보호 에스컬레이션 사다리도 움직이면 안 된다.
     assert hold._login_failures == 0
-    assert hold._protection_step == 0
+    assert hold._protection_steps["login"] == 0
 
 
 async def test_query_stage_protection_does_not_open_shared_login_hold() -> None:
@@ -181,6 +183,113 @@ async def test_repeated_query_stage_restrictions_never_freeze_the_account() -> N
             await automation.search(request())
         assert client.calls == cycle + 1
         clock.now += float(expected_holds[cycle]) + 1.0
+
+
+async def test_pending_search_ignores_a_new_login_hold_and_uses_query_flow() -> None:
+    # 분리 후에는 로그인 제출이 열어도 대기 중인 열차 조회는 막히지 않는다.
+    started = asyncio.Event()
+    release = asyncio.Event()
+    hold = MemoryProviderCooldown()
+    client = FakeClient()
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold)
+
+    async def prewarm() -> bool:
+        started.set()
+        await release.wait()
+        await hold.protection_detected()
+        return False
+
+    async with asyncio.timeout(3):
+        login = asyncio.create_task(automation.run_prewarm(prewarm))
+        await started.wait()
+        query = asyncio.create_task(automation.search(request()))
+        while not automation._inflight:
+            await asyncio.sleep(0)
+        assert not query.done() and client.calls == 0
+        release.set()
+        assert not await login
+        assert await query == result()
+    assert client.calls == 1
+    assert automation._consecutive_protection_failures == 0
+
+
+async def test_long_search_defers_prewarm_without_spending_the_protection_ladder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(search_coordinator, "PREWARM_GATE_WAIT_SECONDS", 0.01)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    hold = MemoryProviderCooldown()
+    checks = 0
+
+    class SlowClient(FakeClient):
+        async def search(self, data: BrowserSeatSearchRequest) -> BrowserSeatSearchResult:
+            started.set()
+            await release.wait()
+            return await super().search(data)
+
+    async def prewarm() -> bool:
+        nonlocal checks
+        checks += 1
+        return True
+
+    client = SlowClient()
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold)
+    async with asyncio.timeout(3):
+        query = asyncio.create_task(automation.search(request()))
+        await started.wait()
+        with pytest.raises(ProviderCooldownDeferred) as postponed:
+            await automation.run_prewarm(prewarm)
+        assert postponed.value.reason == "provider_unavailable"
+        assert postponed.value.retry_after_seconds == 10
+        assert checks == 0 and not query.done()
+        release.set()
+        assert await query == result()
+        assert await automation.run_prewarm(prewarm)
+    assert checks == client.calls == 1
+    assert automation._consecutive_protection_failures == 0
+    await assert_no_shared_hold(hold)
+
+
+async def test_cancelled_or_failed_prewarm_releases_search_slot_without_faking_a_hold() -> None:
+    hold = MemoryProviderCooldown()
+    client = FakeClient()
+    automation = KorailBrowserAutomation(client, provider_cooldown=hold)
+    started = asyncio.Event()
+
+    async def suspended() -> bool:
+        started.set()
+        await asyncio.Event().wait()
+        return True
+
+    async def dispatched() -> bool:
+        raise TimeoutError("transport expired")
+
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(automation.run_prewarm(suspended))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(TimeoutError, match="transport expired"):
+            await automation.run_prewarm(dispatched)
+        assert await automation.search(request()) == result()
+    assert client.calls == 1
+    await assert_no_shared_hold(hold)
+
+
+async def test_sidecar_starts_a_fresh_streak_after_the_same_quiet_window_as_redis() -> None:
+    clock = _Clock()
+    client = FakeClient(failure=BrowserProtectionDetected("marker_code_8003", "wait_result"))
+    automation = KorailBrowserAutomation(client, monotonic=clock)
+    for when, expected in [(0, 60), (61, 120), (1261, 60)]:
+        clock.now = float(when)
+        with pytest.raises(BrowserProtectionDetected):
+            await automation.search(request())
+        with pytest.raises(ProviderCooldownDeferred) as blocked:
+            await automation.check_prewarm()
+        assert blocked.value.retry_after_seconds == expected
+    assert client.calls == 3
 
 
 async def test_query_success_resets_the_restriction_ramp() -> None:
@@ -249,18 +358,19 @@ async def test_query_stage_rate_limit_does_not_open_shared_login_hold() -> None:
     assert client.calls == 2
 
 
-async def test_login_hold_still_gates_queries_after_separation() -> None:
-    # 분리가 로그인 경로를 죽이지 않았다는 특성 테스트(수정 전·후 모두 통과).
+async def test_login_hold_does_not_gate_queries_after_separation() -> None:
+    # 분리 후에는 로그인 홀드가 열차 조회를 막지 않는다. 로그인 확인만 막는다.
     clock = _Clock()
     client = FakeClient()
     hold = MemoryProviderCooldown(clock=clock)
     automation = KorailBrowserAutomation(client, provider_cooldown=hold, monotonic=clock)
 
     await hold.login_failed(500, "http_error")
+    assert await automation.search(request()) == result()
+    assert client.calls == 1
     with pytest.raises(ProviderCooldownDeferred) as deferred:
-        await automation.search(request())
+        await hold.check("login")
     assert deferred.value.reason == "provider_unavailable"
-    assert client.calls == 0
 
 
 # ---------------------------------------------------------------------------

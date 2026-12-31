@@ -47,6 +47,9 @@ class PydollPageSnapshot:
     url: str = ""
     title: str = ""
     reservation_rows: tuple[str, ...] = ()
+    # Style/box evidence for a DOM protection marker. This is diagnostic only;
+    # it never changes the protection verdict or provider cooldown.
+    marker_visibility: Literal["visible", "css_hidden", "unresolved"] = "unresolved"
 
 
 @dataclass(frozen=True, slots=True)

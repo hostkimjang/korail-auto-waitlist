@@ -15,15 +15,15 @@
       <div class="station-block">
         <span>출발역</span>
         <input name="txtGoStart" aria-label="출발역" value="서울">
-        <a href="#" id="origin-trigger" aria-label="출발역 선택">출발역 선택</a>
+        <button type="button" id="origin-trigger" aria-label="출발역 선택">출발역 선택</button>
       </div>
       <div class="station-block">
         <span>도착역</span>
         <input name="txtGoEnd" aria-label="도착역" value="부산">
-        <a href="#" id="destination-trigger" aria-label="도착역 선택">도착역 선택</a>
+        <button type="button" id="destination-trigger" aria-label="도착역 선택">도착역 선택</button>
       </div>
       <span>출발일</span>
-      <a href="#" id="date-trigger" title="출발일">출발일 선택</a>
+      <button type="button" id="date-trigger" title="출발일">출발일 선택</button>
       <input id="startDate" aria-label="출발일" value="2026-07-30(목) 14:00" disabled>
       <span>인원</span>
       <a href="#" class="data btn_pop">총 1명</a>
@@ -132,6 +132,17 @@
       const query = new URLSearchParams(window.location.search);
       const scenario = query.get("scenario");
       const trackClick = query.has("track_click");
+      if (query.get("passenger") === "button") {
+        const oldPassenger = document.querySelector("a.data.btn_pop");
+        oldPassenger.hidden = true;
+        oldPassenger.textContent = "총 2명";
+        oldPassenger.insertAdjacentHTML("afterend", '<button type="button" class="data btn_pop">총 1명</button>');
+      }
+      if (query.get("passenger") === "ambiguous") {
+        document.querySelector("a.data.btn_pop").insertAdjacentHTML(
+          "afterend", '<button type="button" class="data btn_pop">총 1명</button>',
+        );
+      }
       if (scenario === "more_results") {
         document.querySelector("#day-3-cell").classList.remove("disabled");
         document.querySelector("#day-3").setAttribute("aria-disabled", "false");
@@ -319,8 +330,10 @@
       }
       if ([
         "all_hour_dom_click",
+        "all_hour_dom_hover_required",
         "all_hour_dom_click_ignored",
         "all_hour_dom_minute_mismatch",
+        "span_disabled_past_hours",
       ].includes(scenario)) {
         document.querySelector("#day-3-cell").classList.remove("disabled");
         document.querySelector("#day-3").setAttribute("aria-disabled", "false");
@@ -330,6 +343,11 @@
             const active = hour < 10 ? " slick-active" : "";
             const current = hour === 0 ? " slick-current" : "";
             const enabled = hour < 5 ? "false" : "true";
+            if (scenario === "span_disabled_past_hours" && hour < 5) {
+              return '<div class="slick-slide' + active + current + '"><li>'
+                + '<span class="disabled" aria-disabled="true">'
+                + String(hour).padStart(2, "0") + '시</span></li></div>';
+            }
             return `<div class="slick-slide${active}${current}"><li class="${hour === 0 ? "current" : ""}">`
               + `<a href="#" data-hour="${String(hour).padStart(2, "0")}" aria-disabled="${enabled}">`
               + `${String(hour).padStart(2, "0")}시</a></li></div>`;
@@ -362,10 +380,13 @@
           slides.forEach((slide, hour) => {
             slide.classList.toggle("slick-active", hour >= 5 && hour < 15);
             slide.classList.toggle("slick-current", hour === 5);
-            slide.querySelector("a").setAttribute(
-              "aria-disabled",
-              hour >= 5 && hour < 15 ? "false" : "true",
-            );
+            const leaf = slide.querySelector("a, span");
+            if (leaf) {
+              leaf.setAttribute(
+                "aria-disabled",
+                hour >= 5 && hour < 15 ? "false" : "true",
+              );
+            }
           });
         });
       }
@@ -422,6 +443,11 @@
         if (trackClick) {
           void fetch("/search-clicked", { method: "POST" });
         }
+        if (query.get("result_form") === "removed") {
+          for (const selector of ["#startDate", "a.data.btn_pop", "button.data.btn_pop"]) {
+            document.querySelector(selector)?.remove();
+          }
+        }
         history.pushState({}, "", "/ticket/search/list");
         window.setTimeout(() => {
           if (scenario === "protection") {
@@ -439,6 +465,7 @@
       }
       let selectedDate = null;
       let selectedHour = null;
+      let hoverReadyHour = null;
       const kstParts = Object.fromEntries(new Intl.DateTimeFormat("en", {
         timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
       }).formatToParts(new Date()).map((part) => [part.type, part.value]));
@@ -511,6 +538,12 @@
           showDateDialog();
         }
       });
+      dateDialog.addEventListener("mousemove", (event) => {
+        if (scenario !== "all_hour_dom_hover_required" || !event.isTrusted || event.buttons !== 0) {
+          return;
+        }
+        hoverReadyHour = event.target.closest("a[data-hour]");
+      });
       dateDialog.addEventListener("click", (event) => {
         const dateLink = event.target.closest("a[data-date]");
         if (dateLink) {
@@ -525,10 +558,11 @@
           event.preventDefault();
           if (
             scenario !== "all_hour_dom_click_ignored"
+            && (scenario !== "all_hour_dom_hover_required" || hoverReadyHour === hourLink)
             && (
               hourLink.getAttribute("aria-disabled") !== "true"
               || scenario === "soft_aria_hour_click"
-              || ["all_hour_dom_click", "all_hour_dom_minute_mismatch"].includes(scenario)
+              || ["all_hour_dom_click", "all_hour_dom_hover_required", "all_hour_dom_minute_mismatch", "span_disabled_past_hours"].includes(scenario)
             )
           ) {
             selectedHour = hourLink.dataset.hour;
@@ -561,8 +595,10 @@
             : [
                 "soft_aria_hour_click",
                 "all_hour_dom_click",
+                "all_hour_dom_hover_required",
                 "all_hour_dom_click_ignored",
                 "all_hour_dom_minute_mismatch",
+                "span_disabled_past_hours",
               ].includes(scenario)
               ? "00"
               : "14");

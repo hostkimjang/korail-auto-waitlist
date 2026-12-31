@@ -27,6 +27,7 @@ BROWSER_MODULE = "rail_waitlist.korail_pydoll_browser"
 OWNER_SYMBOLS = (
     "PydollScheduleCommitPort",
     "click_hour_and_confirm",
+    "move_pointer_to_hour_center",
     "wait_for_schedule",
     "wait_for_schedule_date",
 )
@@ -109,6 +110,264 @@ def _candidate(element: _Element) -> SearchHourCandidate:
     return SearchHourCandidate(element=element, hour=9, state=_state())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hit_backend_id,hit_parent_id", [(17, None), (23, 7)])
+async def test_hour_pointer_move_checks_center_hit_before_one_native_move(
+    hit_backend_id: int,
+    hit_parent_id: int | None,
+) -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        method = command["method"]
+        if method == "DOM.describeNode":
+            params = command["params"]
+            assert isinstance(params, dict)
+            if params.get("nodeId") == 11:
+                return {"result": {"node": {"backendNodeId": 23, "parentId": hit_parent_id}}}
+            if params.get("nodeId") == 7:
+                return {"result": {"node": {"backendNodeId": 17}}}
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if method == "DOM.getBoxModel":
+            return {"result": {"model": {"content": [100, 30, 140, 30, 140, 50, 100, 50]}}}
+        if method == "DOM.getNodeForLocation":
+            return {"result": {"nodeId": 11, "backendNodeId": hit_backend_id}}
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+    await owner.move_pointer_to_hour_center(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(3),
+        monotonic=_clock([0.0, 0.1, 0.2, 0.3, 0.4]),
+        sleep=AsyncMock(),
+    )
+
+    element.scroll_into_view.assert_awaited_once_with()
+    element.click.assert_not_awaited()
+    assert [command["method"] for command in commands].count("Input.dispatchMouseEvent") == 1
+    assert commands[-1] == {
+        "method": "Input.dispatchMouseEvent",
+        "params": {"type": "mouseMoved", "x": 120, "y": 40, "buttons": 0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_hour_pointer_hit_uses_same_truncated_half_pixel_as_pydoll_click() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        method = command["method"]
+        if method == "DOM.describeNode":
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if method == "DOM.getBoxModel":
+            return {
+                "result": {
+                    "model": {"content": [101.5, 31.5, 141.5, 31.5, 141.5, 51.5, 101.5, 51.5]}
+                }
+            }
+        if method == "DOM.getNodeForLocation":
+            params = command["params"]
+            assert isinstance(params, dict)
+            if (params["x"], params["y"]) == (121, 41):
+                return {"result": {"nodeId": 11, "backendNodeId": 17}}
+            return {"result": {"nodeId": 11, "backendNodeId": 23}}
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+
+    await owner.move_pointer_to_hour_center(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(3),
+        monotonic=_clock([0.0, 0.1, 0.2, 0.3, 0.4]),
+        sleep=AsyncMock(),
+    )
+
+    hit = next(command for command in commands if command["method"] == "DOM.getNodeForLocation")
+    assert hit["params"] == {"x": 121, "y": 41}
+    assert commands[-1] == {
+        "method": "Input.dispatchMouseEvent",
+        "params": {"type": "mouseMoved", "x": 121, "y": 41, "buttons": 0},
+    }
+    element.click.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hour_pointer_move_fails_closed_when_center_is_covered() -> None:
+    commands: list[str] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        method = str(command["method"])
+        commands.append(method)
+        if method == "DOM.describeNode":
+            params = command["params"]
+            assert isinstance(params, dict)
+            if params.get("nodeId") == 11:
+                return {"result": {"node": {"backendNodeId": 23, "parentId": 2}}}
+            if params.get("nodeId") == 2:
+                return {"result": {"node": {"backendNodeId": 2}}}
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if method == "DOM.getBoxModel":
+            return {"result": {"model": {"content": [100, 30, 140, 30, 140, 50, 100, 50]}}}
+        if method == "DOM.getNodeForLocation":
+            return {"result": {"nodeId": 11, "backendNodeId": 23}}
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await owner.move_pointer_to_hour_center(
+            port,
+            _candidate(element),
+            timeout_seconds=_timeout(3),
+            monotonic=_clock([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]),
+            sleep=AsyncMock(),
+        )
+
+    assert raised.value.stage == "departure_hour_navigate"
+    assert "Input.dispatchMouseEvent" not in commands
+    element.click.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_hour_pointer_move_waits_for_box_settle_before_hit_test() -> None:
+    commands: list[dict[str, object]] = []
+    quads = iter(
+        [
+            [100, 30, 140, 30, 140, 50, 100, 50],
+            [110, 30, 150, 30, 150, 50, 110, 50],
+            [110, 30, 150, 30, 150, 50, 110, 50],
+        ]
+    )
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        method = command["method"]
+        if method == "DOM.describeNode":
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if method == "DOM.getBoxModel":
+            return {"result": {"model": {"content": next(quads)}}}
+        if method == "DOM.getNodeForLocation":
+            return {"result": {"nodeId": 11, "backendNodeId": 17}}
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+    await owner.move_pointer_to_hour_center(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(3),
+        monotonic=_clock_sequence([0.0, 0.1, 0.2, 0.3, 0.4, 0.5]),
+        sleep=AsyncMock(),
+    )
+
+    box_calls = [c for c in commands if c["method"] == "DOM.getBoxModel"]
+    assert len(box_calls) == 3
+    hit = next(command for command in commands if command["method"] == "DOM.getNodeForLocation")
+    assert hit["params"] == {"x": 130, "y": 40}
+    assert commands[-1] == {
+        "method": "Input.dispatchMouseEvent",
+        "params": {"type": "mouseMoved", "x": 130, "y": 40, "buttons": 0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_hour_pointer_move_re_settles_when_settled_hit_is_a_neighbour() -> None:
+    commands: list[dict[str, object]] = []
+    quads = iter(
+        [
+            [100, 30, 140, 30, 140, 50, 100, 50],
+            [100, 30, 140, 30, 140, 50, 100, 50],
+            [300, 30, 340, 30, 340, 50, 300, 50],
+            [300, 30, 340, 30, 340, 50, 300, 50],
+            [300, 30, 340, 30, 340, 50, 300, 50],
+        ]
+    )
+    hit_backends = iter([23, 17])
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        method = command["method"]
+        if method == "DOM.describeNode":
+            params = command["params"]
+            assert isinstance(params, dict)
+            if params.get("nodeId") == 11:
+                return {"result": {"node": {"backendNodeId": 23, "parentId": 2}}}
+            if params.get("nodeId") == 2:
+                return {"result": {"node": {"backendNodeId": 2}}}
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if method == "DOM.getBoxModel":
+            return {"result": {"model": {"content": next(quads)}}}
+        if method == "DOM.getNodeForLocation":
+            return {"result": {"nodeId": 11, "backendNodeId": next(hit_backends)}}
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+    await owner.move_pointer_to_hour_center(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(3),
+        monotonic=_clock_sequence([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+        sleep=AsyncMock(),
+    )
+
+    element.scroll_into_view.assert_awaited()
+    assert element.scroll_into_view.await_count == 2
+    assert commands[-1] == {
+        "method": "Input.dispatchMouseEvent",
+        "params": {"type": "mouseMoved", "x": 320, "y": 40, "buttons": 0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_hour_pointer_move_fails_closed_when_box_never_settles() -> None:
+    commands: list[str] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(str(command["method"]))
+        if command["method"] == "DOM.describeNode":
+            return {"result": {"node": {"backendNodeId": 17}}}
+        if command["method"] == "DOM.getBoxModel":
+            return {
+                "result": {
+                    "model": {
+                        "content": [
+                            len(commands) * 10,
+                            30,
+                            len(commands) * 10 + 40,
+                            30,
+                            len(commands) * 10 + 40,
+                            50,
+                            len(commands) * 10,
+                            50,
+                        ]
+                    }
+                }
+            }
+        return {"result": {}}
+
+    element = SimpleNamespace(_object_id="hour", scroll_into_view=AsyncMock(), click=AsyncMock())
+    port = SimpleNamespace(_tab=SimpleNamespace(_execute_command=execute))
+    with pytest.raises(BrowserSourceUnavailable) as raised:
+        await owner.move_pointer_to_hour_center(
+            port,
+            _candidate(element),
+            timeout_seconds=_timeout(0.3),
+            monotonic=_clock_sequence([0.0, 0.1, 0.2, 0.3, 0.4]),
+            sleep=AsyncMock(),
+        )
+
+    assert raised.value.stage == "departure_hour_navigate"
+    assert "Input.dispatchMouseEvent" not in commands
+    assert "DOM.getNodeForLocation" not in commands
+
+
 def _clock(
     values: list[float],
     events: list[str] | None = None,
@@ -130,6 +389,11 @@ def _timeout(value: float, events: list[str] | None = None):  # type: ignore[no-
         return value
 
     return timeout_seconds
+
+
+def _clock_sequence(values: list[float]):  # type: ignore[no-untyped-def]
+    iterator = iter(values)
+    return lambda: next(iterator)
 
 
 def _resolved_import_from(path: Path, node: ast.ImportFrom) -> str:
@@ -220,7 +484,7 @@ def test_schedule_commit_owner_has_exact_surface_and_dependency_boundary() -> No
 
     assert definitions == set(OWNER_SYMBOLS)
     assert owner.__all__ == OWNER_SYMBOLS
-    assert direct_imports == set()
+    assert direct_imports == {("asyncio", None), ("math", None), ("time", None)}
     assert from_imports == {
         (0, "__future__", (("annotations", None),)),
         (0, "collections.abc", (("Awaitable", None), ("Callable", None))),
@@ -275,7 +539,17 @@ async def test_browser_preserves_hooks_pickles_surface_and_late_dependencies(
     ):
         hook = AsyncMock(return_value=result)
         monkeypatch.setattr(session, hook_name, hook)
+        move = AsyncMock()
+        if wrapper_name == "_click_hour_and_confirm":
+            monkeypatch.setattr(session, "_move_pointer_to_hour_center_commit", move)
         assert await getattr(session, wrapper_name)(*args) is result
+        if wrapper_name == "_click_hour_and_confirm":
+            assert hook.await_args.kwargs["prime"] is not None
+            await hook.await_args.kwargs["prime"]()
+            assert move.await_args.args == (session, args[0])
+            assert move.await_args.kwargs["timeout_seconds"]() == 1.0
+            assert move.await_args.kwargs["monotonic"] is monotonic
+            assert move.await_args.kwargs["sleep"] is sleep
         timeout_seconds = hook.await_args.kwargs["timeout_seconds"]
         assert timeout_seconds() == 1.0
         session.timeout_ms = 2_500
@@ -300,10 +574,14 @@ def test_schedule_commit_has_one_consumer_and_passive_import_orders() -> None:
     legacy_targets = tuple(f"{BROWSER_MODULE}._PydollSession.{name}" for name in HOOKS)
     legacy_forms = (
         f"from {BROWSER_MODULE} import _PydollSession\n_PydollSession._wait_for_schedule",
-        "from rail_waitlist import korail_pydoll_browser as legacy\n"
-        "legacy._PydollSession._wait_for_schedule_date",
-        f"import importlib\nlegacy = importlib.import_module('{BROWSER_MODULE}')\n"
-        "legacy._PydollSession._click_hour_and_confirm",
+        (
+            "from rail_waitlist import korail_pydoll_browser as legacy\n"
+            "legacy._PydollSession._wait_for_schedule_date"
+        ),
+        (
+            f"import importlib\nlegacy = importlib.import_module('{BROWSER_MODULE}')\n"
+            "legacy._PydollSession._click_hour_and_confirm"
+        ),
     )
     assert all(
         any(_module_references(source, probe_path, target) for target in legacy_targets)
@@ -506,3 +784,122 @@ async def test_click_hour_once_requires_exact_current_and_uses_one_second_cap() 
                 monotonic=_clock([0, 0.1]),
                 sleep=AsyncMock(),
             )
+
+
+@pytest.mark.asyncio
+async def test_click_hour_with_prime_dispatches_press_release_without_scrolling() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        return {"result": {}}
+
+    element = _Element()
+    port = _Port()
+    port.states = [_state("current")]
+    port._tab = SimpleNamespace(_execute_command=execute)
+
+    async def prime() -> tuple[int, int]:
+        return (120, 40)
+
+    assert await owner.click_hour_and_confirm(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(5),
+        monotonic=_clock([0.0, 0.1]),
+        sleep=AsyncMock(),
+        prime=prime,
+    )
+    assert element.clicks == 0
+    assert commands == [
+        {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+                "type": "mousePressed",
+                "x": 120,
+                "y": 40,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 1,
+            },
+        },
+        {
+            "method": "Input.dispatchMouseEvent",
+            "params": {
+                "type": "mouseReleased",
+                "x": 120,
+                "y": 40,
+                "button": "left",
+                "buttons": 0,
+                "clickCount": 1,
+            },
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_click_hour_reprimes_when_marker_never_appears() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        return {"result": {}}
+
+    element = _Element()
+    port = _Port()
+    port.states = [_state("selected"), _state("current")]
+    port._tab = SimpleNamespace(_execute_command=execute)
+    primes: list[int] = []
+
+    async def prime() -> tuple[int, int]:
+        primes.append(1)
+        return (120, 40)
+
+    assert await owner.click_hour_and_confirm(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(5),
+        monotonic=_clock([0.0, 0.1, 1.01, 1.02, 1.03]),
+        sleep=AsyncMock(),
+        prime=prime,
+    )
+    assert len(primes) == 2
+    assert [command["params"]["type"] for command in commands] == [
+        "mousePressed",
+        "mouseReleased",
+        "mousePressed",
+        "mouseReleased",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_click_hour_reprimes_when_prime_returns_none() -> None:
+    commands: list[dict[str, object]] = []
+
+    async def execute(command: dict[str, object]) -> dict[str, object]:
+        commands.append(command)
+        return {"result": {}}
+
+    element = _Element()
+    port = _Port()
+    port.states = [_state("current")]
+    port._tab = SimpleNamespace(_execute_command=execute)
+    calls: list[int] = []
+
+    async def prime() -> tuple[int, int] | None:
+        calls.append(1)
+        return None if len(calls) == 1 else (120, 40)
+
+    assert await owner.click_hour_and_confirm(
+        port,
+        _candidate(element),
+        timeout_seconds=_timeout(5),
+        monotonic=_clock([0.0, 0.1]),
+        sleep=AsyncMock(),
+        prime=prime,
+    )
+    assert len(calls) == 2
+    assert [command["params"]["type"] for command in commands] == [
+        "mousePressed",
+        "mouseReleased",
+    ]

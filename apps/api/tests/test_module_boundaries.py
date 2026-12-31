@@ -11452,6 +11452,8 @@ def test_korail_browser_contract_owner_has_exact_definitions_and_imports() -> No
         "ProtectionTrigger",
         "LocalReadRejection",
         "SOURCE_NAME",
+        "WatchTargets",
+        "SearchKey",
     }
 
 
@@ -11493,6 +11495,7 @@ def test_korail_browser_protection_owner_has_exact_definitions_and_imports() -> 
     }
     assert classes == set()
     assert functions == {
+        "has_unverified_provider_denial_notice",
         "is_rate_limit_response",
         "normalize_replay_protection_trigger",
         "protection_trigger_from_http_response",
@@ -11503,6 +11506,7 @@ def test_korail_browser_protection_owner_has_exact_definitions_and_imports() -> 
         "GENERIC_PROTECTION_TRIGGERS",
         "PROTECTION_MARKERS",
         "RATE_LIMIT_RESOURCE_TYPES",
+        "UNVERIFIED_PROVIDER_DENIAL_NOTICE",
         "REPLAY_PROTECTION_MARKERS",
         "REPLAY_PROTECTION_TRIGGER_ALIASES",
     }
@@ -11611,6 +11615,7 @@ def test_production_uses_canonical_korail_browser_contract_and_protection_owners
         "rail_waitlist/korail_sidecar/http_replay.py",
         "rail_waitlist/korail_pydoll_browser.py",
         "rail_waitlist/korail_sidecar/pydoll/confirmation_reader.py",
+        "rail_waitlist/korail_sidecar/pydoll/dom_snapshot.py",
         "rail_waitlist/korail_sidecar/pydoll/http_replay.py",
         "rail_waitlist/korail_sidecar/pydoll/reservation_driver.py",
         "rail_waitlist/korail_sidecar/pydoll/search_driver.py",

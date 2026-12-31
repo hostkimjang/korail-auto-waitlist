@@ -192,6 +192,7 @@ class PydollReadOnlySearchActor:
         session_reuse_max_searches: int,
         station_identity_resolver: KorailStationIdentityResolver | None,
         monotonic: Callable[[], float],
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         cleanup: Cleanup,
         response_safety_guard: ResponseSafetyGuard,
         http_replay_client_factory: KorailHttpReplayClientFactory,
@@ -209,6 +210,7 @@ class PydollReadOnlySearchActor:
         self._session_reuse_max_searches = session_reuse_max_searches
         self._station_identity_resolver = station_identity_resolver
         self._monotonic = monotonic
+        self._sleep = sleep
         self._cleanup = cleanup
         self._response_safety_guard = response_safety_guard
         self._event_logger = event_logger
@@ -310,6 +312,10 @@ class PydollReadOnlySearchActor:
                         # tab that actually navigates.
                         self._response_safety_guard(await session.navigate_fresh(direct_url), stage)
                         await session.capture_dynapath_install(include_env=False)
+                        # The lookup already started during navigation, but the
+                        # marker may still be rendering. Give the first poll a
+                        # chance to see it instead of returning a stale snapshot.
+                        await self._sleep(0.5)
                     stage = "wait_result"
                     snapshot = await session.wait_for_result()
                     self._response_safety_guard(snapshot, stage)

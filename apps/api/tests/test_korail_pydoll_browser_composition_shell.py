@@ -65,6 +65,8 @@ METHOD_INVENTORIES = {
         "begin_http_replay_capture",
         "export_http_replay_plan",
         "submit_once",
+        "dynapath_asset_window",
+        "capture_dynapath_install",
         "wait_for_result",
         "dismiss_search_notice",
         "expand_results",
@@ -158,6 +160,8 @@ METHOD_INVENTORIES = {
         "begin_http_replay_capture",
         "export_http_replay_plan",
         "submit_once",
+        "dynapath_asset_window",
+        "capture_dynapath_install",
         "wait_for_result",
         "dismiss_search_notice",
         "expand_results",
@@ -434,9 +438,16 @@ def test_browser_shell_has_exact_local_definitions_assignments_and_surface() -> 
     # wait_result drain extraction (card t_53a227a0) adds 4 lines, raising
     # the measured shell size from 1645 to 1677 lines. The DOM-only
     # direct_navigation snapshot (card t_507a22e8) adds 3 comment lines,
-    # raising it to 1680 lines.
-    assert len(source.splitlines()) <= 1_680
-    assert len({name for name in vars(browser) if not name.startswith("_")}) == 84
+    # raising it to 1680 lines. The search-path DynaPath evidence seams
+    # (dynapath_asset_window + capture_dynapath_install, logic in
+    # dynpath_install_forensics) add 23 lines plus the 4-line direct import
+    # block and the 4-line PydollBrowserSession protocol extension, raising
+    # it to 1711.
+    assert len(source.splitlines()) <= 1_711
+    # +3 contextlib, DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS, capture_dynapath_install_forensics:
+    # the search-path evidence seam imports them directly (logic stays in
+    # dynpath_install_forensics).
+    assert len({name for name in vars(browser) if not name.startswith("_")}) == 87
     private_names = {
         name for name in vars(browser) if name.startswith("_") and not name.startswith("__")
     }

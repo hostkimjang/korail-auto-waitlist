@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import re
@@ -86,6 +87,10 @@ from .korail_sidecar.pydoll.chromium_lifecycle import (
 from .korail_sidecar.pydoll.confirmation_reader import (
     _parse_korail_payment_deadline,
     read_korail_same_session_confirmation,
+)
+from .korail_sidecar.pydoll.dynpath_install_forensics import (
+    DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
+    capture_dynpath_install_forensics,
 )
 from .korail_sidecar.pydoll.http_replay import DEFAULT_HTTP_REPLAY_ROUTE_CACHE_SIZE
 from .korail_sidecar.pydoll.login_driver import (
@@ -242,6 +247,10 @@ class PydollBrowserSession(Protocol):
     ) -> KorailHttpReplayPlan: ...
 
     async def submit_once(self) -> None: ...
+
+    def dynapath_asset_window(self) -> contextlib.AbstractAsyncContextManager[object]: ...
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None: ...
 
     async def wait_for_result(self) -> PydollPageSnapshot: ...
 
@@ -1264,6 +1273,28 @@ class _PydollSession:
     async def submit_once(self) -> None:
         self._search_entry_path = "ui_panel"
         await self._search_driver.submit_once()
+
+    def dynapath_asset_window(self) -> contextlib.AbstractAsyncContextManager[object]:
+        """Evidence-only dyna asset journal around one search navigation."""
+
+        return self._observe_dynpath_asset_journal(self._tab, event_logger=logger)
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        """Log the DynaPath install state of the current search document.
+
+        Evidence only: never gates the lookup. On the UI path this runs just
+        before the submit click (install plus page environment, matching the
+        login capture); on the direct-navigation path the lookup has already
+        started, so the install state alone is read (no environment chain).
+        """
+
+        await capture_dynpath_install_forensics(
+            lambda command: self._tab._execute_command(command),
+            event_logger=logger,
+            timeout_seconds=min(2.0, self._timeout_seconds),
+            env_timeout_seconds=DYNAPATH_ENV_PROBE_TIMEOUT_SECONDS,
+            include_env=include_env,
+        )
 
     async def wait_for_result(self) -> PydollPageSnapshot:
         return await self._search_driver.wait_for_result(entry_path=self._search_entry_path)

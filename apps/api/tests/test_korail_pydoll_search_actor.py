@@ -73,7 +73,8 @@ class _ReadOnlySession:
         raise AssertionError("direct navigation is not expected")
 
     async def navigate_fresh(self, _url: str) -> PydollPageSnapshot:
-        raise AssertionError("direct navigation is not expected")
+        self.events.append("navigate_fresh")
+        return self.snapshot
 
     async def choose_station(self, kind: str, station: str) -> None:
         self.events.append(f"station:{kind}:{station}")
@@ -94,6 +95,14 @@ class _ReadOnlySession:
 
     def reset_search_state(self) -> None:
         return None
+
+    def dynapath_asset_window(self):
+        import contextlib
+
+        return contextlib.nullcontext(None)
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        self.events.append(f"dynapath_probe:{include_env}")
 
     async def begin_http_replay_capture(self) -> None:
         raise AssertionError("reuse is disabled")
@@ -234,6 +243,7 @@ async def test_search_actor_uses_only_the_read_only_session_protocol() -> None:
         "station:departure:서울",
         "station:arrival:부산",
         "schedule:2026-08-03:14",
+        "dynapath_probe:True",
         "submit",
         "wait",
         "expand",
@@ -492,3 +502,49 @@ def test_read_result_rejects_unparseable_route_heading() -> None:
     # fail-closed: 알 수 없는 머리글 형식은 조용히 건너뛰지 않고 오류로 올려야 한다.
     with pytest.raises(BrowserSourceUnavailable):
         PydollReadOnlySearchActor.read_result(_route_snapshot("서울 부산"), _request())
+
+
+class _FakeResolver:
+    async def resolve_pair(self, origin: str, destination: str):
+        from rail_waitlist.provider_adapters.korail_search_bootstrap import (
+            KorailStationIdentity,
+        )
+
+        return (
+            KorailStationIdentity("0001", origin),
+            KorailStationIdentity("0020", destination),
+        )
+
+
+@pytest.mark.asyncio
+async def test_direct_navigation_search_captures_dynapath_evidence_around_navigation() -> None:
+    session = _ReadOnlySession(_snapshot())
+    actor = PydollReadOnlySearchActor(
+        page_url="https://www.korail.com/ticket/search/general",
+        timeout_ms=1_000,
+        headless=True,
+        session_factory=lambda *_: _SessionContext(session),
+        session_reuse_ttl_seconds=0,
+        session_reuse_max_searches=1,
+        station_identity_resolver=_FakeResolver(),
+        monotonic=lambda: 0,
+        cleanup=_cleanup,
+        response_safety_guard=lambda _snapshot, _stage: None,
+        http_replay_client_factory=lambda *_args, **_kwargs: object(),
+        http_replay_route_cache_size=4,
+        event_logger=logging.getLogger(__name__),
+    )
+
+    result = await actor.search(_request())
+
+    assert [train.train_number for train in result.trains] == ["43"]
+    # The install probe runs after the navigation (the lookup already started),
+    # install-only, and no UI form steps are taken on this path.
+    assert session.events == [
+        "enter",
+        "navigate_fresh",
+        "dynapath_probe:False",
+        "wait",
+        "expand",
+        "exit",
+    ]

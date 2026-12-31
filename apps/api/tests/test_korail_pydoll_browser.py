@@ -267,6 +267,14 @@ class FixtureSession:
     def reset_search_state(self) -> None:
         self._submitted = False
 
+    def dynapath_asset_window(self):
+        import contextlib
+
+        return contextlib.nullcontext(None)
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None:
+        self.events.append(f"dynapath_probe:{include_env}")
+
     async def submit_once(self) -> None:
         if self._submitted:
             raise AssertionError("duplicate submit")
@@ -602,6 +610,7 @@ async def test_pydoll_client_reads_fixture_once_and_keeps_strict_ktx_seats() -> 
         "station:departure:서울",
         "station:arrival:부산",
         "schedule:2026-08-03:14",
+        "dynapath_probe:True",
         "submit",
         "wait",
         "expand:19",

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import sys
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from datetime import time as clock_time
@@ -133,6 +134,13 @@ class KorailPydollReadOnlySearchSession(Protocol):
         snapshot: PydollPageSnapshot,
         max_actions: int,
     ) -> PydollPageSnapshot: ...
+
+    # Evidence-only DynaPath capture (same closed shapes as the login path).
+    # Both default to inert no-ops so older fakes and fixtures keep working;
+    # the production session wires them to the real CDP seams.
+    def dynapath_asset_window(self) -> AbstractAsyncContextManager[object]: ...
+
+    async def capture_dynapath_install(self, *, include_env: bool) -> None: ...
 
 
 class KorailPydollReadOnlySearchSessionContext(Protocol):
@@ -273,7 +281,8 @@ class PydollReadOnlySearchActor:
                         session.reset_search_state()
                     if direct_url is None:
                         stage = "load_page"
-                        self._response_safety_guard(await session.open(), stage)
+                        async with session.dynapath_asset_window():
+                            self._response_safety_guard(await session.open(), stage)
                         stage = "choose_origin"
                         await session.choose_station("departure", request.origin)
                         stage = "choose_destination"
@@ -288,6 +297,7 @@ class PydollReadOnlySearchActor:
                         capture_started = await self._http_replay_manager.begin_capture(session)
                         stage = "submit_search"
                         await self.check_admission()
+                        await session.capture_dynapath_install(include_env=True)
                         await session.submit_once()
                     else:
                         # Navigation itself starts the one official business lookup.
@@ -295,7 +305,11 @@ class PydollReadOnlySearchActor:
                         capture_started = await self._http_replay_manager.begin_capture(session)
                         stage = "direct_navigation"
                         await self.check_admission()
-                        self._response_safety_guard(await session.navigate_fresh(direct_url), stage)
+                        async with session.dynapath_asset_window():
+                            self._response_safety_guard(
+                                await session.navigate_fresh(direct_url), stage
+                            )
+                        await session.capture_dynapath_install(include_env=False)
                     stage = "wait_result"
                     snapshot = await session.wait_for_result()
                     self._response_safety_guard(snapshot, stage)

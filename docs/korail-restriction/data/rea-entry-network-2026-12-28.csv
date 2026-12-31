@@ -1,0 +1,119 @@
+mode,sequence,seconds,kind,method,http_status,resource_type,normalized_url,header_names
+headless,1,0.0,request,GET,,document,www.korail.com/ticket/search/general,accept-language sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests user-agent
+headless,3,0.12,request,GET,,script,www.korail.com/botmanager/botmanager-prod-config.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,4,0.12,request,GET,,script,www.korail.com/botmanager/agents/client/javascript/botmanager-browser-agent.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,5,0.121,request,GET,,script,cdn.korail.com/dyna/dp.helper.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,6,0.121,request,GET,,script,www.korail.com/dynaPath.do,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,7,0.121,request,GET,,image,cdn.korail.com/public/loading.gif,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,8,0.121,request,GET,,script,cdn.korail.com/public/js/common/jquery-3.7.1.min.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,9,0.121,request,GET,,script,static.nid.naver.com/js/naverLogin_implicit-1.0.3.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,10,0.121,request,GET,,script,static.nid.naver.com/js/naveridlogin_js_sdk_2.0.2.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,11,0.121,request,GET,,script,cdn.korail.com/public/netfunnel-statics/agents/client/javascript/netfunnel-javascript-agent.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,12,0.122,request,GET,,script,cdn.korail.com/public/netfunnel-statics/netfunnel_skin.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,13,0.122,request,GET,,script,cert.mobile-ok.com/resources/js/index.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,14,0.122,request,GET,,script,cdn.korail.com/oacx/esign/oacx-vendor.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,15,0.122,request,GET,,script,cdn.korail.com/oacx/esign/oacx-ux.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,16,0.122,request,GET,,script,cdn.korail.com/bundle/bundle.3b0409a9a9faa6c2bb6b.js?v,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,24,0.199,request,GET,,fetch,www.korail.com/bm-collect/detect?agentTag&atn&devTool&domainName&hreferrer&loginId&pageUrl&queryString&scr&sessionId&tenantId&userBehavior,accept accept-language content-type referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,39,0.331,request,GET,,xhr,cdn.korail.com/dyna/{token}.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,52,0.508,request,GET,,script,cert.mobile-ok.com/resources/js/client_process.js?{key},accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,62,0.772,request,GET,,script,www.korail.com/bundle/PageTicketInquire.bundle.278ddd6e516516291222.js?v,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,63,0.772,request,GET,,image,www.korail.com/src/assets/common/img/ticketlogo.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,64,0.772,request,GET,,image,www.korail.com/src/assets/common/img/ticketlogo2.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,65,0.772,request,GET,,image,www.korail.com/src/assets/common/img/m_logo.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,66,0.772,request,GET,,image,www.korail.com/public/loading.gif,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,67,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_youtube.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,68,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_facebook.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,69,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_insta.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,70,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_blog.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,71,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_twitter.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,72,0.773,request,GET,,image,www.korail.com/src/assets/common/img/footer_isms.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,73,0.783,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_global.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,74,0.783,request,GET,,image,www.korail.com/src/assets/common/img/arrow.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,75,0.783,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ham_icon.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,76,0.783,request,GET,,image,www.korail.com/src/assets/common/img/icon__arrows/chevron__down--white.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,79,0.791,request,GET,,fetch,www.korail.com/public/st_info/bt-www.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,80,0.791,request,GET,,fetch,www.korail.com/public/st_info/station_data.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,81,0.791,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketTopNotice.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,82,0.791,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketNotice.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,83,0.791,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMainBanner.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,84,0.791,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMainSlide.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,85,0.791,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMiddleSlide.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,86,0.792,request,GET,,fetch,www.korail.com/file/cubedata/ticket_jsonData.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,87,0.792,request,GET,,xhr,www.korail.com/com/macro.do?Device&Version,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,88,0.792,request,GET,,xhr,www.korail.com/ebizweb/common/loginCheck?Device&Version,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,93,0.822,request,GET,,image,www.korail.com/src/assets/common/img/logos/ticket/type=ticket.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,121,0.888,request,POST,,xhr,www.korail.com/dynaPath/{token}/{token},accept-language content-type referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,143,0.905,request,GET,,image,www.korail.com/src/assets/common/img_add-on/path_home_icon_blk_svg.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,144,0.906,request,GET,,image,www.korail.com/src/assets/common/img_add-on/print_icon_blk_svg.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,145,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_airplane_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,146,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/change_icon-blue_svg__color=black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,147,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_map_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,148,0.906,request,GET,,image,www.korail.com/src/assets/common/img/images__common/image__checkbox.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,149,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_calendar-simple_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,150,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_pp_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,151,0.906,request,GET,,image,www.korail.com/src/assets/common/img/icon__arrows/chevron-circle__down--black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,165,0.92,request,GET,,image,www.korail.com/src/assets/common/img/path_sprite.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,202,1.081,request,GET,,other,cdn.korail.com/kofavicon.ico,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,205,1.234,request,GET,,script,blob:{id},accept accept-language
+headless,210,1.79,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/kor_multiLingual.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headless,211,1.79,request,GET,,xhr,www.korail.com/com/userMainEmerNotice.do?Device&Version&siteCode,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,1,0.0,request,GET,,document,www.korail.com/ticket/search/general,accept-language sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform upgrade-insecure-requests user-agent
+headed,3,0.101,request,GET,,script,www.korail.com/botmanager/botmanager-prod-config.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,4,0.101,request,GET,,script,www.korail.com/botmanager/agents/client/javascript/botmanager-browser-agent.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,5,0.101,request,GET,,script,cdn.korail.com/dyna/dp.helper.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,6,0.101,request,GET,,script,www.korail.com/dynaPath.do,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,7,0.101,request,GET,,image,cdn.korail.com/public/loading.gif,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,8,0.101,request,GET,,script,cdn.korail.com/public/js/common/jquery-3.7.1.min.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,9,0.101,request,GET,,script,static.nid.naver.com/js/naverLogin_implicit-1.0.3.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,10,0.102,request,GET,,script,static.nid.naver.com/js/naveridlogin_js_sdk_2.0.2.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,11,0.102,request,GET,,script,cdn.korail.com/public/netfunnel-statics/agents/client/javascript/netfunnel-javascript-agent.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,12,0.102,request,GET,,script,cdn.korail.com/public/netfunnel-statics/netfunnel_skin.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,13,0.102,request,GET,,script,cert.mobile-ok.com/resources/js/index.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,14,0.102,request,GET,,script,cdn.korail.com/oacx/esign/oacx-vendor.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,15,0.102,request,GET,,script,cdn.korail.com/oacx/esign/oacx-ux.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,16,0.102,request,GET,,script,cdn.korail.com/bundle/bundle.3b0409a9a9faa6c2bb6b.js?v,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,24,0.182,request,GET,,fetch,www.korail.com/bm-collect/detect?agentTag&atn&devTool&domainName&hreferrer&loginId&pageUrl&queryString&scr&sessionId&tenantId&userBehavior,accept accept-language content-type referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,35,0.207,request,GET,,xhr,cdn.korail.com/dyna/{token}.js,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,51,0.383,request,GET,,script,cert.mobile-ok.com/resources/js/client_process.js?{key},accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,62,0.69,request,GET,,script,www.korail.com/bundle/PageTicketInquire.bundle.278ddd6e516516291222.js?v,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,63,0.69,request,GET,,image,www.korail.com/src/assets/common/img/ticketlogo.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,64,0.69,request,GET,,image,www.korail.com/src/assets/common/img/ticketlogo2.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,65,0.69,request,GET,,image,www.korail.com/src/assets/common/img/m_logo.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,66,0.69,request,GET,,image,www.korail.com/public/loading.gif,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,67,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_youtube.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,68,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_facebook.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,69,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_insta.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,70,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_blog.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,71,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_sns_twitter.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,72,0.69,request,GET,,image,www.korail.com/src/assets/common/img/footer_isms.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,73,0.701,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_global.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,74,0.701,request,GET,,image,www.korail.com/src/assets/common/img/arrow.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,75,0.701,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ham_icon.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,76,0.701,request,GET,,image,www.korail.com/src/assets/common/img/icon__arrows/chevron__down--white.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,79,0.709,request,GET,,fetch,www.korail.com/public/st_info/bt-www.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,80,0.71,request,GET,,fetch,www.korail.com/public/st_info/station_data.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,81,0.71,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketTopNotice.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,82,0.71,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketNotice.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,83,0.71,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMainBanner.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,84,0.71,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMainSlide.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,85,0.71,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/ticketMiddleSlide.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,86,0.71,request,GET,,fetch,www.korail.com/file/cubedata/ticket_jsonData.json?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,87,0.71,request,GET,,xhr,www.korail.com/com/macro.do?Device&Version,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,88,0.71,request,GET,,xhr,www.korail.com/ebizweb/common/loginCheck?Device&Version,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,89,0.739,request,GET,,image,www.korail.com/src/assets/common/img/logos/ticket/type=ticket.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,110,0.793,request,POST,,xhr,www.korail.com/dynaPath/{token}/{token},accept-language content-type referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,141,0.816,request,GET,,image,www.korail.com/src/assets/common/img_add-on/path_home_icon_blk_svg.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,142,0.817,request,GET,,image,www.korail.com/src/assets/common/img_add-on/print_icon_blk_svg.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,148,0.832,request,GET,,image,www.korail.com/src/assets/common/img/icon__arrows/chevron-circle__down--black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,149,0.832,request,GET,,image,www.korail.com/src/assets/common/img/path_sprite.png,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,184,0.997,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_airplane_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,185,0.997,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/change_icon-blue_svg__color=black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,186,0.997,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_map_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,187,0.997,request,GET,,image,www.korail.com/src/assets/common/img/images__common/image__checkbox.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,188,0.997,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_calendar-simple_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,189,0.997,request,GET,,image,www.korail.com/src/assets/common/img/icon__common/ico_pp_svg_black.svg,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,190,0.998,request,GET,,other,cdn.korail.com/kofavicon.ico,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,205,1.161,request,GET,,script,blob:{id},accept accept-language
+headed,210,1.707,request,GET,,fetch,www.korail.com/file/cubedata/CACHE/kor_multiLingual.cache?t,accept-language referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent
+headed,211,1.708,request,GET,,xhr,www.korail.com/com/userMainEmerNotice.do?Device&Version&siteCode,accept accept-language access-control-allow-methods access-control-allow-origin referer sec-ch-ua sec-ch-ua-mobile sec-ch-ua-platform user-agent

@@ -1,0 +1,73 @@
+condition,signal,value
+container-headless-fixed,platform,"""MacIntel"""
+container-headless-fixed,webdriver,false
+container-headless-fixed,language,"""ko-KR"""
+container-headless-fixed,hardwareConcurrency,4
+container-headless-fixed,maxTouchPoints,0
+container-headless-fixed,hasFocus,false
+container-headless-fixed,visibility,"""visible"""
+container-headless-fixed,inner,"[780, 437]"
+container-headless-fixed,outer,"[780, 580]"
+container-headless-fixed,dpr,1
+container-headless-fixed,_dpon,true
+container-headless-fixed,dpCnf_present,true
+container-headless-fixed,dpCnf_x_count,10
+container-headless-fixed,dpSymbol_present,true
+container-headless-fixed,dpSymbol_len,3
+container-headless-fixed,xhr_native,false
+container-headless-fixed,fetch_native,false
+container-headless-fixed,fetch_type,"""function"""
+container-headless-native,platform,"""Linux x86_64"""
+container-headless-native,webdriver,false
+container-headless-native,language,"""ko-KR"""
+container-headless-native,hardwareConcurrency,4
+container-headless-native,maxTouchPoints,0
+container-headless-native,hasFocus,false
+container-headless-native,visibility,"""visible"""
+container-headless-native,inner,"[780, 437]"
+container-headless-native,outer,"[780, 580]"
+container-headless-native,dpr,1
+container-headless-native,_dpon,true
+container-headless-native,dpCnf_present,true
+container-headless-native,dpCnf_x_count,10
+container-headless-native,dpSymbol_present,true
+container-headless-native,dpSymbol_len,3
+container-headless-native,xhr_native,false
+container-headless-native,fetch_native,false
+container-headless-native,fetch_type,"""function"""
+host-headless-fixed,platform,"""MacIntel"""
+host-headless-fixed,webdriver,false
+host-headless-fixed,language,"""ko-KR"""
+host-headless-fixed,hardwareConcurrency,12
+host-headless-fixed,maxTouchPoints,0
+host-headless-fixed,hasFocus,false
+host-headless-fixed,visibility,"""visible"""
+host-headless-fixed,inner,"[756, 413]"
+host-headless-fixed,outer,"[756, 556]"
+host-headless-fixed,dpr,1
+host-headless-fixed,_dpon,true
+host-headless-fixed,dpCnf_present,true
+host-headless-fixed,dpCnf_x_count,10
+host-headless-fixed,dpSymbol_present,true
+host-headless-fixed,dpSymbol_len,3
+host-headless-fixed,xhr_native,false
+host-headless-fixed,fetch_native,false
+host-headless-fixed,fetch_type,"""function"""
+host-headless-native,platform,"""MacIntel"""
+host-headless-native,webdriver,false
+host-headless-native,language,"""ko-KR"""
+host-headless-native,hardwareConcurrency,12
+host-headless-native,maxTouchPoints,0
+host-headless-native,hasFocus,false
+host-headless-native,visibility,"""visible"""
+host-headless-native,inner,"[756, 413]"
+host-headless-native,outer,"[756, 556]"
+host-headless-native,dpr,1
+host-headless-native,_dpon,true
+host-headless-native,dpCnf_present,true
+host-headless-native,dpCnf_x_count,10
+host-headless-native,dpSymbol_present,true
+host-headless-native,dpSymbol_len,3
+host-headless-native,xhr_native,false
+host-headless-native,fetch_native,false
+host-headless-native,fetch_type,"""function"""

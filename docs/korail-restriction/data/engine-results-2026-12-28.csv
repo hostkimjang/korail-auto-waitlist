@@ -1,0 +1,10 @@
+run,departure_in_form,rows,code,restriction_text,empty_text,final_path
+chromium-formstate,2026-12-28(월) 17:00,0,CODE : -8003,True,True,/ticket/search/list
+chromium,,0,CODE : -8003,True,True,/ticket/search/list
+firefox-formstate,2026-12-28(월) 17:00,0,CODE : -8001,True,True,/ticket/search/list
+firefox,,0,CODE : -8001,True,True,/ticket/search/list
+host-chromium-159-retry,2026-12-28(월) 17:00,0,CODE : -8003,True,True,/ticket/search/list
+host-chromium-159,2026-12-28(월) 17:00,0,,False,False,/ticket/main
+pydoll-headed-fixedua,,0,,True,,/ticket/search/list
+webkit-formstate,2026-12-28(월) 17:00,0,CODE : -8003,True,True,/ticket/search/list
+webkit,,0,CODE : -8003,True,True,/ticket/search/list

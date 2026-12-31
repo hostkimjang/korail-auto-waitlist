@@ -1,0 +1,23 @@
+condition,environment,window,chrome_identity,phase,seconds_from_click,path,rows,code,dialogs,empty_text,loading,responses_so_far
+container-headed-fixed,컨테이너,창 표시,맥 고정,제출 전,,/ticket/search/general,0,,0,False,False,
+container-headed-fixed,컨테이너,창 표시,맥 고정,제출 후,0.159,/ticket/search/list,0,,0,False,False,56
+container-headed-fixed,컨테이너,창 표시,맥 고정,제출 후,0.412,/ticket/search/list,0,,0,False,True,73
+container-headed-fixed,컨테이너,창 표시,맥 고정,제출 후,0.663,/ticket/search/list,0,CODE : -8003,3,True,False,78
+container-headed-native,컨테이너,창 표시,리눅스,제출 전,,/ticket/search/general,0,,0,False,False,
+container-headed-native,컨테이너,창 표시,리눅스,제출 후,0.156,/ticket/search/list,0,,0,False,False,56
+container-headed-native,컨테이너,창 표시,리눅스,제출 후,0.409,/ticket/search/list,0,,0,False,True,73
+container-headed-native,컨테이너,창 표시,리눅스,제출 후,0.917,/ticket/search/list,10,,0,False,False,79
+container-headless-fixed,컨테이너,헤드리스,맥 고정,제출 전,,/ticket/search/general,0,,0,False,False,
+container-headless-fixed,컨테이너,헤드리스,맥 고정,제출 후,0.13,/ticket/search/list,0,,0,False,False,51
+container-headless-fixed,컨테이너,헤드리스,맥 고정,제출 후,0.381,/ticket/search/list,0,,0,False,True,68
+container-headless-fixed,컨테이너,헤드리스,맥 고정,제출 후,0.634,/ticket/search/list,0,CODE : -8003,3,True,False,73
+container-headless-native,컨테이너,헤드리스,리눅스,제출 전,,/ticket/search/general,0,,0,False,False,
+container-headless-native,컨테이너,헤드리스,리눅스,제출 후,0.162,/ticket/search/list,0,,0,False,False,51
+container-headless-native,컨테이너,헤드리스,리눅스,제출 후,0.415,/ticket/search/list,0,CODE : -4003,3,True,False,73
+host-headless-fixed,맥,헤드리스,맥 고정,제출 전,,/ticket/search/general,0,,0,False,False,
+host-headless-fixed,맥,헤드리스,맥 고정,제출 후,0.12,/ticket/search/list,0,,0,False,False,51
+host-headless-fixed,맥,헤드리스,맥 고정,제출 후,0.389,/ticket/search/list,0,,0,False,True,68
+host-headless-fixed,맥,헤드리스,맥 고정,제출 후,0.641,/ticket/search/list,0,CODE : -8003,3,True,False,73
+host-headless-native,맥,헤드리스,맥,제출 전,,/ticket/search/general,0,,0,False,False,
+host-headless-native,맥,헤드리스,맥,제출 후,0.122,/ticket/search/list,0,,0,False,False,51
+host-headless-native,맥,헤드리스,맥,제출 후,0.373,/ticket/search/list,0,CODE : -4003,3,True,False,73

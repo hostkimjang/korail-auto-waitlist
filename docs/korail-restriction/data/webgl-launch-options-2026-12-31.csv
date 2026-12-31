@@ -1,0 +1,7 @@
+image,chrome_version,options,webgl,renderer
+1.5.30,159.0.8154.107,--no-sandbox,none,
+1.5.30,159.0.8154.107,--no-sandbox --disable-dev-shm-usage --disable-gpu,none,
+1.5.30,159.0.8154.107,--no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader,webgl,ANGLE SwiftShader (Vulkan 1.3.0)
+1.5.33,159.0.8154.107,--no-sandbox,none,
+1.5.33,159.0.8154.107,--no-sandbox --disable-dev-shm-usage --disable-gpu,none,
+1.5.33,159.0.8154.107,--no-sandbox --use-angle=swiftshader --enable-unsafe-swiftshader,webgl,ANGLE SwiftShader (Vulkan 1.3.0)

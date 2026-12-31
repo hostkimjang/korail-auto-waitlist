@@ -1,0 +1,9 @@
+period_kst,chrome_identity,software_webgl_option,outcome,stage,trigger,count
+12/23 20:28~12/26,linux,off,rejected,wait_result,macro_err1,993
+12/23 20:28~12/26,linux,off,rejected,expand_results,macro_err1,1
+12/26 04:29~04:37,linux,off,browser_launch_failed,browser_launch,,16
+12/26 20:05~12/31,mac_fixed,off,rejected,wait_result,-8003,30
+12/26 20:05~12/31,mac_fixed,off,rejected,direct_navigation,-8003,16
+12/31 01:46~14:47,mac_fixed,on,rejected,wait_result,-8003,6
+12/31 01:46~14:47,mac_fixed,on,rejected,direct_navigation,-8003,1
+12/31 14:58~15:38,linux,on,success,,,56
